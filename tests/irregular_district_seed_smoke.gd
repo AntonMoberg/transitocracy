@@ -32,7 +32,9 @@ func _run() -> void:
 					_fail("Seed %d assigned a block twice or left a claimed district gap." % seed_value)
 					return
 				claimed[block_key] = true
-		if started != 40 or irregular < 15 or claimed.size() != region.urban_block_claims.size():
+		var expected:=0
+		for city_id in region.starting_city_ids: expected+=int(region.cities[city_id].initial_neighborhood_count)
+		if started != expected or irregular < expected/2 or claimed.size() != region.urban_block_claims.size():
 			_fail("Seed %d did not build varied, complete starting districts (%d/%d)." % [seed_value, irregular, started])
 			return
 	print("Reported city seeds have varied, connected district footprints without overlapping claims.")

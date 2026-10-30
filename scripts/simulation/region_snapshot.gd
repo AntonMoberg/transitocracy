@@ -25,6 +25,11 @@ static func _copy_region(source):
 	copy.dev_mode = source.dev_mode
 	copy.road_project_notice = source.road_project_notice
 	copy.starting_city_ids = source.starting_city_ids.duplicate()
+	copy.primary_center_ids = source.primary_center_ids.duplicate()
+	copy.regional_center_ids = source.regional_center_ids.duplicate()
+	copy.historical_routes = source.historical_routes.duplicate(true)
+	copy.settlement_plan = source.settlement_plan.duplicate(true)
+	copy.generation_errors = source.generation_errors.duplicate()
 	copy.neighborhood_development_connected = source.neighborhood_development_connected.duplicate()
 	copy.is_large_scale = source.is_large_scale
 	copy.current_day_key = source.current_day_key

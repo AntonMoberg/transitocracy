@@ -38,13 +38,15 @@ func _run() -> void:
 					for local_id in [int(edge.x), int(edge.y)]:
 						if neighborhood.street_layout.arterial_nodes.has(local_id) and neighborhood.development_plan.core_node_ids.has(local_id):
 							local_arterial_portals += 1
-		if started != 40 or region.urban_sector_claims.size() != 40 or region.urban_plan_edges.is_empty():
+		var expected:=0
+		for city_id in region.starting_city_ids: expected+=int(region.cities[city_id].initial_neighborhood_count)
+		if started != expected or region.urban_sector_claims.size() != expected or region.urban_plan_edges.is_empty():
 			_fail("Starting cities did not populate the persistent street graph")
 			return
-		if irregular < 20 or region.urban_block_claims.size() < 40 * 24:
+		if irregular < expected/2 or region.urban_block_claims.size() < expected * 24:
 			_fail("%d-city start did not claim varied, connected blocks (%d irregular, %d claimed)" % [city_count, irregular, region.urban_block_claims.size()])
 			return
-		if starting_sizes != {2: 2, 3: 2, 4: 2, 5: 2, 6: 2} or local_arterial_portals < 10:
+		if not starting_sizes.has(48) or starting_sizes.get(1,0)!=12 or region.starting_city_ids.size()!=20 or local_arterial_portals < 10:
 			_fail("Starting city sizes or direct local-to-arterial access lack variety (%s, %d portals)." % [starting_sizes, local_arterial_portals])
 			return
 		var highways := 0

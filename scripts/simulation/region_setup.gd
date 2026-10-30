@@ -14,8 +14,12 @@ const CalendarClock = preload("res://scripts/simulation/calendar_clock.gd")
 
 static func build(seed_value: int, city_count: int, state_tax_rate: float, progress=null) -> Dictionary:
 	if progress!=null: progress.report("Shaping terrain and placing cities")
-	var region = RegionGenerator.generate_region(seed_value) if city_count == 32 else RegionGenerator.generate_large_region(seed_value, city_count)
+	var region = RegionGenerator.generate_region(seed_value,progress) if city_count == 32 else RegionGenerator.generate_large_region(seed_value, city_count,progress)
+	if not region.generation_errors.is_empty():
+		return {"region":region,"flow":null,"traffic_state":null,"clock":CalendarClock.new(),"errors":PackedStringArray(region.generation_errors)}
 	RoadNetworkGenerator.generate(region,progress)
+	if not region.generation_errors.is_empty():
+		return {"region":region,"flow":null,"traffic_state":null,"clock":CalendarClock.new(),"errors":PackedStringArray(region.generation_errors)}
 	if progress!=null: progress.report("Preparing land and buildings",region)
 	RoadLand.initialize(region)
 	preload("res://scripts/simulation/building_inventory.gd").initialize(region)

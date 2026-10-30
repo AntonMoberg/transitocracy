@@ -67,12 +67,19 @@ func _run() -> void:
 				var district_id: int = region.neighborhoods[0].jurisdiction_id
 				_check(snapshot.jurisdictions[district_id].polygon_km == region.jurisdictions[district_id].polygon_km, "background snapshots must preserve neighborhood boundaries")
 				_check(snapshot.neighborhoods[0].developable_area_ha == region.neighborhoods[0].developable_area_ha, "background snapshots must preserve developable land")
+	if OS.get_cmdline_user_args().has("--geometry-only"):
+		if failures==0: print("Organic administrative boundaries, full tiling and neighborhood ownership passed.")
+		quit(1 if failures>0 else 0)
+		return
 	var main = await UiFixture.attach_small(self)
 	main.playing = false
 	var map = main.map_view
 	var city: Dictionary = main.region.cities[0]
-	var city_area = main.region.jurisdictions[city["jurisdiction_id"]]
-	map.zoom = minf(64.0, 0.8 * minf(map.size.x / city_area.bounds_km.size.x, map.size.y / city_area.bounds_km.size.y) / map._map_scale())
+	var core_bounds: Rect2 = main.region.neighborhoods[city.neighborhood_ids[0]].street_layout.bounds
+	for id in city.neighborhood_ids:
+		var layout=main.region.neighborhoods[id].street_layout
+		if layout!=null: core_bounds=core_bounds.merge(layout.bounds)
+	map.zoom = 0.8 * minf(map.size.x / core_bounds.size.x, map.size.y / core_bounds.size.y) / map._map_scale()
 	map.pan = -(city["center_km"] - map._world_center()) * map._map_scale() * map.zoom
 	map.queue_redraw()
 	await process_frame

@@ -167,7 +167,14 @@ static func serviced_capacity(n) -> Vector2i:
 
 static func initialize(region) -> void:
 	for n in region.neighborhoods:
-		if n.street_layout==null: continue
+		if n.street_layout==null:
+			# Municipal detail must not create vacant homes or jobs on land
+			# with no completed buildings. Proposal capacity is computed later.
+			n.housing_capacity=0
+			n.job_capacity=0
+			n.base_housing_capacity=0
+			n.base_job_capacity=0
+			continue
 		var home_ratio:float=float(n.households)/maxf(1,n.housing_capacity)
 		var job_ratio:float=float(n.jobs)/maxf(1,n.job_capacity)
 		var people:float=float(n.population)/maxf(1,n.households)

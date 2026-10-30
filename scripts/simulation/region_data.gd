@@ -14,6 +14,11 @@ var terrain = null
 var dev_mode: bool = false
 var road_project_notice: String = ""
 var starting_city_ids: Array[int] = []
+var primary_center_ids: Array[int] = []
+var regional_center_ids: Array[int] = []
+var historical_routes: Array[Dictionary] = []
+var settlement_plan: Dictionary = {}
+var generation_errors: Array[String] = []
 var neighborhood_development_connected: PackedByteArray = PackedByteArray()
 var is_large_scale: bool = false
 var city_travel_times: Array[PackedFloat32Array] = []
@@ -253,12 +258,17 @@ func get_jurisdiction_totals(jurisdiction_id: int) -> Dictionary:
 
 func validation_errors() -> PackedStringArray:
 	var errors := PackedStringArray()
+	errors.append_array(generation_errors)
 	if not jurisdictions.is_empty():
 		if jurisdictions[0].kind != "State":
 			errors.append("The first jurisdiction must be the state.")
 		for area_index in range(jurisdictions.size()):
 			var area = jurisdictions[area_index]
-			if area.id != area_index or (area_index > 0 and (area.parent_id < 0 or area.parent_id >= area_index)):
+			var parent_invalid: bool = area_index>0 and (area.parent_id<0 or area.parent_id>=jurisdictions.size())
+			if not parent_invalid and area_index>0:
+				var expected: String = {"Region":"State","County":"Region","City":"County","Neighborhood":"City"}.get(area.kind,"")
+				parent_invalid = jurisdictions[area.parent_id].kind!=expected or not jurisdictions[area.parent_id].child_ids.has(area.id)
+			if area.id != area_index or parent_invalid:
 				errors.append("Invalid jurisdiction parent or id at %d." % area_index)
 			if not starting_city_ids.is_empty() and area.polygon_km.size() < 3:
 				errors.append("Jurisdiction %d lacks polygon geometry." % area_index)

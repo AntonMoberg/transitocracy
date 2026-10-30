@@ -7,16 +7,17 @@ const CELL_SIZE_KM = 1.6
 const TRIANGLE_ROW_HEIGHT = 0.8660254
 
 
-static func generate(region, rng: RandomNumberGenerator) -> void:
+static func generate(region, _rng: RandomNumberGenerator, progress=null) -> void:
 	var state = region.jurisdictions[0]
 	var shape: Dictionary = _generate_outline(region.generation_seed)
 	state.polygon_km = shape["polygon"]
 	_update_bounds(state)
 	region.terrain = TerrainGenerator.generate(region.generation_seed, state.polygon_km, state.bounds_km, shape["coastline"])
-	_partition(region, state, rng)
+	load("res://scripts/simulation/settlement_generator.gd").generate(region,progress)
+	if not region.generation_errors.is_empty(): return
 	for city in region.cities:
 		var area = region.jurisdictions[city["jurisdiction_id"]]
-		var center: Vector2 = _settlement_point(area, rng, region.terrain)
+		var center: Vector2 = city.center_km
 		city["center_km"] = center
 		for neighborhood_id in city["neighborhood_ids"]:
 			var neighborhood = region.neighborhoods[neighborhood_id]
@@ -50,29 +51,6 @@ static func generate(region, rng: RandomNumberGenerator) -> void:
 			neighborhood.developable_area_ha = minf(neighborhood.developable_area_ha, neighborhood.land_area_ha)
 			if region.terrain != null:
 				neighborhood.developable_area_ha *= region.terrain.buildable_fraction(seed_polygon)
-	region.starting_city_ids.append(0)
-	while region.starting_city_ids.size() < mini(10, region.cities.size()):
-		var best_id := -1
-		var best_distance := -1.0
-		for city in region.cities:
-			if region.starting_city_ids.has(city["id"]):
-				continue
-			if region.terrain != null and not _good_starter_site(region.terrain, city["center_km"]):
-				continue
-			var distance := INF
-			for starting_id in region.starting_city_ids:
-				distance = minf(distance, city["center_km"].distance_squared_to(region.cities[starting_id]["center_km"]))
-			if distance > best_distance:
-				best_distance = distance
-				best_id = city["id"]
-		if best_id < 0:
-			for city in region.cities:
-				if not region.starting_city_ids.has(city["id"]):
-					best_id = city["id"]
-					break
-		if best_id < 0:
-			break
-		region.starting_city_ids.append(best_id)
 
 
 static func _good_starter_site(terrain, center: Vector2) -> bool:

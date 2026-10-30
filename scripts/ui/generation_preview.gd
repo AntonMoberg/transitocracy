@@ -16,10 +16,14 @@ func _draw() -> void:
 		for river in packet.get("water",[]):
 			_append_lines(water_lines,river,scale,offset)
 		if not water_lines.is_empty(): draw_multiline(water_lines,Color("72bacb"),1.0)
-		for city in packet.get("cities",[]): draw_circle(city*scale+offset,2.0,Color("e8e3ce"))
 		var road_lines:=PackedVector2Array()
 		for road in packet.roads: _append_lines(road_lines,road,scale,offset)
 		if not road_lines.is_empty(): draw_multiline(road_lines,Color("8ea8bb"),1.0)
+		# Keep settlements legible above waterways and provisional routes.
+		for city in packet.get("cities",[]):
+			var point:Vector2=city*scale+offset
+			draw_circle(point,3.5,Color("203c43"))
+			draw_circle(point,2.5,Color("ffe4a2"))
 	draw_rect(Rect2(Vector2.ZERO,size),Color(0.02,.06,.1,.55))
 
 func _append_lines(lines:PackedVector2Array,path:PackedVector2Array,scale:float,offset:Vector2) -> void:

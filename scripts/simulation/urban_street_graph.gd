@@ -79,7 +79,9 @@ static func build_starting_city(region, city: Dictionary) -> void:
 			if region.jurisdictions[0].contains_point(point):
 				node_grid[address] = StreetNetwork.ensure_node(region, point, city_id)
 				region.road_nodes[node_grid[address]].is_urban_street = true
-	var horizontal_y: int = (start_y + maxi(1, count_y / 2)) * ROWS if count_y > 1 else (start_y + posmod(hash("%d:starter-side:%d" % [region.generation_seed, city_id]), 2)) * ROWS
+	# Even a one-district town must put its hub on its arterial. Choosing the
+	# opposite perimeter at random can strand the hub outside physical roads.
+	var horizontal_y: int = (start_y + maxi(1, count_y / 2)) * ROWS if count_y > 1 else 0
 	var horizontal_corridor_id: int = region.next_road_link_id
 	var horizontal_distance := 0.0
 	for x in range(min_x, max_x, 4):
@@ -89,7 +91,7 @@ static func build_starting_city(region, city: Dictionary) -> void:
 			continue
 		var length: float = _add_start_arterial(region, city_id, node_grid[a], node_grid[b], horizontal_corridor_id, horizontal_distance)
 		horizontal_distance += length
-	var vertical_x: int = (start_x + maxi(1, count_x / 2)) * COLUMNS if count_x > 1 else (start_x + posmod(hash("%d:starter-end:%d" % [region.generation_seed, city_id]), 2)) * COLUMNS
+	var vertical_x: int = (start_x + maxi(1, count_x / 2)) * COLUMNS if count_x > 1 else 0
 	var corridor_id: int = region.next_road_link_id
 	var distance := 0.0
 	for y in range(min_y, max_y, 4):
@@ -105,7 +107,7 @@ static func build_starting_city(region, city: Dictionary) -> void:
 		var generated: Dictionary = make_layout(region, city_id, sector)
 		var layout = generated["layout"]
 		if generated["frontage_id"] < 0 or layout.core_paths.is_empty() or layout.blocks.is_empty():
-			push_warning("Could not create starting street graph for city %d sector %s (frontage=%d, paths=%d, blocks=%d)" % [city_id, sector, generated["frontage_id"], layout.core_paths.size(), layout.blocks.size()])
+			region.generation_errors.append("Could not create complete starting streets for city %d sector %s." % [city_id,sector])
 			continue
 		region.urban_sector_claims[sector_key(city_id, sector)] = neighborhood_ids[index]
 		for cell in district_cells(region, city_id, sector):
@@ -116,17 +118,34 @@ static func build_starting_city(region, city: Dictionary) -> void:
 		register_layout(region, layout, neighborhood_ids[index], 3)
 
 
+static func starting_radius(region, city_id: int, count: int) -> float:
+	var sectors:=_starter_sectors(region.generation_seed,city_id,count)
+	var extent:=Vector2i.ZERO
+	for sector in sectors:
+		extent.x=maxi(extent.x,sector.x+1)
+		extent.y=maxi(extent.y,sector.y+1)
+	var shift:=Vector2i(-floori(extent.x/2.0),-floori(extent.y/2.0))
+	var plan: Dictionary=CityPlan.guide(region,city_id,Vector2.ZERO)
+	plan.origin=Vector2.ZERO
+	var radius:=0.0
+	for sector in sectors:
+		for point in sector_outline(plan,sector+shift): radius=maxf(radius,point.length())
+	return maxf(2.2,radius+.5)
+
+
 static func _starter_sectors(seed_value: int, city_id: int, count: int) -> Array[Vector2i]:
-	var shape: Array = [Vector2i.ZERO, Vector2i.RIGHT, Vector2i.DOWN, Vector2i.ONE]
-	match count:
-		2:
-			shape = [Vector2i.ZERO, Vector2i.RIGHT]
-		3:
-			shape = [Vector2i.ZERO, Vector2i.RIGHT, Vector2i.DOWN] if posmod(hash("%d:starter-shape:%d" % [seed_value, city_id]), 2) == 0 else [Vector2i.ZERO, Vector2i.RIGHT, Vector2i(2, 0)]
-		5:
-			shape = [Vector2i.ZERO, Vector2i.RIGHT, Vector2i(2, 0), Vector2i.DOWN, Vector2i.ONE]
-		6:
-			shape = [Vector2i.ZERO, Vector2i.RIGHT, Vector2i(2, 0), Vector2i.DOWN, Vector2i.ONE, Vector2i(2, 1)]
+	var shape: Array[Vector2i] = [Vector2i.ZERO]
+	while shape.size()<count:
+		var frontier: Dictionary={}
+		for cell in shape:
+			for step in [Vector2i.LEFT,Vector2i.RIGHT,Vector2i.UP,Vector2i.DOWN]:
+				if not shape.has(cell+step): frontier[cell+step]=true
+		var chosen:=Vector2i.ZERO
+		var score:=INF
+		for cell in frontier:
+			var value: float=Vector2(cell).length_squared()+float(posmod(hash("%d:%d:core:%s" % [seed_value,city_id,str(cell)]),100))*.004
+			if value<score: score=value; chosen=cell
+		shape.append(chosen)
 	var turn: int = posmod(hash("%d:starter-turn:%d" % [seed_value, city_id]), 4)
 	var minimum := Vector2i(100, 100)
 	for index in range(shape.size()):

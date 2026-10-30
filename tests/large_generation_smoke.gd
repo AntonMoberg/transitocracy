@@ -15,13 +15,12 @@ func _initialize() -> void:
 
 func _run() -> void:
 	var start: int = Time.get_ticks_msec()
-	var region = RegionGenerator.generate_large_region(1729, 256)
-	RoadNetworkGenerator.generate(region)
-	AccessibilityCalculator.recalculate(region)
-	var clock = CalendarClock.new()
-	var flow = TripFlowCalculator.build(region)
-	TripFlowCalculator.populate_day(flow, region.generation_seed, clock.unix_seconds, clock.is_weekend())
-	var traffic = MultiScaleTraffic.new_day(region, flow, clock.unix_seconds)
+	var setup: Dictionary = preload("res://scripts/simulation/region_setup.gd").build(1729,256,.1)
+	if not setup.errors.is_empty(): push_error(str(setup.errors)); quit(1); return
+	var region = setup.region
+	var clock = setup.clock
+	var flow = setup.flow
+	var traffic = setup.traffic_state
 	var independent_fork = MultiScaleTraffic.fork_for_week(traffic)
 	MultiScaleTraffic.advance(region, flow, independent_fork, clock.unix_seconds + 1, MultiScaleTraffic.SECOND)
 	var fork_alias_error := false

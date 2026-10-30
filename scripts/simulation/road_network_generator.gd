@@ -54,6 +54,8 @@ static func generate(region,progress=null) -> void:
 	var generation_started: int = Time.get_ticks_msec()
 	print("Regional road sites: ", sites.size())
 	if sites.size() >= 2:
+		if progress!=null: progress.report("Building historical regional roads",region)
+		_build_historical_routes(region,planner,sites)
 		# Layered phases: trunk corridors first, then the rural web spreads
 		# from their interchanges and the city gates, avoiding trunk valleys.
 		if progress!=null: progress.report("Routing highways",region)
@@ -777,12 +779,37 @@ static func _install(region, first: int, last: int, road_class: String, alignmen
 	return link
 
 
+static func _build_historical_routes(region, planner, sites: Array[Dictionary]) -> void:
+	for guide in region.historical_routes:
+		var a: int=-1
+		var b: int=-1
+		var distance:=INF
+		for i in range(sites.size()):
+			if int(sites[i].city)!=int(guide.from_city): continue
+			var value: float=sites[i].point.distance_to(guide.points[0])
+			if value<distance: distance=value; a=i
+		distance=INF
+		for i in range(sites.size()):
+			if int(sites[i].city)!=int(guide.to_city): continue
+			var value: float=sites[i].point.distance_to(guide.points[-1])
+			if value<distance: distance=value; b=i
+		if a<0 or b<0: continue
+		a=_facing_city_site(sites,a,sites[b].point)
+		b=_facing_city_site(sites,b,sites[a].point)
+		var points: PackedVector2Array=guide.points.duplicate()
+		points[0]=sites[a].point
+		points[-1]=sites[b].point
+		var alignment: Dictionary=planner.align_regional_corridor(points,sites[a].tangent,-sites[b].tangent)
+		guide["installed"]=not alignment.is_empty()
+		if not alignment.is_empty(): _install(region,sites[a].node,sites[b].node,Roads.ARTERIAL,alignment)
+
+
 static func _build_highways(region, planner, sites: Array[Dictionary]) -> Dictionary:
 	var gates: Array[Dictionary] = []
 	var gate_cities := {}
 	# Highway endpoints are chosen around real settlements, independently of
 	# optional countryside samples. This remains deterministic as density changes.
-	for city_id in region.starting_city_ids:
+	for city_id in region.regional_center_ids if not region.regional_center_ids.is_empty() else region.starting_city_ids:
 		var center: Vector2 = region.cities[city_id].center_km
 		var best := Vector2.INF
 		var best_score := INF
@@ -1092,7 +1119,7 @@ static func _assign_highway_access(region, planner, gate_cities: Dictionary) -> 
 			if tree.distances[node_id] < minutes:
 				minutes = tree.distances[node_id]
 				access_id = node_id
-		if access_id < 0:
+		if access_id < 0 and (region.regional_center_ids.is_empty() or region.regional_center_ids.has(city_id)):
 			access_id = _add_highway_spur(region, planner, gate_cities.get(city_id, hub))
 			if access_id >= 0:
 				highway_ids[access_id] = true

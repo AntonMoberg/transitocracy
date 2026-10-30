@@ -19,16 +19,16 @@ const JOB_YIELDS = {"Commercial": [18, 45, 90], "Office": [25, 75, 150], "Mixed"
 const JOB_SKILL_MIX = {"Commercial": [0.55, 0.35, 0.10], "Office": [0.10, 0.35, 0.55], "Mixed": [0.30, 0.40, 0.30], "Industry": [0.40, 0.45, 0.15]}
 
 
-static func generate_region(seed_value: int):
-	return _generate(seed_value, 32, 32, 4, 8, false)
+static func generate_region(seed_value: int, progress=null):
+	return _generate(seed_value, 32, 32, 4, 8, false, progress)
 
 
-static func generate_large_region(seed_value: int, city_count: int = 256):
+static func generate_large_region(seed_value: int, city_count: int = 256, progress=null):
 	var county_count: int = mini(64, city_count)
-	return _generate(seed_value, city_count, city_count, mini(16, county_count), county_count, true)
+	return _generate(seed_value, city_count, city_count, mini(16, county_count), county_count, true, progress)
 
 
-static func _generate(seed_value: int, city_count: int, neighborhood_count: int, region_count: int, county_count: int, large_scale: bool):
+static func _generate(seed_value: int, city_count: int, neighborhood_count: int, region_count: int, county_count: int, large_scale: bool, progress=null):
 	var rng := RandomNumberGenerator.new()
 	rng.seed = seed_value
 	var region = RegionData.new()
@@ -90,25 +90,18 @@ static func _generate(seed_value: int, city_count: int, neighborhood_count: int,
 	for area in region.jurisdictions:
 		if area.kind in [JurisdictionData.REGION, JurisdictionData.COUNTY, JurisdictionData.CITY]:
 			area.generation_weight = pow(float(area.neighborhood_ids.size()), 0.65) * rng.randf_range(0.55, 1.8)
-	StateGeography.generate(region, rng)
+	StateGeography.generate(region, rng, progress)
+	if not region.generation_errors.is_empty(): return region
 	_seed_anchor_neighborhoods(region)
+	if not region.generation_errors.is_empty(): return region
 	for neighborhood in region.neighborhoods:
+		_initial_zoning(region,neighborhood)
 		_populate_capacity_and_occupancy(neighborhood, rng, region.cities[neighborhood.city_id]["density"])
 	StateGeography.initialize_development(region)
-	_cap_starting_population(region)
 	return region
 
 
 static func _seed_anchor_neighborhoods(region) -> void:
-	# Keep the statewide starting population of districts stable while giving
-	# each settlement a different sized core.
-	var counts: Array[int] = [2, 2, 3, 3, 4, 4, 5, 5, 6, 6]
-	var order: Array[int] = region.starting_city_ids.duplicate()
-	order.sort_custom(func(a: int, b: int) -> bool:
-		return hash("%d:starting-core:%d" % [region.generation_seed, a]) < hash("%d:starting-core:%d" % [region.generation_seed, b])
-	)
-	for index in range(order.size()):
-		region.cities[order[index]]["initial_neighborhood_count"] = counts[index] if index < counts.size() else 4
 	for city_id in region.starting_city_ids:
 		var target: int = int(region.cities[city_id]["initial_neighborhood_count"])
 		var center: Vector2 = region.cities[city_id]["center_km"]
@@ -136,6 +129,8 @@ static func _seed_anchor_neighborhoods(region) -> void:
 					added += 1
 			if added >= target - 1:
 				break
+		if added!=target-1:
+			region.generation_errors.append("Could not fit all %d starting districts for city %d." % [target,city_id])
 
 
 static func append_neighborhood(region, city_id: int, polygon: PackedVector2Array, grid: Vector2i, populate: bool = true):
@@ -192,26 +187,23 @@ static func zone_defaults(region, city_id: int, grid: Vector2i) -> Dictionary:
 	return {"shares": shares, "density": density}
 
 
-static func _cap_starting_population(region) -> void:
-	var total: int = int(region.get_region_totals()["population"])
-	if total <= 100000:
-		return
-	var ratio: float = 100000.0 / float(total)
-	for neighborhood in region.neighborhoods:
-		if not neighborhood.initially_developed:
-			continue
-		neighborhood.households = floori(float(neighborhood.households) * ratio)
-		neighborhood.population = roundi(float(neighborhood.households) * neighborhood.people_per_household)
-	var capped_total: int = int(region.get_region_totals()["population"])
-	while capped_total > 100000:
-		for neighborhood in region.neighborhoods:
-			if not neighborhood.initially_developed or neighborhood.households == 0:
-				continue
-			var previous: int = neighborhood.population
-			neighborhood.households -= 1
-			neighborhood.population = roundi(float(neighborhood.households) * neighborhood.people_per_household)
-			capped_total -= previous - neighborhood.population
-			break
+static func _initial_zoning(region, neighborhood) -> void:
+	var city: Dictionary=region.cities[neighborhood.city_id]
+	if not region.starting_city_ids.has(neighborhood.city_id): return
+	var index: int=city.neighborhood_ids.find(neighborhood.id)
+	var primary: bool=region.primary_center_ids.has(neighborhood.city_id)
+	var central: bool=index<ceili(float(city.initial_neighborhood_count)*(.25 if primary else .14))
+	var density:=0
+	if primary:
+		density=2 if central else (1 if index<ceili(float(city.initial_neighborhood_count)*.6) else 0)
+	elif city.settlement_role=="Regional center":
+		density=2 if central else 1
+	neighborhood.zone_shares={"Residential":35,"Commercial":15,"Office":20,"Mixed":25,"Industry":5} if central and primary else {"Residential":55,"Commercial":10,"Office":5,"Mixed":25,"Industry":5}
+	# Founding downtowns stay compact even when their streets are organic.
+	# Outside the core, the normal parcel character field still applies.
+	if density==2: neighborhood.character_profile="Courtyard"
+	for zone in RegionData.ZONE_TYPES:
+		neighborhood.zone_density[zone]=density
 
 
 static func _distribute(total: int, parent_count: int, minimum: int, rng: RandomNumberGenerator) -> PackedInt32Array:

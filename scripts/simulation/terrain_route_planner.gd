@@ -694,6 +694,21 @@ func plan_corridor(first: Vector2, last: Vector2) -> Dictionary:
 	return trace
 
 
+func align_regional_corridor(guide: PackedVector2Array, start_tangent: Vector2, end_tangent: Vector2) -> Dictionary:
+	if guide.size()<2: return {}
+	generated_highway=false
+	valley_weight=1.5
+	tunnel_limit_km=0.0
+	var path:=guide.duplicate()
+	if start_tangent!=Vector2.ZERO: path.insert(1,path[0]+start_tangent.normalized()*.35)
+	if end_tangent!=Vector2.ZERO: path.insert(path.size()-1,path[-1]-end_tangent.normalized()*.35)
+	var points:=_smooth(path,Roads.ARTERIAL,[])
+	if not points.is_empty():
+		var alignment:=_profile(points,Roads.ARTERIAL,[])
+		if not alignment.is_empty(): return alignment
+	return route(path[0],path[-1],Roads.ARTERIAL,start_tangent,end_tangent,true,true)
+
+
 func align_corridor(guide: PackedVector2Array) -> Dictionary:
 	generated_highway = true
 	tunnel_limit_km = 0.0

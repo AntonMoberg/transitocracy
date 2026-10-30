@@ -59,6 +59,10 @@ func _process(_delta:float) -> void:
 	label.text="Creating your state"+".".repeat(1+int(Time.get_ticks_msec()/450)%3)+"\n\n"+state.stage+"\n%.0f seconds"%state.seconds
 	if state.total>0: label.text+="\n%d / %d routes checked"%[state.completed,state.total]
 	if state.stage_number>0: label.text+="\nStage %d of 9"%state.stage_number
+	var settlement_count:int=state.preview.get("cities",[]).size()
+	if settlement_count>0:
+		label.text+="\n%d settlements placed"%settlement_count
+		if state.preview.get("road_guides",false): label.text+=" · Early route sketches"
 	actions.visible=state.failed
 	if state.failed: label.text="Could not create the state\n\n"+state.stage
 	if state.revision!=last_revision:
