@@ -16,7 +16,19 @@ func _run() -> void:
 			cities = int(argument.trim_prefix("--cities="))
 		if argument.begins_with("--seed="):
 			seed_value = int(argument.trim_prefix("--seed="))
+	# Keep the benchmark visible: fullscreen occlusion can throttle D3D12 to
+	# 1 FPS, starving budgeted snapshot capture before navigation even starts.
+	if DisplayServer.get_name() != "headless":
+		root.mode = Window.MODE_WINDOWED
+		root.always_on_top = true
+		root.grab_focus()
+		DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
 	root.size = Vector2i(2560,1440)
+	# Windows may clamp the outer window to the monitor. Keep the benchmark's
+	# render target and map coordinates at the documented resolution.
+	root.content_scale_size = Vector2i(2560,1440)
+	root.content_scale_mode = Window.CONTENT_SCALE_MODE_VIEWPORT
+	await process_frame
 	var payload: Dictionary = Setup.build(seed_value, cities, 0.1)
 	var map := RegionMap.new()
 	root.add_child(map)
@@ -41,9 +53,11 @@ func _run() -> void:
 	var count_before: int = renderer.build_count
 	await _navigate(map, focus)
 	deadline = Time.get_ticks_msec() + 15000
-	while not renderer.is_settled() and Time.get_ticks_msec() < deadline:
+	while not _visible_detail_ready(renderer) and Time.get_ticks_msec() < deadline:
 		await create_timer(0.005).timeout
-	_check(renderer.is_settled(), "street detail did not settle")
+	_check(_visible_detail_ready(renderer), "visible street detail did not settle")
+	if not renderer.is_settled():
+		print("Visible detail ready; background refinement: workers=%d requests=%d uploads=%d" % [renderer.workers.size(),renderer.requests.size(),renderer.uploads.size()])
 	_check(renderer.visible_buildings > 0 and renderer.visible_streets > 0, "street-scale benchmark did not exercise urban geometry")
 	if DisplayServer.get_name() != "headless":
 		await RenderingServer.frame_post_draw
@@ -90,8 +104,8 @@ func _run() -> void:
 				await RenderingServer.frame_post_draw
 				var pixels := root.get_texture().get_image()
 				var land_samples := 0
-				for y in range(200,1000,80):
-					for x in range(400,2000,80):
+				for y in range(200,mini(1000,pixels.get_height()),80):
+					for x in range(400,mini(2000,pixels.get_width()),80):
 						var pixel := pixels.get_pixel(x,y)
 						# Empty-map regression clears to the water background.
 						if pixel.to_html(false) != RegionMap.MapStyle.WATER.to_html(false) and pixel.to_html(false) != "4c4c4c":
@@ -135,6 +149,23 @@ func _navigate(map, focus: Vector2) -> void:
 
 func percentile(values: Array[float], q: float) -> float:
 	return values[mini(values.size()-1, floori(values.size()*q))]
+
+func _visible_detail_ready(renderer) -> bool:
+	if renderer.source.is_empty() or renderer.source.epoch!=renderer.epoch: return false
+	var width:float=renderer.source.bounds.size.x/pow(2.0,renderer.target_level)
+	var count:int=int(pow(2.0,renderer.target_level))
+	var first:=Vector2i((renderer.visible_world.position-renderer.source.bounds.position)/width).clamp(Vector2i.ZERO,Vector2i.ONE*(count-1))
+	var last:=Vector2i((renderer.visible_world.end-renderer.source.bounds.position)/width).clamp(Vector2i.ZERO,Vector2i.ONE*(count-1))
+	# Offscreen prefetch may still be working on a previous zoom. Check every
+	# destination tile the user can see, without waiting for unrelated work.
+	for layer in ["roads","blocks","buildings"]:
+		for y in range(first.y,last.y+1):
+			for x in range(first.x,last.x+1):
+				var key:=Vector3i(renderer.target_level,x,y)
+				if not renderer.Geometry.tile_rect(renderer.source.bounds,key).intersects(renderer.visible_world): continue
+				var id:String=renderer._chunk_id(key,layer)
+				if not renderer.chunks.has(id) or renderer.chunks[id].epoch!=renderer.epoch: return false
+	return true
 
 func _building_latency(map,focus:Vector2,warm:bool) -> void:
 	var renderer=map.chunk_renderer

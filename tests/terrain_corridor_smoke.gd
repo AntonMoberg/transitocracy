@@ -3,6 +3,7 @@ const Planner = preload("res://scripts/simulation/terrain_route_planner.gd")
 const Route = preload("res://scripts/simulation/road_route_builder.gd")
 class Area:
 	var bounds_km := Rect2(0,0,240,120)
+	var polygon_km:=PackedVector2Array([Vector2.ZERO,Vector2(240,0),Vector2(240,120),Vector2(0,120)])
 	func contains_point(p: Vector2) -> bool: return bounds_km.has_point(p)
 class Terrain:
 	var barrier := false
@@ -15,6 +16,14 @@ class NarrowRidge:
 	func elevation_at(p: Vector2) -> float: return 100.0 + 200.0 * exp(-pow((p.x-120.0)/0.5,2))
 	func slope_at(_p: Vector2) -> float: return 0.0
 	func water_at(_p: Vector2) -> bool: return false
+class BayArea:
+	var bounds_km:=Rect2(0,0,240,120)
+	var polygon_km:=PackedVector2Array([Vector2.ZERO,Vector2(104,0),Vector2(116,28),Vector2(128,0),Vector2(240,0),Vector2(240,120),Vector2(0,120)])
+	func contains_point(point:Vector2) -> bool: return Geometry2D.is_point_in_polygon(point,polygon_km)
+class FlatTerrain:
+	func elevation_at(_point:Vector2) -> float: return 100.0
+	func slope_at(_point:Vector2) -> float: return 0.0
+	func water_at(_point:Vector2) -> bool: return false
 class Region:
 	var jurisdictions := [Area.new()]
 	var terrain = Terrain.new()
@@ -43,6 +52,18 @@ func _initialize() -> void:
 	region.terrain.barrier = true
 	var blocked := Planner.new(region,8.0)
 	_check(blocked.plan_corridor(Vector2(16,80),Vector2(224,80)).is_empty(),"impossible water barrier must not gain a straight fallback")
+	var bay_region:=Region.new()
+	bay_region.jurisdictions=[BayArea.new()]
+	bay_region.terrain=FlatTerrain.new()
+	var coast_planner:=Planner.new(bay_region,8.0)
+	_check(bay_region.jurisdictions[0].contains_point(Vector2(112,24)) and bay_region.jurisdictions[0].contains_point(Vector2(120,24)),"bay fixture must have two dry grid endpoints")
+	_check(coast_planner._travel_cost(Vector2i(14,3),Vector2i(15,3),0,.06)==INF,"search must reject an edge crossing a bay despite two dry endpoints")
+	var coastal_trace:=coast_planner.plan_corridor(Vector2(16,24),Vector2(224,24))
+	_check(not coastal_trace.is_empty(),"highway guide must find the inland route around a bay")
+	if not coastal_trace.is_empty():
+		for i in range(1,coastal_trace.points.size()):
+			_check(Planner.Geography.segment_on_land(bay_region.jurisdictions[0].polygon_km,coastal_trace.points[i-1],coastal_trace.points[i]),"coastal search must not cut across the sea between dry grid cells")
+		_check(not Planner.new(bay_region,4.0).align_corridor(coastal_trace.points).is_empty(),"inland coastal guide must refine into a valid highway")
 	# Reusing a planner across classes must not reuse a permissive grade cost.
 	var reused := Planner.new(Region.new(),4.0)
 	reused.route(Vector2(80,80),Vector2(160,80),"Collector",Vector2.ZERO,Vector2.ZERO,false)
@@ -52,6 +73,12 @@ func _initialize() -> void:
 	var unbounded:=Planner.new(reused.region,4.0)
 	unbounded.use_tunnel_cost_bound=false
 	_check(highway==unbounded.route(Vector2(80,80),Vector2(160,80),"Highway",Vector2.ZERO,Vector2.ZERO,false),"cost bound must preserve mountain route results")
+	# A lazily retained fine planner must see later policy changes as well.
+	reused.fine_planner=Planner.new(reused.region,1.0)
+	reused.set_avoidance(PackedFloat32Array([3.0]),Vector2i.ZERO,1000.0,Vector2i.ONE)
+	_check(reused.fine_planner._avoid_at(Vector2(80,80))==3.0,"fine routing must receive updated avoidance policies")
+	reused.set_avoidance(PackedFloat32Array(),Vector2i.ZERO,4.0,Vector2i.ZERO)
+	_check(reused.fine_planner._avoid_at(Vector2(80,80))==0.0,"clearing avoidance must clear retained fine routing too")
 	var tunnel_region := Region.new()
 	tunnel_region.terrain = NarrowRidge.new()
 	var tunneling := Planner.new(tunnel_region,1.0)

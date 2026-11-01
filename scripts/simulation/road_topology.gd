@@ -199,7 +199,8 @@ static func structured(link,point:Vector2) -> bool:
 		if project(path,point).distance<0.02: return true
 	return false
 
-static func shared_runs(region,points:PackedVector2Array,road_class:String,excluded_id:int=-1) -> Array:
+static func shared_runs(region,points:PackedVector2Array,road_class:String,excluded_id:int=-1,minimum_km:float=SHARED_MIN_KM,spacing_km:float=SAMPLE_KM,nearest:bool=false,available:Callable=Callable()) -> Array:
+	if points.size()<2: return []
 	var source=Spatial.cache(region)
 	var owner=null
 	for link in region.road_links:
@@ -207,16 +208,20 @@ static func shared_runs(region,points:PackedVector2Array,road_class:String,exclu
 	var runs:=[]
 	var current:Dictionary={}
 	var total:float=length(points)
-	var count:int=ceili(total/SAMPLE_KM)
+	var count:int=ceili(total/spacing_km)
 	var stations_by_link:Dictionary={}
 	var travelled:=0.0
 	var segment:=1
 	for i in range(count+1):
-		var station:float=minf(i*SAMPLE_KM,total)
+		var station:float=minf(i*spacing_km,total)
 		while segment<points.size()-1 and travelled+points[segment-1].distance_to(points[segment])<station:
 			travelled+=points[segment-1].distance_to(points[segment]); segment+=1
 		var direction:Vector2=(points[segment]-points[segment-1]).normalized()
 		var point:Vector2=points[segment-1]+direction*(station-travelled)
+		if available.is_valid() and not available.call(station,point):
+			_finish_run(runs,current,minimum_km)
+			current={}
+			continue
 		var cell:=Vector2i(point.floor())
 		var seen:Dictionary={}
 		var best:Dictionary={}
@@ -238,10 +243,15 @@ static func shared_runs(region,points:PackedVector2Array,road_class:String,exclu
 					var gap:float=near.distance_to(point)
 					if gap>SHARED_NEAR_KM or structured(link,near): continue
 					if owner!=null and structured(owner,point): continue
-					if best.is_empty() or preferred(link,best.link) or link==best.link and gap<best.distance:
+					var better:bool=best.is_empty()
+					if not better:
+						if nearest and rank(link.road_class)==rank(best.link.road_class):
+							better=gap<best.distance-.00001 or absf(gap-best.distance)<=.00001 and preferred(link,best.link)
+						else: better=preferred(link,best.link) or link==best.link and gap<best.distance
+					if better:
 						best={"link":link,"point":near,"distance":gap,"segment":key.y}
 		if best.is_empty() or (not current.is_empty() and current.link!=best.link):
-			_finish_run(runs,current)
+			_finish_run(runs,current,minimum_km)
 			current={}
 		if best.is_empty(): continue
 		if not stations_by_link.has(best.link.id):
@@ -250,19 +260,20 @@ static func shared_runs(region,points:PackedVector2Array,road_class:String,exclu
 			stations_by_link[best.link.id]=stations
 		var near:Dictionary={"station":stations_by_link[best.link.id][best.segment-1]+best.point.distance_to(best.link.points[best.segment-1])}
 		if current.is_empty():
-			current={"link":best.link,"first":station,"last":station,"entry":near.station,"exit":near.station}
+			current={"link":best.link,"first":station,"last":station,"entry":near.station,"exit":near.station,"max_gap":best.distance}
 		else:
-			if absf(near.station-current.exit)>SAMPLE_KM*4:
-				_finish_run(runs,current)
-				current={"link":best.link,"first":station,"last":station,"entry":near.station,"exit":near.station}
+			if absf(near.station-current.exit)>spacing_km*4:
+				_finish_run(runs,current,minimum_km)
+				current={"link":best.link,"first":station,"last":station,"entry":near.station,"exit":near.station,"max_gap":best.distance}
 			else:
 				current.last=station
 				current.exit=near.station
-	_finish_run(runs,current)
+				current.max_gap=maxf(current.max_gap,best.distance)
+	_finish_run(runs,current,minimum_km)
 	return runs
 
-static func _finish_run(runs:Array,run:Dictionary) -> void:
-	if not run.is_empty() and run.last-run.first>=SHARED_MIN_KM and absf(run.exit-run.entry)>=SHARED_MIN_KM*0.7:
+static func _finish_run(runs:Array,run:Dictionary,minimum_km:float=SHARED_MIN_KM) -> void:
+	if not run.is_empty() and run.last-run.first>EPS and run.last-run.first>=minimum_km and absf(run.exit-run.entry)>=minimum_km*0.7:
 		runs.append(run)
 
 static func rounded(region,points:PackedVector2Array,road_class:String) -> PackedVector2Array:
@@ -491,9 +502,15 @@ static func smooth_corners(region,focus_id:int=-1) -> int:
 		region.street_spatial_cache={}
 	return smoothed
 
-static func consolidate(region,focus_id:int=-1) -> Dictionary:
+static func consolidate(region,focus_id:int=-1,options:Dictionary={}) -> Dictionary:
+	var minimum_km:float=options.get("minimum_km",SHARED_MIN_KM)
+	var spacing_km:float=options.get("spacing_km",SAMPLE_KM)
+	var accept_run:Callable=options.get("accept_run",Callable())
+	var find_runs:Callable=options.get("find_runs",Callable())
+	var build_fragment:Callable=options.get("build_fragment",Callable())
 	var jobs:=[]
 	var roads:Array=region.road_links.duplicate()
+	if options.has("source_ids"): roads=roads.filter(func(link):return options.source_ids.has(link.id))
 	if focus_id>=0:
 		# A player preview only needs roads near the requested corridor.
 		var candidates:Dictionary={focus_id:true}
@@ -513,26 +530,30 @@ static func consolidate(region,focus_id:int=-1) -> Dictionary:
 		roads=roads.filter(func(link):return candidates.has(link.id))
 	roads.sort_custom(preferred)
 	for link in roads:
-		if link.managed_neighborhood_id>=0 or link.length_km<SHARED_MIN_KM: continue
-		var runs:=shared_runs(region,link.points,link.road_class,link.id)
+		if link.managed_neighborhood_id>=0 or link.length_km<minimum_km: continue
+		var runs:Array=find_runs.call(link) if find_runs.is_valid() else shared_runs(region,link.points,link.road_class,link.id,minimum_km,spacing_km,options.get("nearest",false))
 		for run in runs:
+			if accept_run.is_valid() and not accept_run.call(link,run): continue
 			if focus_id>=0 and link.id!=focus_id and run.link.id!=focus_id: continue
 			jobs.append({"link":link,"run":run,"target_hash":hash(run.link.points)})
 			break
 	var merged:=0
 	var removed_km:=0.0
+	var deferred:Array[int]=[]
 	for job in jobs:
 		var link=job.link
 		var run:Dictionary=job.run
-		if not region.road_links.has(run.link) or hash(run.link.points)!=job.target_hash: continue
+		if not region.road_links.has(run.link) or hash(run.link.points)!=job.target_hash:
+			if region.road_links.has(link): deferred.append(link.id)
+			continue
 		var start:Vector2=sample(run.link.points,run.entry).point
 		var end:Vector2=sample(run.link.points,run.exit).point
 		var entry_node:=existing_attachment(run.link,run.entry)
 		var exit_node:=existing_attachment(run.link,run.exit)
 		if entry_node>=0: start=region.road_nodes[entry_node].position_km
 		if exit_node>=0: end=region.road_nodes[exit_node].position_km
-		var prefix:=fragment(region,link,0,run.first,link.points[0],start)
-		var suffix:=fragment(region,link,run.last,link.length_km,end,link.points[-1])
+		var prefix:Dictionary=build_fragment.call(link,0.0,run.first,link.points[0],start,run.link) if build_fragment.is_valid() else fragment(region,link,0,run.first,link.points[0],start)
+		var suffix:Dictionary=build_fragment.call(link,run.last,link.length_km,end,link.points[-1],run.link) if build_fragment.is_valid() else fragment(region,link,run.last,link.length_km,end,link.points[-1])
 		var transfers:=[]
 		var valid:=true
 		for junction in link.junctions:
@@ -555,12 +576,15 @@ static func consolidate(region,focus_id:int=-1) -> Dictionary:
 				replacements.append(clone_link(region,link,transfer.node,target,transfer.packet,false))
 		region.road_links.erase(link)
 		region.road_links.append_array(replacements)
+		# Fragment validators may query segment indices for the next job.
+		# Erasing a link changes those indices even when the count is unchanged.
+		region.street_spatial_cache={}
 		removed_km+=run.last-run.first
 		merged+=1
 	region.road_geometry_revision+=1
 	region.street_spatial_cache={}
 	if focus_id>=0: merged+=consolidate_approaches(region,focus_id)
-	return {"merged":merged,"shared_km":removed_km}
+	return {"merged":merged,"shared_km":removed_km,"deferred_ids":deferred}
 
 static func join_error(arms: Array) -> float:
 	if arms.size()!=2: return 0.0

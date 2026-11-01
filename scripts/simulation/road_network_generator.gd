@@ -7,13 +7,23 @@ const Planner = preload("res://scripts/simulation/terrain_route_planner.gd")
 const RoadPlanner = preload("res://scripts/simulation/road_planner.gd")
 const RoadGraph = preload("res://scripts/simulation/road_graph.gd")
 const Topology = preload("res://scripts/simulation/road_topology.gd")
+const RegionalRoutes = preload("res://scripts/simulation/regional_route_plan.gd")
+const RegionalCleanup = preload("res://scripts/simulation/regional_road_cleanup.gd")
 
 const COUNTRYSIDE_SPACING_KM = 30.0
 
 static var install_phase_us: Dictionary = {}
+static var route_plan_stats: Dictionary = {}
 
 
 static func generate(region,progress=null) -> void:
+	_build_city_streets(region,progress)
+	_build_regional_roads(region,progress)
+
+
+static func _build_city_streets(region,progress=null) -> void:
+	route_plan_stats={"routes":0,"reused_km":0.0,"new_parts":0}
+	install_phase_us={}
 	region.road_geometry_revision += 1
 	region.street_spatial_cache = {}
 	region.road_nodes.clear()
@@ -49,20 +59,21 @@ static func generate(region,progress=null) -> void:
 	if progress!=null: progress.report("Placing city streets",region)
 	for city in region.cities:
 		UrbanGraph.build_starting_city(region, city)
+
+
+static func _build_regional_roads(region,progress=null) -> void:
 	var planner = Planner.new(region)
 	var sites: Array[Dictionary] = _sites(region)
 	var generation_started: int = Time.get_ticks_msec()
 	print("Regional road sites: ", sites.size())
 	if sites.size() >= 2:
-		if progress!=null: progress.report("Building historical regional roads",region)
-		_build_historical_routes(region,planner,sites)
-		# Layered phases: trunk corridors first, then the rural web spreads
-		# from their interchanges and the city gates, avoiding trunk valleys.
+		# Establish the dominant physical corridor first. Historical guides still
+		# inform settlements, but their roads now share the accepted highway.
 		if progress!=null: progress.report("Routing highways",region)
 		var highways: Dictionary = _build_highways(region, planner, sites)
+		if progress!=null: progress.report("Building historical regional roads",region)
+		_build_historical_routes(region,Planner.new(region),sites)
 		var candidates: Array[Dictionary] = _proximity_edges(region, sites)
-		if not highways.is_empty():
-			planner.set_avoidance(highways["avoid_costs"], highways["avoid_origin"], highways["avoid_step"], highways["avoid_size"])
 		if progress!=null: progress.report("Connecting regional roads",region)
 		_build_countryside(region, planner, sites, candidates, highways,progress)
 		print("Countryside roads: %d links in %d ms" % [region.road_links.size(), Time.get_ticks_msec() - generation_started])
@@ -70,9 +81,26 @@ static func generate(region,progress=null) -> void:
 		_promote_access_spurs(region)
 		if progress!=null: progress.report("Refining road connections",region)
 		var topology_started:=Time.get_ticks_msec()
-		print("Shared corridors: ", Topology.consolidate(region))
+		var stems:=RegionalCleanup.refine(region)
+		print("Shared stems and loops: ",stems)
+		var sharing_options:Dictionary={"minimum_km":.4,"spacing_km":.1,"nearest":true,"accept_run":func(link,run):
+			return run.max_gap<=minf(1.0,(run.last-run.first)*.2) and not RegionalRoutes._protected_service(region,link,run)}
+		sharing_options["find_runs"]=func(link):return RegionalRoutes.consolidation_runs(region,link)
+		sharing_options["build_fragment"]=func(link,first,last,start,end,target):return RegionalCleanup.fragment(region,link,first,last,start,end,target)
+		var shared:=Topology.consolidate(region,-1,sharing_options)
+		for retry in range(2):
+			if shared.deferred_ids.is_empty(): break
+			var pending:Dictionary={}
+			for id in shared.deferred_ids: pending[id]=true
+			sharing_options["source_ids"]=pending
+			var next:=Topology.consolidate(region,-1,sharing_options)
+			next.merged+=shared.merged
+			next.shared_km+=shared.shared_km
+			shared=next
+		print("Shared corridors: ",shared)
 		print("Corridor consolidation ms: ",Time.get_ticks_msec()-topology_started)
 		topology_started=Time.get_ticks_msec()
+		print("Through junctions: ",RegionalRoutes.refine_through_junctions(region))
 		print("Road topology: ", Topology.cleanup(region))
 		print("Topology cleanup ms: ",Time.get_ticks_msec()-topology_started)
 		topology_started=Time.get_ticks_msec()
@@ -81,10 +109,28 @@ static func generate(region,progress=null) -> void:
 		var short_merges:=Topology.consolidate_approaches(region)
 		print("Shared approaches: ",short_merges)
 		print("Approach consolidation ms: ",Time.get_ticks_msec()-topology_started)
-		if short_merges>0: print("Final road topology: ",Topology.cleanup(region))
+		var final_stems:=RegionalCleanup.refine(region)
+		print("Final shared stems and loops: ",final_stems)
+		route_plan_stats["merged_stems"]=stems.stems+final_stems.stems
+		route_plan_stats["removed_bubbles"]=stems.bubbles+final_stems.bubbles
+		if short_merges+final_stems.stems+final_stems.bubbles>0: print("Final road topology: ",Topology.cleanup(region))
+		# Join repairs can make a previously rejected connector feasible. Revisit
+		# only the remaining unprotected candidates after those repairs.
+		var remaining:Dictionary={}
+		for candidate in RegionalRoutes.audit(region).shared_corridors: remaining[candidate.link_id]=true
+		if not remaining.is_empty():
+			sharing_options["source_ids"]=remaining
+			var late:=Topology.consolidate(region,-1,sharing_options)
+			print("Repaired corridor joins: ",late)
+			if late.merged>0:
+				var cleanup:=RegionalCleanup.refine(region)
+				route_plan_stats.merged_stems+=cleanup.stems
+				route_plan_stats.removed_bubbles+=cleanup.bubbles
+				print("Repaired corridor topology: ",Topology.cleanup(region))
 		_assign_highway_access(region, planner, highways.get("gate_cities", {}))
 		_mark_map_backbone(region)
 		print("Regional roads complete: %d ms" % (Time.get_ticks_msec() - generation_started))
+		print("Regional route sharing: ",route_plan_stats)
 	for link in region.road_links:
 		link.owner_jurisdiction_id = region.road_owner_for_points(link.points, link.road_class)
 		if link.road_class==Roads.HIGHWAY:
@@ -154,7 +200,7 @@ static func _facing_city_site(sites:Array[Dictionary],site_id:int,target:Vector2
 		var facing:float=sites[i].tangent.normalized().dot(delta.normalized())
 		# Attach on the side facing the incoming route. Nearest-point-only
 		# selection can force a road to loop around an outward-facing city gate.
-		var score:float=delta.length()+maxf(0.0,.25-facing)*8.0
+		var score:float=delta.length()+maxf(0.0,.25-facing)*24.0
 		if score<best_score:
 			best=i
 			best_score=score
@@ -250,6 +296,7 @@ static func _build_countryside(region, planner, sites: Array[Dictionary], candid
 	var install_us := 0
 	# Connect geographic components first; then add useful lowland loops.
 	for loops in [false, true]:
+		neighbors=_refresh_candidate_graph(region,sites,parents)
 		for edge_index in range(candidates.size()):
 			var edge: Dictionary = candidates[edge_index]
 			var a: int = edge["a"]
@@ -267,6 +314,14 @@ static func _build_countryside(region, planner, sites: Array[Dictionary], candid
 				if direct > 75.0 or _nearby_distance(neighbors, a, b, direct * 1.85) <= direct * 1.85:
 					continue
 			if alignments[edge_index]==null:
+				# Sharing and surface junctions can connect more sites than the
+				# intent's two endpoints. Refresh between bounded search batches,
+				# so later candidates do not add loops to an already served graph.
+				neighbors=_refresh_candidate_graph(region,sites,parents)
+				if not loops and _root(parents,a)==_root(parents,b): continue
+				if loops:
+					var direct:float=sites[a].point.distance_to(sites[b].point)
+					if _nearby_distance(neighbors,a,b,direct*1.85)<=direct*1.85: continue
 				# Route a bounded lookahead only after inexpensive graph tests.
 				# Eligibility is checked again when applying results in original order.
 				var batch:Array[Dictionary]=[]
@@ -338,6 +393,36 @@ static func _build_countryside(region, planner, sites: Array[Dictionary], candid
 				link.road_class = Roads.ARTERIAL
 	# Shared valley alignments are consolidated after the network is assembled.
 	# Rerouting a road in isolation discarded its existing junctions.
+
+
+static func _refresh_candidate_graph(region,sites:Array[Dictionary],parents:PackedInt32Array) -> Array[Dictionary]:
+	var view:=RoadGraph.adjacency(region)
+	var components:=_road_components(view)
+	var representatives:Dictionary={}
+	var neighbors:Array[Dictionary]=[]
+	for i in range(sites.size()+region.road_nodes.size()): neighbors.append({})
+	var offset:int=sites.size()
+	var city_sites:Dictionary={}
+	for i in range(sites.size()):
+		var node_id:int=sites[i].node
+		var component:int=components[node_id]
+		if representatives.has(component): parents[_root(parents,i)]=_root(parents,representatives[component])
+		else: representatives[component]=i
+		neighbors[i][offset+node_id]=0.0
+		neighbors[offset+node_id][i]=0.0
+		var city_id:int=sites[i].city
+		if city_id<0: continue
+		if city_sites.has(city_id):
+			neighbors[i][city_sites[city_id]]=1.0
+			neighbors[city_sites[city_id]][i]=1.0
+		else: city_sites[city_id]=i
+	for edge in range(view.edge_from.size()):
+		var a:int=offset+view.edge_from[edge]
+		var b:int=offset+view.edge_to[edge]
+		var km:float=region.road_links[view.edge_link[edge]].length_km*view.edge_fraction[edge]
+		neighbors[a][b]=minf(km,float(neighbors[a].get(b,INF)))
+		neighbors[b][a]=neighbors[a][b]
+	return neighbors
 
 
 const BRAID_SAMPLE_KM := 2.0
@@ -748,6 +833,30 @@ static func _nearby_distance(neighbors: Array[Dictionary], first: int, last: int
 
 
 static func _install(region, first: int, last: int, road_class: String, alignment: Dictionary):
+	if road_class==Roads.HIGHWAY:
+		return _install_piece(region,first,last,road_class,alignment)
+	var plan:=RegionalRoutes.prepare(region,first,last,road_class,alignment)
+	if plan.is_empty(): return _install_piece(region,first,last,road_class,alignment)
+	var result=null
+	for part in plan.parts:
+		var a:int=RegionalRoutes.materialize(region,part.from,part.to.node if part.alignment.length_km<=Topology.EPS else -1)
+		var b:int=RegionalRoutes.materialize(region,part.to,a if part.alignment.length_km<=Topology.EPS else -1)
+		if part.alignment.length_km<=Topology.EPS: continue
+		var link=_install_piece(region,a,b,road_class,part.alignment)
+		if result==null: result=link
+	for interval in plan.reused:
+		# Materialize even an entirely reused route's endpoints. Both graph
+		# access and traffic then use the existing capacity exactly once.
+		RegionalRoutes.materialize(region,interval.entry)
+		RegionalRoutes.materialize(region,interval.exit)
+		route_plan_stats.reused_km=float(route_plan_stats.get("reused_km",0.0))+interval.km
+		if result==null: result=interval.pieces[0].link
+	route_plan_stats.routes=int(route_plan_stats.get("routes",0))+1
+	route_plan_stats.new_parts=int(route_plan_stats.get("new_parts",0))+plan.parts.filter(func(part):return part.alignment.length_km>Topology.EPS).size()
+	return result
+
+
+static func _install_piece(region, first: int, last: int, road_class: String, alignment: Dictionary):
 	var link = Roads.new()
 	link.id = region.next_road_link_id
 	region.next_road_link_id += 1
@@ -794,14 +903,51 @@ static func _build_historical_routes(region, planner, sites: Array[Dictionary]) 
 			var value: float=sites[i].point.distance_to(guide.points[-1])
 			if value<distance: distance=value; b=i
 		if a<0 or b<0: continue
-		a=_facing_city_site(sites,a,sites[b].point)
-		b=_facing_city_site(sites,b,sites[a].point)
-		var points: PackedVector2Array=guide.points.duplicate()
-		points[0]=sites[a].point
-		points[-1]=sites[b].point
+		var near_a:float=Topology.project(guide.points,sites[a].point).station
+		var near_b:float=Topology.project(guide.points,sites[b].point).station
+		var lead:float=minf(12.0,absf(near_b-near_a)*.25)
+		a=_facing_city_site(sites,a,Topology.sample(guide.points,near_a+lead).point)
+		b=_facing_city_site(sites,b,Topology.sample(guide.points,maxf(0.0,near_b-lead)).point)
+		# The historical intent is already fulfilled when the accepted network
+		# provides a reasonably direct journey. Do not lay another full arterial
+		# alongside that journey merely to realize its old guide geometry.
+		var limit:float=Topology.length(guide.points)*1.35
+		if _existing_route_km(region,sites[a].node,sites[b].node,limit)<=limit:
+			guide["installed"]=true
+			guide["reused"]=true
+			continue
+		var points:=_trim_regional_guide(guide.points,sites[a],sites[b])
 		var alignment: Dictionary=planner.align_regional_corridor(points,sites[a].tangent,-sites[b].tangent)
+		if not alignment.is_empty() and RegionalRoutes.has_hook(alignment.points):
+			alignment=planner.route(sites[a].point,sites[b].point,Roads.ARTERIAL,sites[a].tangent,-sites[b].tangent,true,true)
 		guide["installed"]=not alignment.is_empty()
 		if not alignment.is_empty(): _install(region,sites[a].node,sites[b].node,Roads.ARTERIAL,alignment)
+
+
+static func _existing_route_km(region,first:int,last:int,limit:float) -> float:
+	var view:=RoadGraph.adjacency(region)
+	var neighbors:Array[Dictionary]=[]
+	for i in range(view.neighbors.size()): neighbors.append({})
+	for edge in range(view.edge_from.size()):
+		var a:int=view.edge_from[edge]
+		var b:int=view.edge_to[edge]
+		var km:float=region.road_links[view.edge_link[edge]].length_km*view.edge_fraction[edge]
+		neighbors[a][b]=minf(km,float(neighbors[a].get(b,INF)))
+		neighbors[b][a]=neighbors[a][b]
+	return _nearby_distance(neighbors,first,last,limit)
+
+
+static func _trim_regional_guide(guide:PackedVector2Array,first:Dictionary,last:Dictionary) -> PackedVector2Array:
+	var a:float=Topology.project(guide,first.point).station
+	var b:float=Topology.project(guide,last.point).station
+	var points:=Topology.slice(guide,a,b)
+	# Enlarged cities can consume several old macro-guide anchors. Remove
+	# those behind the real outward mouth rather than drawing back to them.
+	while points.size()>0 and (points[0]-first.point).dot(first.tangent)<.35: points.remove_at(0)
+	while points.size()>0 and (points[-1]-last.point).dot(last.tangent)<.35: points.remove_at(points.size()-1)
+	points.insert(0,first.point)
+	points.append(last.point)
+	return points
 
 
 static func _build_highways(region, planner, sites: Array[Dictionary]) -> Dictionary:
@@ -810,27 +956,18 @@ static func _build_highways(region, planner, sites: Array[Dictionary]) -> Dictio
 	# Highway endpoints are chosen around real settlements, independently of
 	# optional countryside samples. This remains deterministic as density changes.
 	for city_id in region.regional_center_ids if not region.regional_center_ids.is_empty() else region.starting_city_ids:
-		var center: Vector2 = region.cities[city_id].center_km
-		var best := Vector2.INF
-		var best_score := INF
-		for radius in [8.0, 12.0, 16.0]:
-			for direction in range(16):
-				var point: Vector2 = center + Vector2.from_angle(direction * TAU / 16.0) * radius
-				if not region.jurisdictions[0].contains_point(point) or region.terrain.water_at(point): continue
-				var slope: float = region.terrain.slope_at(point)
-				if slope > 0.10: continue
-				var score: float = radius + slope * 200.0 + maxf(0.0, region.terrain.elevation_at(point) - region.terrain.elevation_at(center)) * 0.02
-				if score < best_score:
-					best_score = score
-					best = point
-		if not best.is_finite(): continue
-		_add_site(region, sites, best)
+		var gateway:=_highway_gateway(region,sites,city_id)
+		if gateway.is_empty(): continue
+		_add_site(region, sites, gateway.point)
 		var node_id: int = sites[-1].node
 		gate_cities[city_id] = node_id
-		gates.append({"point":best, "node":node_id, "city":city_id})
+		gates.append({"point":gateway.point, "node":node_id, "city":city_id,"mouth":gateway.mouth})
 	if gates.size() < 2: return {}
 	var macro = Planner.new(region, 8.0)
 	var detailed = Planner.new(region, 4.0)
+	var urban_costs:=_developed_avoidance(region)
+	macro.set_avoidance(urban_costs.costs,urban_costs.origin,AVOID_STEP_KM,urban_costs.size)
+	detailed.set_avoidance(urban_costs.costs,urban_costs.origin,AVOID_STEP_KM,urban_costs.size)
 	var candidates := _state_corridor_candidates(gates, macro)
 	var installed: Array = []
 	var served := {}
@@ -845,7 +982,7 @@ static func _build_highways(region, planner, sites: Array[Dictionary]) -> Dictio
 			for point in candidate.guide:
 				if RoadPlanner.closest_point(installed[0].points, point).distance_to(point) > 20.0: distinct += 1
 			if newly_served < 2 or distinct < candidate.guide.size() / 2: continue
-		var alignment: Dictionary = detailed.align_corridor(candidate.guide)
+		var alignment: Dictionary = _highway_alignment(region,detailed,candidate.guide)
 		if alignment.is_empty(): continue
 		var connection := {}
 		if not installed.is_empty():
@@ -890,10 +1027,10 @@ static func _build_highways(region, planner, sites: Array[Dictionary]) -> Dictio
 			var alignment := {}
 			if road_class == Roads.HIGHWAY:
 				var guide: Dictionary = macro.plan_corridor(gate.point, choice.point)
-				if not guide.is_empty(): alignment = detailed.align_corridor(guide.points)
+				if not guide.is_empty(): alignment = _highway_alignment(region,detailed,guide.points)
 			if alignment.is_empty():
 				road_class = Roads.ARTERIAL
-				alignment = planner.route(gate.point, choice.point, road_class, Vector2.ZERO, Vector2.ZERO, true, true)
+				alignment = planner.route(gate.point, choice.point, road_class, Topology.continuation(region,gate.node), Vector2.ZERO, true, true)
 			if alignment.is_empty(): continue
 			var target_id: int = RoadPlanner._node_at(region, choice.link, choice.point)
 			if target_id < 0:
@@ -915,9 +1052,94 @@ static func _build_highways(region, planner, sites: Array[Dictionary]) -> Dictio
 		for node_id in [link.from_node_id, link.to_node_id]:
 			region.road_nodes[node_id].is_interchange = true
 			region.road_nodes[node_id].interchange_owner_jurisdiction_id = region.road_owner_for_points(PackedVector2Array([region.road_nodes[node_id].position_km]), Roads.HIGHWAY)
+	# Connect the selected outward mouth now, so subsequent historical intents
+	# can use the actual city-to-highway network rather than duplicate it.
+	var feeders=Planner.new(region,1.0)
+	for gate in gates:
+		var mouths:Array=sites.filter(func(site):return site.city==gate.city)
+		mouths.sort_custom(func(a,b):return a.point.distance_squared_to(gate.point)<b.point.distance_squared_to(gate.point))
+		for mouth in mouths:
+			var feeder:Dictionary=feeders.route(mouth.point,gate.point,Roads.ARTERIAL,mouth.tangent,Vector2.ZERO,false)
+			if feeder.is_empty(): continue
+			_install(region,mouth.node,gate.node,Roads.ARTERIAL,feeder)
+			break
 	print("Terrain corridors: candidates=%d highways=%d cities=%d" % [candidates.size(), installed.size(), gates.size()])
-	var avoidance: Dictionary = _highway_avoidance(region)
-	return {"gate_cities":gate_cities,"avoid_costs":avoidance.get("costs",PackedFloat32Array()),"avoid_origin":avoidance.get("origin",Vector2i.ZERO),"avoid_step":avoidance.get("step",4.0),"avoid_size":avoidance.get("size",Vector2i.ZERO)}
+	# Lower hierarchies may use the same valley. Reuse is resolved against the
+	# accepted graph at installation, rather than repelling them into doglegs.
+	return {"gate_cities":gate_cities}
+
+
+static func _developed_clearance(region,point:Vector2) -> float:
+	var result:=INF
+	for neighborhood in region.neighborhoods:
+		var layout=neighborhood.street_layout
+		if layout==null: continue
+		var bounds:Rect2=layout.bounds
+		var nearest:=Vector2(clampf(point.x,bounds.position.x,bounds.end.x),clampf(point.y,bounds.position.y,bounds.end.y))
+		if nearest.distance_to(point)>=result: continue
+		if bounds.has_point(point) and Geometry2D.is_point_in_polygon(point,layout.polygon): return 0.0
+		for i in range(layout.polygon.size()):
+			result=minf(result,point.distance_to(Geometry2D.get_closest_point_to_segment(point,layout.polygon[i],layout.polygon[(i+1)%layout.polygon.size()])))
+	return result
+
+
+static func _highway_alignment(region,planner,guide:PackedVector2Array) -> Dictionary:
+	var alignment:Dictionary=planner.align_corridor(guide)
+	if not alignment.is_empty() and _clears_development(region,alignment.points): return alignment
+	# Broad smoothing may cut across the built-up land avoided by the macro
+	# search, or a fixed guide anchor may prevent a legal curve. Retry the
+	# terrain search without those anchors and validate the actual alignment.
+	alignment=planner.route(guide[0],guide[-1],Roads.HIGHWAY,Vector2.ZERO,Vector2.ZERO,true,true)
+	if alignment.is_empty() or not _clears_development(region,alignment.points): return {}
+	return alignment
+
+
+static func _clears_development(region,points:PackedVector2Array) -> bool:
+	for neighborhood in region.neighborhoods:
+		var layout=neighborhood.street_layout
+		if layout==null: continue
+		var bounds:Rect2=layout.bounds.grow(.25)
+		for i in range(1,points.size()):
+			if not Rect2(points[i-1],Vector2.ZERO).expand(points[i]).grow(.001).intersects(bounds): continue
+			var count:int=maxi(1,ceili(points[i-1].distance_to(points[i])/.2))
+			for j in range(count+1):
+				var point:Vector2=points[i-1].lerp(points[i],float(j)/count)
+				if layout.bounds.has_point(point) and Geometry2D.is_point_in_polygon(point,layout.polygon): return false
+	return true
+
+
+static func _highway_gateway(region,sites:Array[Dictionary],city_id:int) -> Dictionary:
+	var best:Dictionary={}
+	var score:=INF
+	var center:Vector2=region.cities[city_id].center_km
+	for mouth in sites:
+		if mouth.city!=city_id: continue
+		for distance in [2.0,4.0,8.0,12.0]:
+			for turn in [0.0,-PI*.25,PI*.25]:
+				var point:Vector2=mouth.point+mouth.tangent.rotated(turn)*distance
+				if not region.jurisdictions[0].contains_point(point) or region.terrain.water_at(point): continue
+				var slope:float=region.terrain.slope_at(point)
+				if slope>.10 or _developed_clearance(region,point)<2.0-Topology.EPS: continue
+				var value:float=distance+point.distance_to(center)*.15+slope*200.0+absf(turn)*2.0
+				if value<score:
+					score=value
+					best={"point":point,"mouth":mouth.node}
+	return best
+
+
+static func _developed_avoidance(region) -> Dictionary:
+	var bounds:Rect2=region.jurisdictions[0].bounds_km
+	var origin:=Vector2i(floori(bounds.position.x/AVOID_STEP_KM),floori(bounds.position.y/AVOID_STEP_KM))
+	var size:=Vector2i(ceili(bounds.end.x/AVOID_STEP_KM)-origin.x,ceili(bounds.end.y/AVOID_STEP_KM)-origin.y)
+	var costs:=PackedFloat32Array()
+	costs.resize(size.x*size.y)
+	for neighborhood in region.neighborhoods:
+		if neighborhood.street_layout==null: continue
+		var area:Rect2=neighborhood.street_layout.bounds.grow(2.0)
+		for y in range(maxi(0,floori(area.position.y/AVOID_STEP_KM)-origin.y),mini(size.y,ceili(area.end.y/AVOID_STEP_KM)-origin.y+1)):
+			for x in range(maxi(0,floori(area.position.x/AVOID_STEP_KM)-origin.x),mini(size.x,ceili(area.end.x/AVOID_STEP_KM)-origin.x+1)):
+				costs[y*size.x+x]=12.0
+	return {"costs":costs,"origin":origin,"size":size}
 
 
 static func _corridor_junction(region, sites: Array[Dictionary], link, point: Vector2) -> int:
@@ -931,7 +1153,7 @@ static func _corridor_junction(region, sites: Array[Dictionary], link, point: Ve
 	return node_id
 
 
-static func _corridor_connection(_region, macro, detailed, existing, points: PackedVector2Array) -> Dictionary:
+static func _corridor_connection(region, macro, detailed, existing, points: PackedVector2Array) -> Dictionary:
 	var choices: Array[Dictionary] = []
 	for i in range(0, points.size(), maxi(1, points.size()/24)):
 		var a: Vector2 = RoadPlanner.closest_point(existing.points, points[i])
@@ -942,7 +1164,7 @@ static func _corridor_connection(_region, macro, detailed, existing, points: Pac
 	for choice in choices.slice(0, 4):
 		var trace: Dictionary = macro.plan_corridor(choice.a, choice.b)
 		if trace.is_empty(): continue
-		var alignment: Dictionary = detailed.align_corridor(trace.points)
+		var alignment: Dictionary = _highway_alignment(region,detailed,trace.points)
 		if not alignment.is_empty(): return {"a":choice.a,"b":choice.b,"alignment":alignment}
 	return {}
 

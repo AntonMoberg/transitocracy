@@ -155,6 +155,33 @@ func _start_snapshot(next_signature: String) -> void:
 	var bounds: Rect2 = snapshot_region.jurisdictions[0].bounds_km
 	var width: float = pow(2.0, ceilf(log(maxf(bounds.size.x, bounds.size.y)) / log(2.0)))
 	var same_terrain: bool = source.get("terrain") == snapshot_region.terrain
+	if not same_terrain:
+		# Empty areas in a new world produce no changed-feature bounds. Keeping
+		# old chunks there would draw the previous world's roads over new sea.
+		for chunk in chunks.values():
+			for node in chunk.nodes:
+				node.hide()
+				retire.append(node)
+		for upload in uploads:
+			for node in upload.nodes:
+				node.hide()
+				retire.append(node)
+		old_data["source"]=source
+		old_data["uploads"]=uploads
+		source={}
+		uploads=[]
+		chunks.clear()
+		requests.clear()
+		watched.clear()
+		watch_cursor=0
+		cache_bytes=0
+		target_level=0
+		traffic_slots={}
+		traffic_image=null
+		traffic_texture=null
+		previous_texture=null
+		traffic_signature=""
+		traffic_pending=false
 	snapshot = {"features": [], "bounds": Rect2(bounds.position, Vector2.ONE * width), "terrain": snapshot_region.terrain, "epoch": epoch, "slots": source.get("slots", {}).duplicate() if same_terrain else {}, "previous": source.get("fingerprints", {}) if same_terrain else {}, "local_slots": [], "signature": next_signature}
 	snapshot_cursor = 0
 	snapshot_stage = 0

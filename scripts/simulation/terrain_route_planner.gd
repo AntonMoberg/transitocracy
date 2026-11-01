@@ -84,6 +84,8 @@ func set_avoidance(costs: PackedFloat32Array, origin: Vector2i, step: float, siz
 	avoid_size = size
 	if not edge_computed.is_empty():
 		edge_computed.fill(0)
+	if fine_planner != null:
+		fine_planner.set_avoidance(costs, origin, step, size)
 
 
 func _avoid_at(point: Vector2) -> float:
@@ -166,6 +168,7 @@ func _route_impl(first: Vector2, last: Vector2, road_class: String, start_tangen
 		fine_planner.generated_highway = generated_highway
 		fine_planner.valley_weight = valley_weight
 		fine_planner.tunnel_limit_km = tunnel_limit_km
+		fine_planner.corridor_search = corridor_search
 		fine_planner.edge_computed.fill(0)
 		return fine_planner.route(first, last, road_class, start_tangent, end_tangent)
 	return {}
@@ -204,7 +207,10 @@ func _travel_cost(first_cell: Vector2i, last_cell: Vector2i, direction: int, gra
 		var a: Vector2 = Vector2(first_cell) * step_km
 		var b: Vector2 = Vector2(last_cell) * step_km
 		var middle_index: int = _cell_data(Vector2i(roundi((a.x + b.x) * 0.5 / step_km), roundi((a.y + b.y) * 0.5 / step_km)))
-		if middle_index >= 0 and cell_land[middle_index] != 0:
+		# Land at the grid vertices does not guarantee the edge stays inland:
+		# a diagonal can clip a bay between them. Reject it during search so
+		# alignment does not keep rediscovering an impossible coastal shortcut.
+		if middle_index >= 0 and cell_land[middle_index] != 0 and _segment_on_land(a,b):
 			var maximum := 0.0
 			var previous: float = cell_height_m[first_index]
 			var water_length := 0.0
