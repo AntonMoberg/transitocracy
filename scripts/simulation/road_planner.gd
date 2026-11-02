@@ -346,6 +346,7 @@ static func advance_day(region, day_key: int) -> bool:
 
 
 static func refresh_upkeep(region) -> void:
+	load("res://scripts/simulation/municipal_parks.gd").refresh_upkeep(region)
 	for area in region.jurisdictions:
 		area.daily_road_upkeep = 0.0
 	for link in region.road_links:

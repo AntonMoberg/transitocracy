@@ -87,6 +87,12 @@ var road_rebuild_thread: Thread
 var development_thread: Thread
 var development_job
 var development_dirty_cities: Array[int] = []
+var park_preparation_request:Dictionary={}
+var park_preview:Dictionary={}
+var park_preview_serial:=0
+var park_status:Label
+var park_apply:Button
+var park_tool_selector:OptionButton
 var development_prepared: Dictionary = {}
 var development_preparation_request: Dictionary = {}
 var development_waiting_approval: Dictionary = {}
@@ -633,6 +639,7 @@ func _build_interface() -> void:
 			_request_development_preparation(region.development_candidates[selected_candidate_id]))
 	inspector_controls.add_child(development_controls)
 	zoning_controls.visibility_changed.connect(func() -> void: development_controls.visible = zoning_controls.visible)
+	_build_park_controls()
 	review_queue_label = Label.new()
 	review_queue_label.text = "GROWTH REVIEW · select several to approve"
 	review_queue_label.visible = false
@@ -770,6 +777,15 @@ func _choose_hud_tool(index: int) -> void:
 
 
 func _dismiss_hud() -> void:
+	if map_view!=null and not map_view.park_mode.is_empty():
+		if not map_view.park_blocks.is_empty():
+			map_view.park_blocks.clear()
+			_request_park_preview()
+			map_view.refresh_dynamic()
+		else:
+			park_tool_selector.select(0)
+			_set_park_tool(0)
+		return
 	if development_controls.zoning_popup.visible:
 		development_controls.zoning_popup.hide()
 	elif road_start_node!=-1 or road_start_position.is_finite() or planning_has_start or not pending_road_preview.is_empty():
@@ -1047,11 +1063,11 @@ func _refresh_fiscal_controls() -> void:
 			stack.append_array(child.child_ids)
 	var totals: Dictionary = region.get_jurisdiction_totals(area.id)
 	var available_text: String = "∞" if region.dev_mode else _format_count(roundi(balance))
-	fiscal_label.text = "%s  •  $%s available  •  $%s reserved  •  $%s/day net%s" % [area.name, available_text, _format_count(region.reserved_development_funds(area.id)), _format_count(roundi(income + property + sales + fees + grants - upkeep - transfers)), pending_text]
-	fiscal_label.tooltip_text = "%s: %s people, %s jobs\nAvailable treasury $%s • Development reserves $%s\nIncome $%s/day  •  Property $%s/day\nSales $%s today  •  Fees $%s today\nState grants $%s/day  •  Transfers $%s/day\nRoad upkeep $%s/day" % [
+	fiscal_label.text = "%s  •  $%s available  •  $%s reserved  •  $%s/day net%s" % [area.name, available_text, _format_count(region.reserved_development_funds(area.id)), _format_count(roundi(income + property + sales + fees + grants - upkeep - area.daily_park_upkeep - transfers)), pending_text]
+	fiscal_label.tooltip_text = "%s: %s people, %s jobs\nAvailable treasury $%s • Development reserves $%s\nIncome $%s/day  •  Property $%s/day\nSales $%s today  •  Fees $%s today\nState grants $%s/day  •  Transfers $%s/day\nRoad upkeep $%s/day · Parks $%s/day" % [
 		area.name, _format_count(totals["population"]), _format_count(totals["jobs"]), available_text, _format_count(region.reserved_development_funds(area.id)),
 		_format_count(roundi(income)), _format_count(roundi(property)),
-		_format_count(roundi(sales)), _format_count(roundi(fees)), _format_count(roundi(grants)), _format_count(roundi(transfers)), _format_count(roundi(upkeep))]
+		_format_count(roundi(sales)), _format_count(roundi(fees)), _format_count(roundi(grants)), _format_count(roundi(transfers)), _format_count(roundi(upkeep)), _format_count(roundi(area.daily_park_upkeep))]
 	hud.population_label.text = "%s people" % _compact_count(int(totals.population))
 	hud.population_label.tooltip_text = "%s • %s people" % [area.name,_format_count(int(totals.population))]
 	hud.funds_button.text = "$%s" % ("∞" if region.dev_mode else _compact_count(roundi(balance)))
@@ -1147,6 +1163,13 @@ func _generate_region(seed_value: int) -> void:
 	development_dirty_cities.clear()
 	development_prepared.clear()
 	development_preparation_request.clear()
+	park_preparation_request.clear()
+	park_preview.clear()
+	park_preview_serial+=1
+	if map_view!=null: map_view.set_park_mode("")
+	if park_tool_selector!=null:
+		park_tool_selector.select(0)
+		_set_park_tool(0)
 	development_waiting_approval.clear()
 	approving_keys.clear()
 	seed_input.set_value_no_signal(seed_value)
@@ -1992,6 +2015,9 @@ func _on_development_zoning(neighborhood_id: int, shares: Dictionary, density: D
 
 
 func _on_map_mode_selected(index: int) -> void:
+	if index!=2 and map_view!=null and not map_view.park_mode.is_empty():
+		park_tool_selector.select(0)
+		_set_park_tool(0)
 	map_mode_selector.select(index)
 	if index==2: hud.select_section("Zoning",false)
 	elif index==1: hud.select_section("Statistics",false)
@@ -2533,6 +2559,9 @@ func _poll_road_rebuild() -> void:
 		_update_road_status()
 		road_status_label.text=result.reason
 		if result.edit_kind in ["approval","approvals"]: zoning_status_label.text=result.reason
+		if result.edit_kind=="parks":
+			_request_park_preview()
+			park_status.text=result.reason+"\nRefreshing park preview…"
 		return
 	if result.is_empty() or not result["errors"].is_empty():
 		push_error("Road recalculation failed.")
@@ -2551,6 +2580,11 @@ func _poll_road_rebuild() -> void:
 	traffic_state = result["traffic_state"]
 	traffic_profile = traffic_state.profile
 	map_view.region = region
+	if result.get("edit_kind","")=="parks":
+		map_view.park_blocks.clear()
+		park_preview.clear()
+		park_status.text=result.edit_outcome.reason
+		park_apply.disabled=true
 	if result.get("edit_kind","")=="road":
 		_cancel_road_preview()
 		if result.edit_outcome.has("components_after"):
@@ -2605,7 +2639,7 @@ func _refresh_inspector(reset_scroll: bool = true) -> void:
 func _refresh_review_queue() -> void:
 	if review_queue == null:
 		return
-	var showing: bool = region != null and map_view.map_mode == "Zoning"
+	var showing: bool = region != null and map_view.map_mode == "Zoning" and map_view.park_mode.is_empty()
 	review_queue_label.visible = showing
 	review_queue.visible = showing
 	review_approve_button.visible = showing
@@ -2771,7 +2805,10 @@ func _start_development_job() -> void:
 		return
 	if not deferred_region_edits.is_empty(): return
 	var request: Dictionary
-	if not development_preparation_request.is_empty():
+	if not park_preparation_request.is_empty():
+		request=park_preparation_request
+		park_preparation_request={}
+	elif not development_preparation_request.is_empty():
 		request = development_preparation_request
 		development_preparation_request = {}
 	elif not development_dirty_cities.is_empty():
@@ -2797,7 +2834,11 @@ func _poll_development_job() -> void:
 	development_job = null
 	if generation_start_pending or generation_thread != null: return
 	if cancelled: result = {}
-	if result.get("kind", "") == "prepare":
+	if result.get("kind", "") == "parks_preview":
+		if result.serial==park_preview_serial:
+			park_preview=result.packet
+			_show_park_preview()
+	elif result.get("kind", "") == "prepare":
 		development_prepared = result.packet
 	elif region != null and preload("res://scripts/simulation/development_job.gd").publish_suggestions(region, result):
 		development_dirty_cities.clear()
@@ -2808,3 +2849,61 @@ func _poll_development_job() -> void:
 		development_waiting_approval = {}
 		request["prepared"] = development_prepared
 		_start_region_edit(request)
+
+
+func _build_park_controls() -> void:
+	park_tool_selector=OptionButton.new()
+	for title in ["Development districts","Create park","Return park to zoning"]: park_tool_selector.add_item(title)
+	park_tool_selector.item_selected.connect(_set_park_tool)
+	hud.slots.Zoning.add_child(park_tool_selector)
+	park_status=Label.new()
+	park_status.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+	park_status.text="Click or drag over whole blocks. Middle-drag pans; right-click clears.\nParks improve desirability within 500 m."
+	park_status.visible=false
+	hud.slots.Zoning.add_child(park_status)
+	park_apply=Button.new()
+	park_apply.text="Apply park changes"
+	park_apply.disabled=true
+	park_apply.visible=false
+	park_apply.pressed.connect(_apply_parks)
+	hud.slots.Zoning.add_child(park_apply)
+	map_view.park_selection_changed.connect(_request_park_preview)
+
+func _request_park_preview() -> void:
+	park_preview_serial+=1
+	park_preview.clear()
+	park_apply.disabled=true
+	park_preparation_request.clear()
+	if region==null or map_view.park_blocks.is_empty():
+		park_status.text="Click or drag over completed blocks. Streets are preserved."
+		return
+	park_status.text="Preparing park costs and displacement…"
+	park_preparation_request={"kind":"parks_preview","serial":park_preview_serial,"selection":map_view.park_blocks.duplicate(),"remove":map_view.park_mode=="Remove"}
+
+func _show_park_preview() -> void:
+	park_apply.disabled=not park_preview.get("ok",false)
+	if park_preview.is_empty(): return
+	var notice:String=park_preview.reason
+	if notice.is_empty(): notice="Zoning restored for future construction." if park_preview.remove else "Park benefit: up to +8 desirability within 500 m."
+	park_status.text="%d blocks · %.1f ha · $%s\nUpkeep %s$%s/day · capacity removed %s homes / %s jobs\nDisplaced %s households / %s jobs\n%s"%[park_preview.selection.size(),park_preview.area_ha,_format_count(park_preview.cost),"−" if park_preview.upkeep<0 else "",_format_count(roundi(absf(park_preview.upkeep))),_format_count(park_preview.homes),_format_count(park_preview.jobs),_format_count(park_preview.occupied_homes),_format_count(park_preview.occupied_jobs),notice]
+	park_status.tooltip_text="Parks provide up to +8 desirability within 500 m.\nCreation costs $100,000/ha plus clearing and displacement.\nUpkeep is $50/ha/day.\nReturning a park to zoning enables future construction, with no refund or immediate occupancy."
+
+func _set_park_tool(index:int) -> void:
+	map_view.set_park_mode(["","Create","Remove"][index])
+	park_status.visible=index>0
+	park_apply.visible=index>0
+	_refresh_review_queue()
+
+
+func _apply_parks() -> void:
+	if park_preview.is_empty() or not park_preview.get("ok",false): return
+	park_apply.disabled=true
+	park_status.text="Applying park changes…"
+	_apply_park_packet(park_preview.duplicate(true))
+
+func _apply_park_packet(packet:Dictionary) -> void:
+	if _region_snapshot_busy():
+		# Keep the reviewed selection and price even if the user keeps painting.
+		deferred_region_edits.append(_apply_park_packet.bind(packet))
+		return
+	_start_region_edit({"kind":"parks","preview":packet})

@@ -26,13 +26,25 @@ static func bounds(points: PackedVector2Array) -> Rect2:
 static func index_source(source: Dictionary) -> Dictionary:
 	# A narrow land-cover skirt closes street-width gaps between completed
 	# blocks. It never includes undeveloped administrative city polygons.
+	var features:Array=[]
 	for feature in source.features:
 		if feature.layer == "water" and feature.kind == "line": RiverGeometry.prepare(feature)
 		if feature.get("urban_fill", false):
 			var expanded: Array[PackedVector2Array] = Geometry2D.offset_polygon(feature.points, 0.012)
-			if not expanded.is_empty(): feature.points = expanded[0]
+			var part_id:=0
+			for polygon in expanded:
+				var dry:Array=[polygon]
+				if source.get("terrain")!=null and source.terrain.water_exclusions!=null: dry=source.terrain.water_exclusions.clip(polygon)
+				for piece in dry:
+					var part:Dictionary=feature.duplicate()
+					part.points=piece
+					part.identity=feature.identity+":dry:%d"%part_id
+					features.append(part); part_id+=1
+		else: features.append(feature)
+	source.features=features
 	_prepare_junctions_and_crossings(source)
 	preload("res://scripts/ui/street_detail_geometry.gd").prepare(source)
+	preload("res://scripts/ui/interchange_geometry.gd").prepare(source)
 	var prepared:Dictionary={}
 	var prepared_bytes:=0
 	for feature in source.features:
@@ -67,14 +79,21 @@ static func index_source(source: Dictionary) -> Dictionary:
 			changed[feature.layer].append(feature.bounds)
 			if previous.has(identity):
 				changed[feature.layer].append(previous[identity].bounds)
-		var first: Vector2i = cell(feature.bounds.position, extent)
-		var last: Vector2i = cell(feature.bounds.end, extent)
-		for y in range(first.y, last.y + 1):
-			for x in range(first.x, last.x + 1):
-				var key := Vector2i(x, y)
-				if not grid.has(key):
-					grid[key] = []
-				grid[key].append(i)
+		if not grid.has(feature.layer): grid[feature.layer]={"coarse":{},"fine":{}}
+		var resolution:int=clampi(ceili(extent.size.x/.5),64,4096)
+		var first:=cell(feature.bounds.position,extent,resolution)
+		var last:=cell(feature.bounds.end,extent,resolution)
+		var bucket:String="fine"
+		# Long rivers, borders and regional roads keep a coarse footprint; city
+		# features use a sparse 500 m grid instead of scanning an entire metropolis.
+		if (last.x-first.x+1)*(last.y-first.y+1)>64:
+			bucket="coarse"; first=cell(feature.bounds.position,extent); last=cell(feature.bounds.end,extent)
+		var layer_grid:Dictionary=grid[feature.layer][bucket]
+		for y in range(first.y,last.y+1):
+			for x in range(first.x,last.x+1):
+				var key:=Vector2i(x,y)
+				if not layer_grid.has(key): layer_grid[key]=[]
+				layer_grid[key].append(i)
 	for identity in previous:
 		if not fingerprints.has(identity):
 			var old: Dictionary = previous[identity]
@@ -87,21 +106,31 @@ static func index_source(source: Dictionary) -> Dictionary:
 	source["grid"] = grid
 	return source
 
-static func cell(point: Vector2, extent: Rect2) -> Vector2i:
-	var relative: Vector2 = (point - extent.position) / extent.size * GRID
-	return Vector2i(clampi(floori(relative.x), 0, GRID - 1), clampi(floori(relative.y), 0, GRID - 1))
+static func cell(point: Vector2, extent: Rect2, resolution:int=GRID) -> Vector2i:
+	var relative: Vector2 = (point - extent.position) / extent.size * resolution
+	return Vector2i(clampi(floori(relative.x), 0, resolution - 1), clampi(floori(relative.y), 0, resolution - 1))
 
-static func query(source: Dictionary, rect: Rect2) -> Array:
-	var first := cell(rect.position, source.bounds)
-	var last := cell(rect.end, source.bounds)
-	var seen := {}
-	for y in range(first.y, last.y + 1):
-		for x in range(first.x, last.x + 1):
-			for id in source.grid.get(Vector2i(x, y), []):
-				if source.features[id].bounds.intersects(rect):
-					seen[id] = true
-	var ids := seen.keys()
-	ids.sort()
+static func query(source: Dictionary, rect: Rect2, layer:String="") -> Array:
+	var seen:Dictionary={}
+	for name in source.grid:
+		if not layer.is_empty() and name!=layer: continue
+		for bucket in ["coarse","fine"]:
+			var resolution:int=GRID if bucket=="coarse" else clampi(ceili(source.bounds.size.x/.5),64,4096)
+			var first:=cell(rect.position,source.bounds,resolution)
+			var last:=cell(rect.end,source.bounds,resolution)
+			var grid:Dictionary=source.grid[name][bucket]
+			# Overview requests may cover millions of empty sparse cells.
+			if (last.x-first.x+1)*(last.y-first.y+1)>grid.size()*2:
+				for key in grid:
+					if key.x<first.x or key.y<first.y or key.x>last.x or key.y>last.y: continue
+					for id in grid[key]:
+						if not seen.has(id) and source.features[id].bounds.intersects(rect): seen[id]=true
+			else:
+				for y in range(first.y,last.y+1):
+					for x in range(first.x,last.x+1):
+						for id in grid.get(Vector2i(x,y),[]):
+							if not seen.has(id) and source.features[id].bounds.intersects(rect): seen[id]=true
+	var ids:=seen.keys(); ids.sort()
 	return ids
 
 static func tile_rect(extent: Rect2, key: Vector3i) -> Rect2:
@@ -124,7 +153,8 @@ static func build(source: Dictionary, key: Vector3i, layer: String) -> Dictionar
 	var districts := 0
 	# Clip in the fragment shader, retaining original joins and junction endpoints.
 	# The buffer is split into small uploads, including within a single feature.
-	for id in query(source, rect.grow(24.0 / ppk)):
+	var ids:=query(source,rect.grow(24.0 / ppk),layer)
+	for id in ids:
 		var feature: Dictionary = source.features[id]
 		if feature.layer != layer or float(feature.get("min_ppk", 0.0)) > ppk * 2.0:
 			continue
@@ -142,7 +172,10 @@ static func build(source: Dictionary, key: Vector3i, layer: String) -> Dictionar
 			var slot: int = feature.get("slot", -1)
 			var width: float = feature.get("meters", 0.0)
 			var pixel_width: float = feature.get("pixels", 1.0)
-			if layer == "roads" or feature.get("elevated", false):
+			if feature.get("slip_road",false):
+				append_line(buffer,chunks,points,rect,Color(2.75,.85,slot+1,1.0))
+				append_line(buffer,chunks,points,rect,Color(1.75,.65,slot+1,4.0))
+			elif layer == "roads" or feature.get("elevated", false):
 				var lanes: int = feature.get("lanes", 1)
 				var highway: bool = feature.get("highway", false)
 				var lane_m: float = 3.6 if highway else 3.25

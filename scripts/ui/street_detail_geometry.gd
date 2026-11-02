@@ -13,6 +13,8 @@ static func offset_path(path:PackedVector2Array,offset:float) -> PackedVector2Ar
 	return result
 
 static func separated_at(feature:Dictionary,point:Vector2) -> bool:
+	for crossing in feature.get("crossings",[]):
+		if point.distance_to(crossing.point)<.001: return true
 	for span in feature.get("terrain_spans",[]):
 		if span.kind not in ["Bridge","Tunnel"]: continue
 		var path:PackedVector2Array=span.get("points",PackedVector2Array([span.from,span.to]))
@@ -76,24 +78,64 @@ static func prepare(source:Dictionary) -> void:
 				var cell:=Vector2i((point/.25).floor())
 				if not label_grid.has(cell): label_grid[cell]=[]
 				label_grid[cell].append({"point":point,"direction":(b-a).normalized(),"length":distance/steps,"name":name,"local":f.get("local",false),"identity":f.identity})
+	# Urban context belongs to the junction's surroundings, including an arterial
+	# arriving from open countryside. It is independent of distant link endpoints.
+	var urban_grid:Dictionary={}
+	for feature in source.features:
+		if feature.layer!="blocks" or feature.kind!="block": continue
+		var rect:=Rect2(feature.points[0],Vector2.ZERO)
+		for point in feature.points: rect=rect.expand(point)
+		var first:=Vector2i((rect.position/.5).floor())
+		var last:=Vector2i((rect.end/.5).floor())
+		for y in range(first.y,last.y+1):
+			for x in range(first.x,last.x+1):
+				var cell:=Vector2i(x,y)
+				if not urban_grid.has(cell): urban_grid[cell]=[]
+				urban_grid[cell].append(rect.grow(.035))
+	var interchange_points:Dictionary={}
+	for point in source.get("interchanges",{}).values(): interchange_points[node_key(point)]=true
+	for node in nodes.values():
+		for rect in urban_grid.get(Vector2i((node.point/.5).floor()),[]):
+			if rect.has_point(node.point): node.urban=true; break
+		node["clearance"]=node.half+.006
+		if interchange_points.has(node_key(node.point)): node.urban=false
+		if node.arms.size()<3: continue
+		for a in node.arms:
+			for b in node.arms:
+				var dot:float=a.direction.dot(b.direction)
+				if dot<-.95 or dot>.95: continue
+				node.clearance=maxf(node.clearance,minf(.055,maxf(a.half,b.half)/maxf(.2,absf(a.direction.cross(b.direction)))+.004))
 	for f in roads:
-		if not f.get("urban",false) and not f.get("local",false): continue
+		if not f.get("urban",false) and not f.get("local",false):
+			var station:=0.0
+			var length:=Topology.length(f.points)
+			for i in range(f.points.size()):
+				if i>0: station+=f.points[i-1].distance_to(f.points[i])
+				var node:Dictionary=nodes.get(node_key(f.points[i]),{})
+				if not node.get("urban",false) or node.get("arms",[]).size()<3: continue
+				for interval in [Vector2(maxf(0,station-.10),maxf(0,station-node.clearance)),Vector2(minf(length,station+node.clearance),minf(length,station+.10))]:
+					if interval.y-interval.x<.001: continue
+					var path:=Topology.slice(f.points,interval.x,interval.y)
+					var identity:String=f.identity+":urban:%s:%s"%[station,interval.x]
+					additions.append({"identity":identity+":center","kind":"line","layer":"street_details","points":path,"meters":.12,"slot":-6,"min_ppk":2000.0})
+					additions.append({"identity":identity+":walk","kind":"line","layer":"sidewalks","points":path,"meters":node.half*2000+4,"slot":-8,"min_ppk":500.0})
+			continue
 		var points:PackedVector2Array=f.points
 		var length:=Topology.length(points)
 		var start:Dictionary=nodes.get(node_key(points[0]),{})
 		var end:Dictionary=nodes.get(node_key(points[-1]),{})
-		var low:float=start.half+.006 if start.get("arms",[]).size()>=3 else 0.0
-		var high:float=length-(end.half+.006 if end.get("arms",[]).size()>=3 else 0.0)
+		var low:float=start.clearance if start.get("arms",[]).size()>=3 else 0.0
+		var high:float=length-(end.clearance if end.get("arms",[]).size()>=3 else 0.0)
 		if high<=low: continue
 		var gaps:Array=[]
 		var station:=0.0
 		for index in range(1,points.size()-1):
 			station+=points[index-1].distance_to(points[index])
 			var node:Dictionary=nodes.get(node_key(points[index]),{})
-			if node.get("arms",[]).size()>=3: gaps.append(Vector2(station-node.half-.006,station+node.half+.006))
+			if node.get("arms",[]).size()>=3: gaps.append(Vector2(station-node.clearance,station+node.clearance))
 		for junction in f.get("junctions",[]):
 			var node:Dictionary=nodes.get(node_key(Topology.sample(points,junction.station_km).point),{})
-			if node.get("arms",[]).size()>=3: gaps.append(Vector2(junction.station_km-node.half-.006,junction.station_km+node.half+.006))
+			if node.get("arms",[]).size()>=3: gaps.append(Vector2(junction.station_km-node.clearance,junction.station_km+node.clearance))
 		gaps.sort_custom(func(a,b):return a.x<b.x)
 		gaps.append(Vector2(high,high))
 		for gap in gaps:
@@ -116,9 +158,12 @@ static func prepare(source:Dictionary) -> void:
 		for i in range(arms.size()):
 			var a:Dictionary=arms[i]
 			var b:Dictionary=arms[(i+1)%arms.size()]
-			if absf(a.direction.dot(b.direction))>.3 or a.direction.cross(b.direction)<=0: continue
-			var corner:Vector2=node.point+a.direction*b.half+b.direction*a.half
-			var radius:float=minf(.002,minf(a.half,b.half)*.75)
+			if a.direction.dot(b.direction)<-.98 or a.direction.dot(b.direction)>.94 or a.direction.cross(b.direction)<=0: continue
+			var intersection=Geometry2D.line_intersects_line(node.point+a.direction.orthogonal()*a.half,a.direction,node.point-b.direction.orthogonal()*b.half,b.direction)
+			if intersection==null: continue
+			var corner:Vector2=intersection
+			if corner.distance_to(node.point)>.055: continue
+			var radius:float=minf(.004,minf(a.half,b.half)*.75)
 			var patch:=PackedVector2Array([corner])
 			for step in range(9):
 				var t:float=step/8.0
@@ -128,7 +173,9 @@ static func prepare(source:Dictionary) -> void:
 			var arm:Dictionary=node.arms[arm_id]
 			var direction:Vector2=arm.direction
 			var normal:=direction.orthogonal()
-			var center:Vector2=node.point+direction*(node.half+.003)
+			var center:Vector2=node.point+direction*(node.clearance-.003)
+			var stop:Vector2=center+direction*.0035
+			additions.append({"identity":"stop:%s:%d"%[key,arm_id],"kind":"line","layer":"street_details","points":PackedVector2Array([stop,stop+normal*arm.half*.90]),"meters":.35,"slot":-7,"min_ppk":2000.0})
 			var stripes:int=floori(arm.half*2.0/.0009)
 			for stripe in range(stripes):
 				var p:Vector2=center+normal*((stripe+.5)*.0009-arm.half)

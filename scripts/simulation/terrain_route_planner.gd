@@ -161,7 +161,7 @@ func _route_impl(first: Vector2, last: Vector2, road_class: String, start_tangen
 			var result: Dictionary = _profile(points, road_class, traced["tunnels"])
 			if not result.is_empty():
 				return result
-	if allow_fine and step_km > 1.0 and not long_range:
+	if allow_fine and step_km > 1.0 and (not long_range or first.distance_to(last)<180.0):
 		if fine_planner == null:
 			fine_planner = get_script().new(region, 1.0)
 			fine_planner.set_avoidance(avoid_costs, avoid_origin, avoid_step, avoid_size)
@@ -170,7 +170,7 @@ func _route_impl(first: Vector2, last: Vector2, road_class: String, start_tangen
 		fine_planner.tunnel_limit_km = tunnel_limit_km
 		fine_planner.corridor_search = corridor_search
 		fine_planner.edge_computed.fill(0)
-		return fine_planner.route(first, last, road_class, start_tangent, end_tangent)
+		return fine_planner.route(first, last, road_class, start_tangent, end_tangent, false, long_range)
 	return {}
 
 

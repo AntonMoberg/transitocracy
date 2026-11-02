@@ -60,7 +60,10 @@ static func ensure_node(region, point: Vector2, city_id: int, preferred_id: int 
 		var trial: Vector2 = Planner.closest_point(link.points, point)
 		if trial.distance_to(point) < 0.002:
 			for endpoint_id in [link.from_node_id, link.to_node_id]:
-				if region.road_nodes[endpoint_id].position_km.distance_to(trial) < 0.005:
+				# Reuse only an actually coincident junction. Near a diagonal
+				# frontage, a five-metre shortcut detached collector geometry
+				# from its returned graph node. Otherwise split at the frontage.
+				if region.road_nodes[endpoint_id].position_km.distance_to(point) < 0.001:
 					return endpoint_id
 			arterial_id = link.id
 			nearest = trial

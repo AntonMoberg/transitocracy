@@ -2,6 +2,12 @@ extends Control
 
 const MapStyle = preload("res://scripts/ui/map_style.gd")
 
+signal park_selection_changed
+var park_mode:String=""
+var park_blocks:Array[Vector2i]=[]
+var park_dragging:=false
+var park_selecting:=true
+
 signal neighborhood_selected(neighborhood_id: int)
 signal candidate_selected(candidate_id: int)
 signal local_street_selected(neighborhood_id: int, edge_id: int)
@@ -994,7 +1000,8 @@ func _draw_dynamic_content(pen) -> void:
 		# Interactive suggestions use the live camera, like their hit tests.
 		# Keeping them in the band-scaled static bake can lose their coverage
 		# when switching modes or crossing a zoom band.
-		_draw_zoning_candidates(pen)
+		if park_mode.is_empty(): _draw_zoning_candidates(pen)
+		_draw_park_selection(pen)
 	# Accessibility/desirability circles belong to trip analysis. The normal
 	# map shows the actual developed blocks and ordinary place labels.
 	if map_mode == "Trips":
@@ -2985,6 +2992,7 @@ func _zoom_at(screen_position: Vector2, factor: float) -> void:
 
 
 func _gui_input(event: InputEvent) -> void:
+	if _park_input(event): return
 	if event is InputEventMagnifyGesture:
 		_zoom_at(event.position, event.factor)
 		accept_event()
@@ -3409,3 +3417,64 @@ class MapOverlay:
 	func _gui_input(event: InputEvent) -> void:
 		if map != null:
 			map._gui_input(event)
+
+
+func set_park_mode(value:String) -> void:
+	park_mode=value
+	park_blocks.clear()
+	park_dragging=false
+	park_selection_changed.emit()
+	refresh_dynamic()
+
+func _park_at(point:Vector2) -> Vector2i:
+	if region==null: return Vector2i(-1,-1)
+	for n in region.neighborhoods:
+		var layout=n.street_layout
+		if layout==null or n.development_plan==null or not layout.bounds.has_point(point): continue
+		for id in range(layout.blocks.size()):
+			var block:Dictionary=layout.blocks[id]
+			if block.get("demolished",false) or int(block.phase)>n.development_plan.completed_phase: continue
+			if park_mode=="Remove" and block.get("park_kind","")!="Municipal": continue
+			if park_mode=="Create" and block.park: continue
+			if Geometry2D.is_point_in_polygon(point,block.polygon): return Vector2i(n.id,id)
+	return Vector2i(-1,-1)
+
+func _paint_park(point:Vector2) -> void:
+	var address:=_park_at(point)
+	if address.x<0: return
+	if park_selecting and not park_blocks.has(address): park_blocks.append(address)
+	elif not park_selecting: park_blocks.erase(address)
+
+func _park_input(event:InputEvent) -> bool:
+	if map_mode!="Zoning" or park_mode.is_empty(): return false
+	if event is InputEventMouseButton and event.button_index==MOUSE_BUTTON_LEFT:
+		if event.pressed:
+			park_selecting=not park_blocks.has(_park_at(_screen_to_world(event.position)))
+			park_dragging=true
+			_paint_park(_screen_to_world(event.position))
+		else:
+			park_dragging=false
+			park_selection_changed.emit()
+		refresh_dynamic(); accept_event(); return true
+	if event is InputEventMouseButton and event.button_index==MOUSE_BUTTON_RIGHT and event.pressed:
+		park_blocks.clear(); park_selection_changed.emit(); refresh_dynamic(); accept_event(); return true
+	if event is InputEventMouseMotion and park_dragging:
+		# Fill crossed blocks even when the mouse travels more than one per frame.
+		var last:=_screen_to_world(event.position)
+		var first:=_screen_to_world(event.position-event.relative)
+		var count:int=clampi(ceili(first.distance_to(last)/.020),1,100)
+		for i in range(count+1): _paint_park(first.lerp(last,float(i)/count))
+		refresh_dynamic(); accept_event(); return true
+	if event is InputEventMouseMotion and event.button_mask&MOUSE_BUTTON_MASK_MIDDLE:
+		pan+=event.relative; _sync_view(); refresh_dynamic(); accept_event(); return true
+	return false
+
+func _draw_park_selection(pen) -> void:
+	for address in park_blocks:
+		if address.x>=region.neighborhoods.size(): continue
+		var n=region.neighborhoods[address.x]
+		if n.street_layout==null or address.y>=n.street_layout.blocks.size(): continue
+		var polygon:=_screen_polyline(n.street_layout.blocks[address.y].polygon)
+		pen.draw_colored_polygon(polygon,Color("69bd89",.6))
+		polygon.append(polygon[0])
+		pen.draw_polyline(polygon,Color("24865e"),2.0,true)

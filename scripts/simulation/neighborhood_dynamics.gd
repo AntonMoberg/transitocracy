@@ -46,6 +46,7 @@ static func initialize(region) -> void:
 
 
 static func refresh_desirability(region) -> void:
+	var park_bonuses:Dictionary=load("res://scripts/simulation/municipal_parks.gd").bonuses(region)
 	var max_access := _maximum_access(region)
 	FiscalCalculator.refresh_tax_estimates(region)
 	for neighborhood in region.neighborhoods:
@@ -68,7 +69,7 @@ static func refresh_desirability(region) -> void:
 		var amenities: float = clampf((float(neighborhood.zone_shares.get("Commercial", 0)) + 0.5 * float(neighborhood.zone_shares.get("Mixed", 0))) / 40.0, 0.0, 1.0)
 		var access: float = region.accessibility[neighborhood.id] / max_access
 		var county = region.jurisdictions[region.county_ids[neighborhood.county_id]]
-		neighborhood.desirability = clampf(10.0 + 30.0 * access + 25.0 * affordability + 10.0 * wealth_buffer + 10.0 * vacancy + 10.0 * amenities - 30.0 * (region.jurisdictions[0].income_tax_rate + county.income_tax_rate), 0.0, 100.0)
+		neighborhood.desirability = clampf(10.0 + float(park_bonuses.get(neighborhood.id,0)) + 30.0 * access + 25.0 * affordability + 10.0 * wealth_buffer + 10.0 * vacancy + 10.0 * amenities - 30.0 * (region.jurisdictions[0].income_tax_rate + county.income_tax_rate), 0.0, 100.0)
 
 
 static func advance_day(region) -> void:

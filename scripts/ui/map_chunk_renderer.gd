@@ -9,6 +9,8 @@ const LAYERS = ["water", "borders", "blocks", "clearance", "sidewalks", "roads",
 const BUDGET_US = 1000
 const CACHE_BYTES = 192 * 1024 * 1024
 const MAX_WORKERS = 2
+# Publish topology and water before expensive decorative detail, at every LOD.
+const JOB_LAYERS = ["water", "roads", "structures", "blocks", "buildings", "junctions", "sidewalks", "street_details", "clearance", "borders"]
 
 var map
 var source: Dictionary = {}
@@ -18,6 +20,7 @@ var snapshot_cursor := 0
 var snapshot_stage := 0
 var neighborhood_part := 0
 var reservation_part := 0
+var base_snapshot_started := false
 var neighborhood_masks: Array[PackedVector2Array] = []
 var requested_signature := ""
 var epoch := 0
@@ -130,8 +133,10 @@ func tick() -> void:
 	var next_signature := signature()
 	if next_signature != requested_signature:
 		_start_snapshot(next_signature)
-	_capture_snapshot(started + BUDGET_US)
 	_poll_workers()
+	# Capture and publication share the budget. Once a mesh is ready, capture
+	# must leave room for it instead of starving uploads for the entire city.
+	_capture_snapshot(started + (BUDGET_US / 2 if not uploads.is_empty() else BUDGET_US))
 	_publish(started + BUDGET_US)
 	if not source.is_empty():
 		var desired := maxi(0, floori(log(maxf(1.0, source.bounds.size.x * ppk / 512.0)) / log(2.0)))
@@ -182,11 +187,12 @@ func _start_snapshot(next_signature: String) -> void:
 		previous_texture=null
 		traffic_signature=""
 		traffic_pending=false
-	snapshot = {"features": [], "bounds": Rect2(bounds.position, Vector2.ONE * width), "terrain": snapshot_region.terrain, "epoch": epoch, "slots": source.get("slots", {}).duplicate() if same_terrain else {}, "previous": source.get("fingerprints", {}) if same_terrain else {}, "local_slots": [], "signature": next_signature}
+	snapshot = {"features": [], "interchanges":{}, "bounds": Rect2(bounds.position, Vector2.ONE * width), "terrain": snapshot_region.terrain, "epoch": epoch, "slots": source.get("slots", {}).duplicate() if same_terrain else {}, "previous": source.get("fingerprints", {}) if same_terrain else {}, "local_slots": [], "signature": next_signature}
 	snapshot_cursor = 0
 	snapshot_stage = 0
 	neighborhood_part = 0
 	reservation_part = 0
+	base_snapshot_started = false
 	snapshot["prepared_buildings"]=source.get("prepared_buildings",{}) if same_terrain else {}
 	_retire_cpu_data(old_data)
 
@@ -206,8 +212,15 @@ func _capture_snapshot(deadline: int) -> void:
 				var slot: int = snapshot.slots.get(link.id, snapshot.slots.size())
 				snapshot.slots[link.id] = slot
 				snapshot.features.append({"identity": "road:%d" % link.id, "kind": "line", "layer": "roads", "points": link.points.duplicate(), "lanes": link.lanes_per_direction, "highway": link.road_class == "Highway", "slot": slot, "min_ppk": limits.x, "fade": limits, "style": style, "junctions": link.junctions.duplicate(true), "crossings": link.crossings.duplicate(true), "terrain_spans": link.terrain_spans.duplicate(true)})
+				var feature:Dictionary=snapshot.features[-1]
+				feature["from_node"]=link.from_node_id
+				feature["to_node"]=link.to_node_id
+				var contacts:Array=[link.from_node_id,link.to_node_id]
+				for junction in link.junctions: contacts.append(junction.node_id)
+				for id in contacts:
+					if region.road_nodes[id].is_interchange: snapshot.interchanges[id]=region.road_nodes[id].position_km
 				snapshot.features[-1]["street_name"]=link.street_name
-				snapshot.features[-1]["urban"]=link.managed_neighborhood_id>=0 or (region.road_nodes[link.from_node_id].is_urban_street and region.road_nodes[link.to_node_id].is_urban_street)
+				snapshot.features[-1]["urban"]=link.managed_neighborhood_id>=0 or (link.length_km<2.0 and region.road_nodes[link.from_node_id].city_id==region.road_nodes[link.to_node_id].city_id and region.road_nodes[link.from_node_id].is_urban_street and region.road_nodes[link.to_node_id].is_urban_street)
 			1:
 				if snapshot_cursor >= region.jurisdictions.size():
 					_next_stage()
@@ -233,6 +246,18 @@ func _capture_snapshot(deadline: int) -> void:
 				var lake: Dictionary = region.terrain.lakes[snapshot_cursor]
 				snapshot.features.append({"identity": "lake:%d" % snapshot_cursor, "kind": "block", "layer": "water", "points": lake.polygon.duplicate(), "color": Style.WATER})
 			4:
+				# On a new world, roads/rivers/interchanges need no building
+				# inventory. Publish this small immutable snapshot while the
+				# budgeted city capture continues, then refine it in place.
+				if source.is_empty() and not base_snapshot_started:
+					if workers.size() + map.terrain_detail_workers.size() >= MAX_WORKERS: return
+					var base_thread := Thread.new()
+					var base_source:Dictionary=snapshot.duplicate(true)
+					base_source["base_only"]=true
+					if base_thread.start(Callable(Geometry, "index_source").bind(base_source), Thread.PRIORITY_LOW) == OK:
+						workers.append({"thread":base_thread,"kind":"base_index","epoch":epoch})
+						base_snapshot_started = true
+					else: return
 				if snapshot_cursor >= region.neighborhoods.size():
 					_next_stage()
 					continue
@@ -251,7 +276,11 @@ func _capture_snapshot(deadline: int) -> void:
 			_:
 				if workers.size() + map.terrain_detail_workers.size() >= MAX_WORKERS:
 					return
+				# Keep the final source after the early source, regardless of
+				# worker completion order. Unchanged water/roads reuse meshes.
+				if workers.any(func(worker):return worker.kind == "base_index"): return
 				var thread := Thread.new()
+				if source.get("epoch",-1) == epoch: snapshot.previous = source.get("fingerprints",{})
 				var owned := snapshot
 				snapshot = {}
 				if thread.start(Callable(Geometry, "index_source").bind(owned), Thread.PRIORITY_LOW) == OK:
@@ -336,7 +365,13 @@ func _poll_workers() -> void:
 			result={}
 			_retire_cpu_data(discarded)
 			continue
-		if job.kind == "index":
+		if job.kind in ["index", "base_index"]:
+			if job.kind == "index" and source.get("base_only",false):
+				# The final source adds local streets/junction context. Reject
+				# still-running coarse-source jobs even though the world itself
+				# has not changed; they must not overwrite refined road meshes.
+				epoch += 1
+				result.epoch = epoch
 			# Old chunks remain visible until their replacements are published.
 			var old_source:Dictionary={"source":source}
 			source = result
@@ -382,6 +417,7 @@ func _select_chunks(ppk: float) -> void:
 	visible_streets = 0
 	visible_districts = 0
 	for layer in LAYERS:
+		if source.get("base_only",false) and layer not in ["water","roads","structures","borders"]: continue
 		var minimum: float = 100.0 if layer == "buildings" else 0.0
 		if ppk < minimum:
 			continue
@@ -431,7 +467,7 @@ func _job_priority(job: Dictionary) -> float:
 	var priority: float = 0.0 if visible else 100.0
 	if job.key.x == 0:
 		priority -= 10.0
-	priority += ["roads","buildings","blocks","sidewalks","junctions","street_details","clearance","structures","water","borders"].find(job.layer)
+	priority += JOB_LAYERS.find(job.layer)
 	return priority + minf(0.9, rect.get_center().distance_to(visible_world.get_center()) / maxf(1.0,visible_world.size.length()) * 0.1)
 
 func _start_jobs() -> void:
@@ -458,7 +494,8 @@ func _start_jobs() -> void:
 		var limit := 1 if first.layer == "buildings" else 4
 		while not pending.is_empty() and batch.size() < limit:
 			var id: String = pending[0]
-			if requests[id].layer != first.layer:
+			# A visible tile must not wait for an offscreen tile in its batch.
+			if requests[id].layer != first.layer or (requests[id].priority >= 100.0) != (first.priority >= 100.0):
 				break
 			pending.pop_front()
 			ids.append(id)
@@ -467,12 +504,15 @@ func _start_jobs() -> void:
 		if thread.start(Callable(Geometry, "build_batch").bind(source, batch), Thread.PRIORITY_LOW) == OK:
 			for id in ids:
 				requests[id].running = true
-			workers.append({"thread": thread, "kind": "chunks", "epoch": epoch})
+			workers.append({"thread": thread, "kind": "chunks", "epoch": epoch,"ids":ids})
 			build_count += batch.size()
 
 
 func _publish(deadline: int) -> void:
 	var started := Time.get_ticks_usec()
+	# A large building upload can span many frames. Let ready river and
+	# interchange packets pass it, without increasing the main-thread budget.
+	uploads.sort_custom(func(a,b):return _job_priority(a) < _job_priority(b))
 	while not uploads.is_empty() and Time.get_ticks_usec() < deadline:
 		var result: Dictionary = uploads[0]
 		if result.epoch != epoch:

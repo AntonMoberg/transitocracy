@@ -90,6 +90,16 @@ func _initialize() -> void:
 	var gateway:=Generator._highway_gateway(region,[{"city":0,"point":Vector2(6,0),"tangent":Vector2.RIGHT,"node":1}],0)
 	_check(not gateway.is_empty() and Generator._developed_clearance(region,gateway.point)>=1.998,"highway gateways must stay outside actual developed footprints")
 	_check(not Generator._clears_development(region,PackedVector2Array([Vector2.ZERO,Vector2(10,0)])),"highway smoothing must not cut through developed land")
+	# A legal physical gate must also have dry, clear coarse-search anchors.
+	layout.bounds=Rect2(5,6,4,4)
+	layout.polygon=PackedVector2Array([Vector2(5,6),Vector2(9,6),Vector2(9,10),Vector2(5,10)])
+	region.cities[0].center_km=Vector2(7,8)
+	gateway=Generator._highway_gateway(region,[{"city":0,"point":Vector2(9,8),"tangent":Vector2.RIGHT,"node":1}],0)
+	_check(not gateway.is_empty(),"No safe highway routing gate")
+	if not gateway.is_empty():
+		for spacing in [4.0,8.0]:
+			var anchor:Vector2=(gateway.point/spacing).round()*spacing
+			_check(Generator._developed_clearance(region,anchor)>=.5 and Generator._clears_development(region,PackedVector2Array([gateway.point,anchor])),"Highway gate rounded back inside a city")
 	_shared_tail()
 	_cross_and_rejoin()
 	_separated_cross_and_rejoin()

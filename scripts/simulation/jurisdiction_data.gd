@@ -16,6 +16,7 @@ var neighborhood_ids: Array[int] = []
 var center_km: Vector2 = Vector2.ZERO
 var bounds_km: Rect2 = Rect2()
 var polygon_km: PackedVector2Array = PackedVector2Array()
+var land_query
 var generation_weight: float = 1.0
 
 var income_tax_rate: float = 0.0
@@ -33,10 +34,12 @@ var daily_fee_revenue: float = 0.0
 var daily_grant_revenue: float = 0.0
 var daily_transfer_expense: float = 0.0
 var daily_road_upkeep: float = 0.0
+var daily_park_upkeep: float = 0.0
 var last_fiscal_change: float = 0.0
 
 
 func contains_point(point: Vector2) -> bool:
+	if land_query!=null: return land_query.contains(point)
 	if not bounds_km.grow(BOUNDARY_TOLERANCE_KM).has_point(point):
 		return false
 	return polygon_contains_point(point, polygon_km) if not polygon_km.is_empty() else bounds_km.has_point(point)
@@ -74,7 +77,7 @@ func daily_revenue() -> float:
 
 
 func daily_net() -> float:
-	return daily_revenue() - daily_road_upkeep - daily_transfer_expense
+	return daily_revenue() - daily_road_upkeep - daily_park_upkeep - daily_transfer_expense
 
 
 func is_congestion_hour(hour: int) -> bool:

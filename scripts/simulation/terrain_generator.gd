@@ -4,10 +4,14 @@ const TerrainData = preload("res://scripts/simulation/terrain_data.gd")
 const RIVER_CATCHMENT_CELLS = 32.0
 
 
-static func generate(seed_value: int, outline: PackedVector2Array, bounds: Rect2, coastline: PackedVector2Array):
+static func generate(seed_value: int, outline: PackedVector2Array, bounds: Rect2, coastline: PackedVector2Array, land_query=null):
 	var terrain = TerrainData.new()
 	terrain.seed_value = seed_value
 	terrain.coastline = coastline
+	terrain.shorelines.append(coastline)
+	terrain.shore_query=preload("res://scripts/simulation/shore_query.gd").new([coastline])
+	terrain.land_polygon=outline
+	terrain.land_query=land_query if land_query!=null else preload("res://scripts/simulation/land_query.gd").new(outline)
 	terrain.bounds = bounds.grow(TerrainData.GRID_KM)
 	terrain.width = ceili(terrain.bounds.size.x / TerrainData.GRID_KM) + 1
 	terrain.height = ceili(terrain.bounds.size.y / TerrainData.GRID_KM) + 1
@@ -31,7 +35,7 @@ static func generate(seed_value: int, outline: PackedVector2Array, bounds: Rect2
 		for x in range(terrain.width):
 			var point: Vector2 = terrain.bounds.position + Vector2(x, y) * TerrainData.GRID_KM
 			var id: int = y * terrain.width + x
-			var coast_distance: float = point.distance_to(_closest_coast_point(point, coastline))
+			var coast_distance: float = point.distance_to(terrain.closest_shore(point))
 			coast_distances[id] = coast_distance
 			var bx: float = broad.get_noise_2d(point.x * 1000.0, point.y * 1000.0)
 			var hx: float = hills.get_noise_2d(point.x * 1000.0, point.y * 1000.0)
@@ -62,6 +66,7 @@ static func generate(seed_value: int, outline: PackedVector2Array, bounds: Rect2
 	_make_drainage(terrain, outline, coast_distances)
 	_make_delta_branches(terrain, outline)
 	terrain.index_rivers()
+	terrain.water_exclusions=load("res://scripts/simulation/water_exclusions.gd").new(terrain)
 	return terrain
 
 
@@ -72,13 +77,16 @@ static func _mountain_ranges(seed_value: int, bounds: Rect2) -> Array[Dictionary
 	var count: int = rng.randi_range(2, 3)
 	for index in range(count):
 		var axis: Vector2 = Vector2(1.0, rng.randf_range(-0.24, 0.24)).normalized()
+		if bounds.size.y > bounds.size.x: axis = Vector2(axis.y, axis.x)
 		var center := bounds.position + bounds.size * Vector2(rng.randf_range(0.40, 0.62), (float(index) + 0.7) / (float(count) + 0.4))
-		center += Vector2(rng.randf_range(-bounds.size.x * 0.08, bounds.size.x * 0.08), rng.randf_range(-12.0, 12.0))
+		if bounds.size.y>bounds.size.x:
+			center=bounds.position+bounds.size*Vector2((float(index)+.7)/(float(count)+.4),rng.randf_range(.40,.62))
+		center += Vector2(rng.randf_range(-12.0,12.0),rng.randf_range(-12.0,12.0))
 		result.append({
 			"center": center,
 			"axis": axis,
 			"normal": axis.orthogonal(),
-			"length": bounds.size.x * rng.randf_range(0.52, 0.85),
+			"length": maxf(bounds.size.x, bounds.size.y) * rng.randf_range(0.52, 0.85),
 			"width": rng.randf_range(17.0, 34.0),
 			"height": rng.randf_range(2800.0, 3900.0) if index == count - 1 else rng.randf_range(950.0, 1800.0),
 			"bend_scale": rng.randf_range(70.0, 145.0),
@@ -100,27 +108,15 @@ static func _smooth_elevations(terrain) -> void:
 			terrain.elevations[id] = total / 16.0
 
 
-static func _closest_coast_point(point: Vector2, coastline: PackedVector2Array) -> Vector2:
-	if coastline.size() < 2:
-		return point
-	var ascending: bool = coastline[-1].x >= coastline[0].x
-	var low := 0
-	var high: int = coastline.size() - 1
-	while low < high:
-		var middle: int = (low + high) / 2
-		if (coastline[middle].x < point.x) == ascending:
-			low = middle + 1
-		else:
-			high = middle
-	var closest: Vector2 = coastline[clampi(low, 0, coastline.size() - 1)]
-	var nearest: float = point.distance_squared_to(closest)
-	for index in range(maxi(0, low - 10), mini(coastline.size() - 1, low + 10)):
-		var trial: Vector2 = Geometry2D.get_closest_point_to_segment(point, coastline[index], coastline[index + 1])
-		var distance: float = point.distance_squared_to(trial)
-		if distance < nearest:
-			nearest = distance
-			closest = trial
-	return closest
+# Compatibility for diagnostics; generation uses TerrainData's immutable BVH.
+static func _closest_coast_point(point:Vector2,coastline:PackedVector2Array) -> Vector2:
+	var result:=point
+	var best:=INF
+	for i in range(1,coastline.size()):
+		var near:=Geometry2D.get_closest_point_to_segment(point,coastline[i-1],coastline[i])
+		var distance:=point.distance_squared_to(near)
+		if distance<best: best=distance; result=near
+	return result
 
 
 static func _noise(seed_value: int, frequency: float, octaves: int) -> FastNoiseLite:
@@ -176,13 +172,13 @@ static func _make_lakes(terrain, outline: PackedVector2Array) -> void:
 		var major: bool = terrain.lakes.size() < 4
 		var axes := Vector2(rng.randf_range(12.0, 23.0), rng.randf_range(2.0, 4.8)) if major else Vector2(rng.randf_range(3.0, 8.0), rng.randf_range(1.0, 2.8))
 		var rotation: float = rng.randf_range(-PI, PI)
-		if not Geometry2D.is_point_in_polygon(center, outline) or terrain.elevation_at(center) > (340.0 if major else 500.0) or terrain.slope_at(center) > 0.075:
+		if not terrain.land_query.contains(center) or terrain.elevation_at(center) > (340.0 if major else 500.0) or terrain.slope_at(center) > 0.075:
 			continue
 		var shore: PackedVector2Array = _lake_polygon(center, axes, rotation, terrain.seed_value + attempts * 101)
 		var radius: Vector2 = _lake_bounds_radius(center, shore)
 		var valid := true
 		for p in shore:
-			if not Geometry2D.is_point_in_polygon(p, outline):
+			if not terrain.land_query.contains(p):
 				valid = false
 				break
 		for lake in terrain.lakes:
@@ -268,7 +264,7 @@ static func _make_drainage(terrain, outline: PackedVector2Array, coast_distances
 		for x in range(terrain.width):
 			var id: int = y * terrain.width + x
 			var point: Vector2 = terrain.bounds.position + Vector2(x, y) * TerrainData.GRID_KM
-			if not Geometry2D.is_point_in_polygon(point, outline):
+			if not terrain.land_query.contains(point):
 				continue
 			land[id] = 1
 			if terrain.water_at(point):
@@ -357,7 +353,7 @@ static func _make_drainage(terrain, outline: PackedVector2Array, coast_distances
 				radius = _lake_bounds_radius(center, shore)
 				var inside := true
 				for shore_point in shore:
-					if not Geometry2D.is_point_in_polygon(shore_point, outline):
+					if not terrain.land_query.contains(shore_point):
 						inside = false
 						break
 				if inside:
@@ -381,7 +377,7 @@ static func _make_drainage(terrain, outline: PackedVector2Array, coast_distances
 	river_cells.resize(count)
 	for id in range(count):
 		var point: Vector2 = terrain.bounds.position + Vector2(id % terrain.width, id / terrain.width) * TerrainData.GRID_KM
-		if parent[id] >= 0 and accumulation[id] >= RIVER_CATCHMENT_CELLS and Geometry2D.is_point_in_polygon(point, outline) and not terrain.water_at(point):
+		if parent[id] >= 0 and accumulation[id] >= RIVER_CATCHMENT_CELLS and terrain.land_query.contains(point) and not terrain.water_at(point):
 			river_cells[id] = 1
 	var channel_levels: PackedFloat32Array = effective_height.duplicate()
 	for id in flow_order:
@@ -464,7 +460,7 @@ static func _make_drainage(terrain, outline: PackedVector2Array, coast_distances
 					line.append(downstream_point)
 					levels.append(effective_height[downstream])
 					widths.append(_river_width(accumulation[downstream]))
-					line.append(_closest_coast_point(downstream_point, terrain.coastline))
+					line.append(terrain.closest_shore(downstream_point))
 					levels.append(0.0)
 					widths.append(_river_width(accumulation[downstream]))
 				else:
@@ -599,7 +595,7 @@ static func _make_delta_branches(terrain, outline: PackedVector2Array) -> void:
 			continue
 		var across: Vector2 = forward.orthogonal()
 		for side in [1.0, -1.0]:
-			var target: Vector2 = _closest_coast_point(mouth + across * side * 5.5, terrain.coastline)
+			var target: Vector2 = terrain.closest_shore(mouth + across * side * 5.5)
 			if target.distance_to(mouth) < 1.5 or target.distance_to(mouth) > 12.0:
 				continue
 			var guide: Vector2 = start.lerp(target, 0.55) + across * side * 2.2
@@ -610,7 +606,7 @@ static func _make_delta_branches(terrain, outline: PackedVector2Array) -> void:
 			for sample_index in range(25):
 				var t: float = float(sample_index) / 24.0
 				var position: Vector2 = start * pow(1.0 - t, 2.0) + guide * (2.0 * (1.0 - t) * t) + target * t * t
-				if sample_index < 24 and not Geometry2D.is_point_in_polygon(position, outline):
+				if sample_index < 24 and not terrain.land_query.contains(position):
 					valid = false
 					break
 				branch.append(position)

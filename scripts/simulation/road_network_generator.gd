@@ -1120,6 +1120,15 @@ static func _highway_gateway(region,sites:Array[Dictionary],city_id:int) -> Dict
 				if not region.jurisdictions[0].contains_point(point) or region.terrain.water_at(point): continue
 				var slope:float=region.terrain.slope_at(point)
 				if slope>.10 or _developed_clearance(region,point)<2.0-Topology.EPS: continue
+				# The macro search rounds gates to 8 km cells. A point can be
+				# outside the city while its search anchor lies back inside it.
+				# Reserve a clear landing for both search resolutions as well.
+				var valid_anchor:=true
+				for spacing in [4.0,8.0]:
+					var anchor:Vector2=(point/spacing).round()*spacing
+					if not region.jurisdictions[0].contains_point(anchor) or _developed_clearance(region,anchor)<.5 or not _clears_development(region,PackedVector2Array([point,anchor])):
+						valid_anchor=false; break
+				if not valid_anchor: continue
 				var value:float=distance+point.distance_to(center)*.15+slope*200.0+absf(turn)*2.0
 				if value<score:
 					score=value

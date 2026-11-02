@@ -59,6 +59,7 @@ static func build_starting_city(region, city: Dictionary) -> void:
 		if score > best_score:
 			best_score = score
 			best_plan = proposed
+	preload("res://scripts/simulation/starter_fabric.gd").configure(best_plan,region.generation_seed,city_id)
 	region.cities[city_id]["street_plan"] = best_plan
 	region.cities[city_id]["street_axis"] = best_plan["axis"]
 	# The starter fabric is fixed before later player arterials influence the field.
@@ -66,7 +67,7 @@ static func build_starting_city(region, city: Dictionary) -> void:
 		for cell in district_cells(region, city_id, sector):
 			for corner in [cell, cell + Vector2i.RIGHT, cell + Vector2i.ONE, cell + Vector2i.DOWN]:
 				var key: String = "%d:%d:%d" % [city_id, corner.x, corner.y]
-				region.urban_locked_junctions[key] = CityPlan.base_junction(best_plan, corner)
+				region.urban_locked_junctions[key] = CityPlan.junction(region,city_id,corner,best_plan)
 	var node_grid: Dictionary = {}
 	var min_x: int = start_x * COLUMNS
 	var max_x: int = (start_x + count_x) * COLUMNS
@@ -75,7 +76,7 @@ static func build_starting_city(region, city: Dictionary) -> void:
 	for y in range(min_y, max_y + 1, 4):
 		for x in range(min_x, max_x + 1, 4):
 			var address := Vector2i(x, y)
-			var point: Vector2 = CityPlan.base_junction(best_plan, address)
+			var point: Vector2 = CityPlan.junction(region,city_id,address,best_plan)
 			if region.jurisdictions[0].contains_point(point):
 				node_grid[address] = StreetNetwork.ensure_node(region, point, city_id)
 				region.road_nodes[node_grid[address]].is_urban_street = true
@@ -89,7 +90,7 @@ static func build_starting_city(region, city: Dictionary) -> void:
 		var b := Vector2i(x + 4, horizontal_y)
 		if not node_grid.has(a) or not node_grid.has(b):
 			continue
-		var length: float = _add_start_arterial(region, city_id, node_grid[a], node_grid[b], horizontal_corridor_id, horizontal_distance)
+		var length: float = _add_start_arterial(region, city_id, node_grid[a], node_grid[b], horizontal_corridor_id, horizontal_distance, _starter_path(region,city_id,best_plan,a,b))
 		horizontal_distance += length
 	var vertical_x: int = (start_x + maxi(1, count_x / 2)) * COLUMNS if count_x > 1 else 0
 	var corridor_id: int = region.next_road_link_id
@@ -99,12 +100,17 @@ static func build_starting_city(region, city: Dictionary) -> void:
 		var b := Vector2i(vertical_x, y + 4)
 		if not node_grid.has(a) or not node_grid.has(b):
 			continue
-		var length: float = _add_start_arterial(region, city_id, node_grid[a], node_grid[b], corridor_id, distance)
+		var length: float = _add_start_arterial(region, city_id, node_grid[a], node_grid[b], corridor_id, distance, _starter_path(region,city_id,best_plan,a,b))
 		distance += length
+	var starter_outlines:Array[PackedVector2Array]=[]
+	for sector in sectors: starter_outlines.append(sector_outline(best_plan,sector,region,city_id))
+	for pair in preload("res://scripts/simulation/starter_fabric.gd").diagonal_pairs(region,best_plan,starter_outlines,node_grid,horizontal_y,vertical_x):
+		_add_start_arterial(region,city_id,pair.x,pair.y,region.next_road_link_id,0.0)
 	region.street_spatial_cache = {}
 	for index in range(neighborhood_ids.size()):
 		var sector: Vector2i = sectors[index]
-		var generated: Dictionary = make_layout(region, city_id, sector)
+		var variant:int=preload("res://scripts/simulation/starter_fabric.gd").district_variant(best_plan,sector)
+		var generated: Dictionary = make_layout(region, city_id, sector,variant)
 		var layout = generated["layout"]
 		if generated["frontage_id"] < 0 or layout.core_paths.is_empty() or layout.blocks.is_empty():
 			region.generation_errors.append("Could not create complete starting streets for city %d sector %s." % [city_id,sector])
@@ -114,6 +120,7 @@ static func build_starting_city(region, city: Dictionary) -> void:
 			region.urban_block_claims[block_key(city_id, cell)] = neighborhood_ids[index]
 		for cell in layout.border_cells:
 			region.urban_block_claims[block_key(city_id, cell)] = neighborhood_ids[index]
+		preload("res://scripts/simulation/starter_fabric.gd").parks(layout,region.generation_seed,city_id)
 		StreetNetwork.attach(region, region.neighborhoods[neighborhood_ids[index]], layout, true)
 		register_layout(region, layout, neighborhood_ids[index], 3)
 
@@ -198,7 +205,14 @@ static func mark_built(region, layout, phase: int) -> void:
 		region.urban_plan_edges[key] = record
 
 
-static func _add_start_arterial(region, city_id: int, first_id: int, last_id: int, corridor_id: int, start_km: float) -> float:
+static func _starter_path(region,city_id:int,plan:Dictionary,a:Vector2i,b:Vector2i) -> PackedVector2Array:
+	var result:=PackedVector2Array()
+	var count:int=maxi(absi(b.x-a.x),absi(b.y-a.y))
+	for i in range(count+1): result.append(CityPlan.junction(region,city_id,Vector2i(Vector2(a).lerp(Vector2(b),float(i)/count)),plan))
+	return result
+
+
+static func _add_start_arterial(region, city_id: int, first_id: int, last_id: int, corridor_id: int, start_km: float, path:PackedVector2Array=PackedVector2Array()) -> float:
 	var first: Vector2 = region.road_nodes[first_id].position_km
 	var last: Vector2 = region.road_nodes[last_id].position_km
 	var link = Roads.new()
@@ -207,7 +221,7 @@ static func _add_start_arterial(region, city_id: int, first_id: int, last_id: in
 	link.from_node_id = first_id
 	link.to_node_id = last_id
 	link.road_class = Roads.ARTERIAL
-	link.points = PackedVector2Array([first, last])
+	link.points = path if not path.is_empty() else PackedVector2Array([first, last])
 	link.corridor_id = corridor_id
 	link.corridor_start_km = start_km
 	link.owner_jurisdiction_id = region.city_jurisdiction_ids[city_id]
@@ -631,6 +645,8 @@ static func _apply_terrain(region, layout) -> void:
 	if region.terrain == null:
 		return
 	var terrain = region.terrain
+	if terrain.water_exclusions != null: terrain.water_exclusions.clip_layout(layout)
+	preload("res://scripts/simulation/water_streets.gd").apply(layout,terrain)
 	var total_slope := 0.0
 	var sampled := 0
 	for block_id in range(layout.blocks.size()):
@@ -646,6 +662,7 @@ static func _apply_terrain(region, layout) -> void:
 		sampled += 1
 		if terrain.buildable_fraction(polygon, 3) < 0.35:
 			block["park"] = true
+			block["park_kind"] = "Natural"
 			layout.blocks[block_id] = block
 	if sampled > 0 and total_slope / float(sampled) >= 0.10:
 		layout.interior_style = "Hillside"

@@ -123,7 +123,9 @@ static func opportunities(region) -> Array[Dictionary]:
 	var candidates: Array[Dictionary] = []
 	var terrain = region.terrain
 	var land = region.jurisdictions[0]
-	var coast: PackedVector2Array = terrain.coastline
+	var coast:=PackedVector2Array()
+	for point in terrain.coastline:
+		if coast.is_empty() or coast[-1].distance_to(point)>=3.0: coast.append(point)
 	# Explicit shore samples keep narrow bays from disappearing between grid cells.
 	for i in range(4,coast.size()-4,3):
 		var shore: Vector2=coast[i]

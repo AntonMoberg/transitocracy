@@ -12,6 +12,13 @@ var height: int
 var elevations: PackedFloat32Array = PackedFloat32Array()
 var visual_valley_depths: PackedFloat32Array = PackedFloat32Array()
 var coastline: PackedVector2Array = PackedVector2Array()
+var shorelines:Array[PackedVector2Array]=[]
+var shore_query
+var geography_kind:String="Coastal"
+var land_polygon:=PackedVector2Array()
+var land_query
+var water_exclusions
+
 var lakes: Array[Dictionary] = []
 var lake_cells: Dictionary = {}
 var rivers: Array[Dictionary] = []
@@ -24,6 +31,10 @@ var visual_gully_noise: FastNoiseLite
 var climate_noise: FastNoiseLite
 var vegetation_noise: FastNoiseLite
 var ground_noise: FastNoiseLite
+
+
+func closest_shore(point:Vector2) -> Vector2:
+	return shore_query.closest(point) if shore_query!=null else point
 
 
 func elevation_at(point: Vector2) -> float:

@@ -146,6 +146,7 @@ static func _copy_region(source):
 		j.center_km = original.center_km
 		j.bounds_km = original.bounds_km
 		j.polygon_km = original.polygon_km
+		j.land_query = original.land_query
 		j.generation_weight = original.generation_weight
 		j.income_tax_rate = original.income_tax_rate
 		j.property_tax_rate = original.property_tax_rate
@@ -162,6 +163,7 @@ static func _copy_region(source):
 		j.daily_grant_revenue = original.daily_grant_revenue
 		j.daily_transfer_expense = original.daily_transfer_expense
 		j.daily_road_upkeep = original.daily_road_upkeep
+		j.daily_park_upkeep = original.daily_park_upkeep
 		j.last_fiscal_change = original.last_fiscal_change
 		copy.jurisdictions.append(j)
 	for original in source.road_nodes:

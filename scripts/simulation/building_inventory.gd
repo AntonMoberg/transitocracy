@@ -222,7 +222,7 @@ static func rebuild(region,n,initial:bool=false,preserve_completed:bool=false,ti
 	for b in next: next_ids[b.id]=true
 	for b in n.buildings:
 		if next_ids.has(b.id) or b.state!="Complete" or b.block_id>=n.street_layout.blocks.size(): continue
-		if n.street_layout.blocks[b.block_id].get("demolished",false): continue
+		if n.street_layout.blocks[b.block_id].get("demolished",false) or n.street_layout.blocks[b.block_id].park: continue
 		var safe:=true
 		for polygon in b.footprints:
 			if not preserve_completed and overlaps(polygon,nearby[b.block_id]): safe=false; break

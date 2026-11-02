@@ -12,7 +12,9 @@ static func generate(region, _rng: RandomNumberGenerator, progress=null) -> void
 	var shape: Dictionary = _generate_outline(region.generation_seed)
 	state.polygon_km = shape["polygon"]
 	_update_bounds(state)
-	region.terrain = TerrainGenerator.generate(region.generation_seed, state.polygon_km, state.bounds_km, shape["coastline"])
+	state.land_query=preload("res://scripts/simulation/land_query.gd").new(state.polygon_km)
+	region.terrain = TerrainGenerator.generate(region.generation_seed, state.polygon_km, state.bounds_km, shape["coastline"],state.land_query)
+	region.terrain.geography_kind = shape.get("kind", "Coastal")
 	load("res://scripts/simulation/settlement_generator.gd").generate(region,progress)
 	if not region.generation_errors.is_empty(): return
 	for city in region.cities:
@@ -83,75 +85,7 @@ static func initialize_development(region) -> void:
 
 
 static func _generate_outline(seed_value: int) -> Dictionary:
-	var rng := RandomNumberGenerator.new()
-	rng.seed = seed_value * 7919 + 104729
-	var outline := PackedVector2Array()
-	var north_y: float = rng.randf_range(0.06, 0.14)
-	outline.append(Vector2(0, north_y))
-	var steps: int = rng.randi_range(2, 4)
-	for step in range(steps):
-		var position: float = 0.88 * (float(step) + rng.randf_range(0.7, 1.1)) / float(steps + 1)
-		outline.append(Vector2(position, north_y))
-		north_y = clampf(north_y + rng.randf_range(-0.04, 0.04), 0.04, 0.18)
-		outline.append(Vector2(position, north_y))
-	outline.append(Vector2(0.90, north_y))
-	_append_shore(outline, Vector2(rng.randf_range(0.96, 0.99), north_y + rng.randf_range(0.06, 0.12)), rng)
-	_append_shore(outline, Vector2(1.0, rng.randf_range(0.35, 0.55)), rng)
-	_append_shore(outline, Vector2(rng.randf_range(0.97, 0.99), rng.randf_range(0.72, 0.85)), rng)
-	var bays: Array[Vector3] = []
-	var bay_count: int = rng.randi_range(2, 4)
-	for bay_index in range(bay_count):
-		var center: float = 0.08 + 0.80 * (float(bay_index) + rng.randf_range(0.3, 0.7)) / float(bay_count)
-		bays.append(Vector3(center, rng.randf_range(0.035, 0.075), rng.randf_range(0.24, 0.39)))
-	var coves: Array[Vector3] = []
-	for cove_index in range(rng.randi_range(6, 10)):
-		coves.append(Vector3(rng.randf_range(0.04, 0.90), rng.randf_range(0.008, 0.022), rng.randf_range(-0.014, 0.022)))
-	var sample_count: int = rng.randi_range(190, 230)
-	var phase: float = rng.randf_range(0.0, TAU)
-	var amplitude: float = rng.randf_range(0.025, 0.07)
-	var shore_noise := FastNoiseLite.new()
-	shore_noise.seed = seed_value + 4381
-	shore_noise.frequency = 0.018
-	shore_noise.fractal_type = FastNoiseLite.FRACTAL_FBM
-	shore_noise.fractal_octaves = 3
-	var coast_start: int = outline.size() - 1
-	for sample_index in range(sample_count, -1, -1):
-		var position: float = 0.94 * float(sample_index) / float(sample_count)
-		var coastline: float = 0.87 + sin(phase + position * 7.0) * amplitude
-		coastline += sin(phase * 1.7 + position * 63.0) * 0.010 + shore_noise.get_noise_1d(position * 1000.0) * 0.014
-		for bay in bays:
-			coastline -= bay.z * exp(-0.5 * pow((position - bay.x) / bay.y, 2.0))
-		for cove in coves:
-			coastline += cove.z * exp(-0.5 * pow((position - cove.x) / cove.y, 2.0))
-		outline.append(Vector2(position, clampf(coastline, 0.40, 0.97)))
-	var reflect_vertical: bool = rng.randf() < 0.5
-	var reflect_horizontal: bool = rng.randf() < 0.5
-	for vertex in range(outline.size()):
-		if reflect_vertical:
-			outline[vertex].y = 1.0 - outline[vertex].y
-		if reflect_horizontal:
-			outline[vertex].x = 1.0 - outline[vertex].x
-	var bounds: Rect2 = _bounds(outline)
-	var area: float = _area(outline)
-	var minimum_length: float = sqrt(STATE_LAND_AREA_KM2 * 2.8 * bounds.size.x * bounds.size.y / area)
-	var length_km: float = maxf(rng.randf_range(1250.0, 1450.0), minimum_length)
-	var horizontal_scale: float = length_km / bounds.size.x
-	var vertical_scale: float = STATE_LAND_AREA_KM2 / (area * horizontal_scale)
-	for vertex in range(outline.size()):
-		outline[vertex] = (outline[vertex] - bounds.position) * Vector2(horizontal_scale, vertical_scale)
-	var coastline := PackedVector2Array()
-	for index in range(coast_start, outline.size()):
-		coastline.append(outline[index])
-	return {"polygon": outline, "coastline": coastline}
-
-
-static func _append_shore(outline: PackedVector2Array, endpoint: Vector2, rng: RandomNumberGenerator) -> void:
-	var first: Vector2 = outline[-1]
-	var normal: Vector2 = (endpoint - first).normalized().orthogonal()
-	var steps: int = maxi(1, ceili(first.distance_to(endpoint) / 0.012))
-	for step in range(1, steps):
-		outline.append(first.lerp(endpoint, float(step) / float(steps)) + normal * rng.randf_range(-0.002, 0.002))
-	outline.append(endpoint)
+	return preload("res://scripts/simulation/mainland_shape.gd").generate(seed_value)
 
 
 static func _partition(region, parent, rng: RandomNumberGenerator) -> void:

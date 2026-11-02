@@ -71,7 +71,7 @@ static func _append_block_polygon(layout, polygon: PackedVector2Array, nodes: Pa
 static func _build_core_paths(layout, boundary_corners: PackedInt32Array = PackedInt32Array()) -> void:
 	var neighbors: Dictionary = {}
 	for edge_id in range(layout.edges.size()):
-		if layout.classes[edge_id] != Roads.COLLECTOR:
+		if layout.closed_edges.has(edge_id) or layout.classes[edge_id] != Roads.COLLECTOR:
 			continue
 		var edge: Vector2 = layout.edges[edge_id]
 		for node_id in [int(edge.x), int(edge.y)]:

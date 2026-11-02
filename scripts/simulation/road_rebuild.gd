@@ -10,7 +10,7 @@ const NeighborhoodDynamics = preload("res://scripts/simulation/neighborhood_dyna
 const FlowProfile = preload("res://scripts/simulation/flow_profile.gd")
 
 
-static func build(source_region, previous_state, unix_seconds: int, changed_city_ids: Array[int] = [], previous_flow = null, new_district_only: bool = false, owned:bool=false, refresh_suggestions:bool=true) -> Dictionary:
+static func build(source_region, previous_state, unix_seconds: int, changed_city_ids: Array[int] = [], previous_flow = null, new_district_only: bool = false, owned:bool=false, refresh_suggestions:bool=true, roads_unchanged:bool=false) -> Dictionary:
 	var started: int = Time.get_ticks_usec()
 	var stages_us: Dictionary = {}
 	var region = source_region if owned else RegionSnapshot.copy_region(source_region)
@@ -20,7 +20,7 @@ static func build(source_region, previous_state, unix_seconds: int, changed_city
 	stages_us["candidates"] = Time.get_ticks_usec() - started
 	started = Time.get_ticks_usec()
 	var reuse_flow: bool = new_district_only and _can_reuse_empty_district_flow(region, previous_state, previous_flow, unix_seconds)
-	if not reuse_flow:
+	if not reuse_flow and not roads_unchanged:
 		region.city_od_candidates.clear()
 		AccessibilityCalculator.recalculate(region)
 	NeighborhoodDynamics.refresh_desirability(region)
@@ -53,7 +53,9 @@ static func edit(source_region, previous_state, unix_seconds:int, previous_flow,
 	var outcome:Dictionary
 	var cities:Array[int]=[]
 	var new_district:=false
-	if request.kind=="approvals":
+	if request.kind=="parks":
+		outcome=load("res://scripts/simulation/municipal_parks.gd").commit(region,request.preview)
+	elif request.kind=="approvals":
 		var approved:=0
 		var reason:=""
 		new_district=true
@@ -79,7 +81,7 @@ static func edit(source_region, previous_state, unix_seconds:int, previous_flow,
 	if not outcome.get("ok",false): return {"edit_failed":true,"reason":outcome.get("reason","Edit failed."),"edit_kind":request.kind}
 	var edit_us:=Time.get_ticks_usec()-start
 	var is_approval: bool = request.kind in ["approval", "approvals"]
-	var result:=build(region,previous_state,unix_seconds,cities,previous_flow,new_district,true,not is_approval)
+	var result:=build(region,previous_state,unix_seconds,cities,previous_flow,new_district,true,not is_approval and request.kind!="parks",request.kind=="parks")
 	result.stages_us["copy"]=copied
 	result.stages_us["edit"]=edit_us
 	result["edit_kind"]=request.kind

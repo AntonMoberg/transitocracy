@@ -33,6 +33,8 @@ func run() -> Dictionary:
 	mutex.unlock()
 	if stop: return {}
 	var stamp := Planner.planning_stamp(region)
+	if request.kind == "parks_preview":
+		return {"kind":"parks_preview","serial":request.serial,"packet":load("res://scripts/simulation/municipal_parks.gd").preview(region,request.selection,request.remove)}
 	if request.kind == "prepare":
 		var id: int = int(region.development_candidate_keys.get(request.key, -1))
 		var packet := Planner.prepare_approval(region, id, request.shares, request.density)
