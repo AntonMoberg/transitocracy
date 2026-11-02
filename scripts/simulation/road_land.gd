@@ -511,6 +511,11 @@ static func _demolish_blocks(neighborhood, affected: PackedInt32Array, masks: Ar
 		layout.blocks[block_id] = block
 		if block_id < neighborhood.block_zoning.size():
 			neighborhood.block_zoning[block_id] = 0
+	# A new road can occupy a retired park street's old alignment. Keep the
+	# construction closure when that park is later returned to zoning.
+	for edge_id in layout.closed_edges:
+		if str(layout.closed_edges[edge_id]) == "Municipal park" and _layout_edge_intersects_masks(layout, edge_id, masks):
+			layout.closed_edges[edge_id] = "Municipal park: road reservation"
 	for edge_id in _affected_local_edges(layout, masks):
 		if through_edges.has(edge_id):
 			continue
@@ -571,7 +576,7 @@ static func _rebuild_streets(neighborhood, points: PackedVector2Array, road_clas
 	var original_edge_count: int = layout.edges.size()
 	var highway_frontiers: Array[Vector2] = []
 	for edge_id in layout.closed_edges:
-		if edge_id >= original_edge_count or layout.classes[edge_id] != "Local":
+		if edge_id >= original_edge_count or layout.classes[edge_id] != "Local" or str(layout.closed_edges[edge_id]).begins_with("Municipal park"):
 			continue
 		var edge: Vector2 = layout.edges[edge_id]
 		if not _layout_edge_intersects_masks(layout, edge_id, masks):

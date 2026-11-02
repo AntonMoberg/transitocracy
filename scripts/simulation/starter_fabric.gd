@@ -52,26 +52,61 @@ static func diagonal_pairs(region, plan:Dictionary, outlines:Array[PackedVector2
 		if result.size()==2: break
 	return result
 
-static func parks(layout,seed_value:int,city_id:int) -> void:
-	var total:=0.0
-	var ranked:Array=[]
-	for i in range(layout.blocks.size()):
-		var block:Dictionary=layout.blocks[i]
-		if block.park or block.get("demolished",false): continue
-		total+=block.area_ha
-		var point:Vector2=block.polygon[0]
-		var noise:float=sin(point.x*4.3+seed_value*.01)+cos(point.y*3.7-city_id)
-		ranked.append({"id":i,"score":noise})
-	ranked.sort_custom(func(a,b):return a.score>b.score)
-	var area:=0.0
-	for candidate in ranked:
-		if area>=total*.10: break
-		var block:Dictionary=layout.blocks[candidate.id]
-		block.park=true
-		block["park_kind"]="Municipal"
-		area+=block.area_ha
-	# Small undeveloped pockets remain distinct from maintained municipal parks.
+static func parks(layout, seed_value: int, city_id: int) -> void:
+	var blocks: Dictionary = {}
+	var total := 0.0
+	for id in range(layout.blocks.size()):
+		var block: Dictionary = layout.blocks[id]
+		if block.park or block.get("demolished", false): continue
+		total += block.area_ha
+		blocks[id] = {"polygon": block.polygon, "bounds": preload("res://scripts/simulation/state_geography.gd")._bounds(block.polygon)}
+	if blocks.is_empty(): return
+	var value: int = posmod(hash("%d:park:%d:%s" % [seed_value, city_id, layout.key]), 10000)
+	var axis: Vector2 = layout.grid_axis.normalized() if layout.grid_axis.length_squared() > .5 else Vector2.RIGHT
+	if value % 2 == 0: axis = axis.orthogonal()
+	var hint: Vector2 = layout.bounds.get_center() + Vector2(sin(value), cos(value)) * layout.bounds.size * .15
+	var spacing: float = maxf(.08, minf(layout.grid_column_spacing_km, layout.grid_row_spacing_km))
+	var frontier: Dictionary = {}
+	var chosen: Dictionary = {}
+	var area := 0.0
+	# Grow one elongated, connected park instead of ranking scattered lots.
+	# Water cuts can produce separate dry faces, which start a second pocket.
+	while area < total * .10 and chosen.size() < blocks.size():
+		var next := -1
+		var best := INF
+		for id in (blocks.keys() if frontier.is_empty() else frontier.keys()):
+			if chosen.has(id): continue
+			var delta: Vector2 = blocks[id].bounds.get_center() - hint
+			var score: float = pow(delta.dot(axis) / (spacing * 3.0), 2) + pow(delta.dot(axis.orthogonal()) / spacing, 2)
+			if score < best: best = score; next = id
+		if next < 0: break
+		chosen[next] = true
+		frontier.erase(next)
+		var block: Dictionary = layout.blocks[next]
+		block.park = true
+		block["park_kind"] = "Municipal"
+		area += block.area_ha
+		for id in blocks:
+			if chosen.has(id) or frontier.has(id) or not blocks[next].bounds.grow(.003).intersects(blocks[id].bounds): continue
+			if _shared_side(blocks[next].polygon, blocks[id].polygon): frontier[id] = true
+	# Small natural pockets remain separate from maintained municipal parks.
 	for block in layout.blocks:
-		if not block.park and posmod(hash("open:%d:%d"%[seed_value,block.seed]),31)==0:
-			block.park=true
-			block["park_kind"]="Natural"
+		if not block.park and posmod(hash("open:%d:%d" % [seed_value, block.seed]), 31) == 0:
+			block.park = true
+			block["park_kind"] = "Natural"
+	var streets = preload("res://scripts/simulation/park_streets.gd")
+	streets.apply_layout(layout, streets.plan(layout, streets.index_blocks([layout], [3])))
+
+
+static func _shared_side(first: PackedVector2Array, second: PackedVector2Array) -> bool:
+	for i in range(first.size()):
+		var a: Vector2 = first[i]
+		var delta: Vector2 = first[(i + 1) % first.size()] - a
+		if delta.length() < .01: continue
+		var axis := delta.normalized()
+		for j in range(second.size()):
+			var p: Vector2 = second[j] - a
+			var q: Vector2 = second[(j + 1) % second.size()] - a
+			if absf(p.cross(axis)) > .003 or absf(q.cross(axis)) > .003: continue
+			if minf(delta.length(), maxf(p.dot(axis), q.dot(axis))) - maxf(0, minf(p.dot(axis), q.dot(axis))) > .01: return true
+	return false

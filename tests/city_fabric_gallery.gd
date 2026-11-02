@@ -37,6 +37,7 @@ func _run() -> void:
 				found=true; break
 			if found: break
 		if found: break
+	if OS.get_cmdline_user_args().has("--navigation"): await _navigation(map,region)
 	if OS.get_cmdline_user_args().has("--regional"):
 		var ramp_found:=false
 		for feature in map.chunk_renderer.source.features:
@@ -89,3 +90,42 @@ func _settle(map,timeout:int) -> bool:
 				push_error("Final snapshot rebuilt unchanged early river geometry"); failure=true
 	print("Gallery settle ms=",Time.get_ticks_msec()-start)
 	return map.chunk_renderer.is_settled()
+
+func _navigation(map,region) -> void:
+	var renderer=map.chunk_renderer
+	root.size=Vector2i(2048,1100); root.content_scale_size=root.size; map.size=Vector2(root.size)
+	for i in range(12):
+		var city_id:int=region.starting_city_ids[i%4]
+		var n=region.neighborhoods[region.cities[city_id].neighborhood_ids[0]]
+		var point:Vector2=n.street_layout.bounds.get_center()
+		var ppk:float=[800.0,3200.0,8000.0][i%3]
+		map.zoom=ppk/map._map_scale(); map.pan=-(point-map._world_center())*ppk
+		map._sync_view()
+		var started:=Time.get_ticks_msec()
+		var tick:int=renderer.tick_id
+		while renderer.tick_id<tick+3: await process_frame
+		while not _ready_visible(renderer,"roads") and Time.get_ticks_msec()-started<1500: await process_frame
+		var by_layer:Dictionary={}
+		for job in renderer.requests.values(): by_layer[job.layer]=int(by_layer.get(job.layer,0))+1
+		var road_ms:int=Time.get_ticks_msec()-started
+		var ready:bool=_ready_visible(renderer,"roads")
+		print("Navigation city=%d ppk=%d roads=%d ms ready=%s cached_tiles=%d cache=%.1f MiB"%[city_id,ppk,road_ms,ready,renderer.chunks.size(),renderer.cache_bytes/1048576.0])
+		if not ready:
+			print("Stalled queue: epoch=",renderer.epoch," source=",renderer.source.get("epoch",-1)," workers=",renderer.workers," uploads=",renderer.uploads.size()," pending=",by_layer)
+			push_error("Visible streets failed to refine within 1.5 seconds during navigation")
+			failure=true
+			return
+		for frame in range(30): await process_frame
+
+	await _capture(map,"street_navigation")
+func _ready_visible(renderer,layer:String) -> bool:
+	var width:float=renderer.source.bounds.size.x/pow(2.0,renderer.target_level)
+	var first:=Vector2i((renderer.visible_world.position-renderer.source.bounds.position)/width)
+	var last:=Vector2i((renderer.visible_world.end-renderer.source.bounds.position)/width)
+	for y in range(first.y,last.y+1):
+		for x in range(first.x,last.x+1):
+			var key:=Vector3i(renderer.target_level,x,y)
+			if not renderer.Geometry.tile_rect(renderer.source.bounds,key).intersects(renderer.visible_world): continue
+			var id:String=renderer._chunk_id(key,layer)
+			if not renderer.chunks.has(id) or not renderer.chunks[id].wanted or renderer.chunks[id].epoch!=renderer.epoch: return false
+	return true

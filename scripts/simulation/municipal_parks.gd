@@ -2,6 +2,8 @@ extends RefCounted
 const Buildings=preload("res://scripts/simulation/building_inventory.gd")
 const Geography=preload("res://scripts/simulation/state_geography.gd")
 const Land=preload("res://scripts/simulation/road_land.gd")
+const Streets=preload("res://scripts/simulation/park_streets.gd")
+const Roads=preload("res://scripts/simulation/road_link_data.gd")
 const CREATE_PER_HA=100000.0
 const UPKEEP_PER_HA=50.0
 const AMENITY_RADIUS_KM=.5
@@ -39,8 +41,23 @@ static func preview(region,selection:Array,remove:bool=false) -> Dictionary:
 		var owner:int=region.city_jurisdiction_ids[n.city_id]
 		result.charges[owner]=int(result.charges.get(owner,0))+roundi(cost)
 		result.cost+=roundi(cost)
-	result.upkeep=result.area_ha*UPKEEP_PER_HA*(-1 if remove else 1)
 	if result.selection.is_empty(): result.ok=false; result.reason="Select completed city blocks."; return result
+	var overrides:Dictionary={}
+	var affected:Array=[]
+	for address in result.selection:
+		overrides[address]=not remove
+		if not affected.has(address.x): affected.append(address.x)
+	result["streets_closed"]=0
+	result["streets_reopened"]=0
+	result["road_upkeep_delta"]=0.0
+	for change in Streets.plan_region(region,affected,overrides):
+		var n=region.neighborhoods[change.neighborhood_id]
+		result.stamps[n.id]=n.building_geometry_revision
+		result.streets_closed+=change.close.size()
+		result.streets_reopened+=change.reopen.size()
+		for id in change.close: result.road_upkeep_delta-=n.street_layout.lengths[id]*Roads.upkeep(Roads.LOCAL)*n.development_plan.installed_multiplier
+		for id in change.reopen: result.road_upkeep_delta+=n.street_layout.lengths[id]*Roads.upkeep(Roads.LOCAL)*n.development_plan.installed_multiplier
+	result.upkeep=result.area_ha*UPKEEP_PER_HA*(-1 if remove else 1)+result.road_upkeep_delta
 	if not region.dev_mode:
 		for owner in result.charges:
 			if region.jurisdictions[owner].treasury<result.charges[owner]:
@@ -69,6 +86,7 @@ static func commit(region,packet:Dictionary) -> Dictionary:
 		block.park=not checked.remove
 		block["park_kind"]="" if checked.remove else "Municipal"
 		block["redevelopment_day"]=region.current_day_key
+	for id in Streets.apply_region(region,changed.keys()): changed[id]=true
 	for id in changed:
 		var n=region.neighborhoods[id]
 		var loss:Vector2i=displaced.get(id,Vector2i.ZERO)
@@ -79,7 +97,7 @@ static func commit(region,packet:Dictionary) -> Dictionary:
 		Buildings.rebuild(region,n,false,true)
 	if not region.dev_mode:
 		for owner in checked.charges: region.jurisdictions[owner].treasury-=checked.charges[owner]
-	refresh_upkeep(region)
+	preload("res://scripts/simulation/road_planner.gd").refresh_upkeep(region)
 	return {"ok":true,"reason":"Park removed; zoning can redevelop." if checked.remove else "Municipal park created.","blocks":checked.selection.size()}
 
 static func refresh_upkeep(region) -> void:

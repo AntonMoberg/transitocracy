@@ -42,9 +42,27 @@ func _run() -> void:
 		_check(water_ms>=0 and water_ms<500,"Visible water waited behind urban detail")
 		_check(ramps_ms>=0 and ramps_ms<500,"Visible highway structures waited behind urban detail")
 	_check(min(water_ms,ramps_ms,buildings_ms)>=0,"Detail refinement did not finish")
+	await _upload_backlog(renderer)
 	await _staged_replacement(renderer)
 	renderer.queue_free(); await process_frame
 	quit(0 if errors.is_empty() else 1)
+func _upload_backlog(renderer) -> void:
+	while not renderer.workers.is_empty():
+		renderer._poll_workers(); await process_frame
+	renderer._publish(Time.get_ticks_usec()+1000000)
+	var before:int=renderer.publish_count
+	# Empty offscreen tiles are common during navigation too. The old full
+	# queue sort exhausted every frame's budget before publishing even one.
+	for i in range(2048):
+		renderer.uploads.append({"key":Vector3i(6,i%64,i/64),"layer":"buildings","epoch":renderer.epoch,"parts":[],"part":0,"nodes":[],"bytes":0,"buildings":0,"streets":0,"districts":0})
+	var start:=Time.get_ticks_msec()
+	var peak_us:=0
+	while renderer.publish_count-before<2048 and Time.get_ticks_msec()-start<1000:
+		renderer._publish(Time.get_ticks_usec()+Renderer.BUDGET_US)
+		peak_us=maxi(peak_us,renderer.last_publish_us)
+		await process_frame
+	_check(renderer.publish_count-before>=2048,"Ready mesh backlog permanently starved GPU publication")
+	print("Upload backlog: ",renderer.publish_count-before," packets drained in ",Time.get_ticks_msec()-start," ms; largest publication tick ",peak_us," us")
 func _staged_replacement(renderer) -> void:
 	# An early-source road job can finish after the full city index. It must
 	# not replace a refined chunk, and unchanged rivers should keep their mesh.

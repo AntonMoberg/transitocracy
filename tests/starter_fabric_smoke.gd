@@ -19,11 +19,16 @@ func _initialize() -> void:
 		_check(gap<=topology.EPS,"Starter street detached from its graph node")
 	var diagonal_districts:=0; var grid:=0
 	var area:=0.0; var parks:=0.0
+	var retired:=0
+	var connected_park_area:=0.0
 	var worst:=0.0
 	var location:Dictionary={}
 	for n in region.neighborhoods:
 		if n.street_layout==null: continue
 		var layout=n.street_layout
+		for reason in layout.closed_edges.values():
+			if str(reason)=="Municipal park": retired+=1
+		connected_park_area+=_largest_park(layout)
 		if not layout.grid_families.is_empty(): diagonal_districts+=1
 		else: grid+=1
 		for block in layout.blocks:
@@ -54,8 +59,27 @@ func _initialize() -> void:
 				_check(region.road_links.any(func(other):return other!=link and node_id in [other.from_node_id,other.to_node_id]),"Diagonal boulevard has a disconnected end")
 	_check(diagonal_districts>0 and grid>10 and diagonal_links>=2,"Starter cities need real diagonal arterials and road-anchored grids")
 	_check(parks/area>=.09 and parks/area<=.15,"Municipal park share is outside the intended range")
+	_check(retired>128,"Generated parks kept too much of the ordinary local grid")
+	_check(connected_park_area/parks>.70,"Generated parkland is still fragmented into scattered lots")
+	print("Connected park share ",snappedf(connected_park_area/parks*100,.1),"%, retired local segments ",retired)
 	print("Straight starter fabric: ",diagonal_links," diagonal arterial pieces, ",diagonal_districts," road-anchored districts, ",grid," regular districts, municipal parks ",snappedf(parks/area*100,.1),"%")
 	if not errors.is_empty(): push_error(str(errors))
 	quit(0 if errors.is_empty() else 1)
 func _check(ok:bool,message:String) -> void:
 	if not ok and not errors.has(message): errors.append(message)
+
+func _largest_park(layout) -> float:
+	var pieces:Array[PackedVector2Array]=[]
+	for block in layout.blocks:
+		if block.get("park_kind","")!="Municipal": continue
+		var polygon:PackedVector2Array=block.polygon
+		var index:=0
+		while index<pieces.size():
+			var joined:=Geometry2D.merge_polygons(polygon,pieces[index])
+			if joined.size()==1:
+				polygon=joined[0]; pieces.remove_at(index); index=0
+			else: index+=1
+		pieces.append(polygon)
+	var area:=0.0
+	for piece in pieces: area=maxf(area,Geography.polygon_area(piece)*100)
+	return area

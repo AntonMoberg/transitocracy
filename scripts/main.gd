@@ -2875,7 +2875,7 @@ func _request_park_preview() -> void:
 	park_apply.disabled=true
 	park_preparation_request.clear()
 	if region==null or map_view.park_blocks.is_empty():
-		park_status.text="Click or drag over completed blocks. Streets are preserved."
+		park_status.text="Click or drag over completed blocks. Interior local streets become parkland; perimeter and through roads stay."
 		return
 	park_status.text="Preparing park costs and displacement…"
 	park_preparation_request={"kind":"parks_preview","serial":park_preview_serial,"selection":map_view.park_blocks.duplicate(),"remove":map_view.park_mode=="Remove"}
@@ -2884,9 +2884,10 @@ func _show_park_preview() -> void:
 	park_apply.disabled=not park_preview.get("ok",false)
 	if park_preview.is_empty(): return
 	var notice:String=park_preview.reason
-	if notice.is_empty(): notice="Zoning restored for future construction." if park_preview.remove else "Park benefit: up to +8 desirability within 500 m."
+	if notice.is_empty(): notice="Zoning and local streets restored for future construction." if park_preview.remove else "Park benefit: up to +8 desirability within 500 m."
+	notice="%d interior street segments close · %d reopen.\n%s"%[park_preview.get("streets_closed",0),park_preview.get("streets_reopened",0),notice]
 	park_status.text="%d blocks · %.1f ha · $%s\nUpkeep %s$%s/day · capacity removed %s homes / %s jobs\nDisplaced %s households / %s jobs\n%s"%[park_preview.selection.size(),park_preview.area_ha,_format_count(park_preview.cost),"−" if park_preview.upkeep<0 else "",_format_count(roundi(absf(park_preview.upkeep))),_format_count(park_preview.homes),_format_count(park_preview.jobs),_format_count(park_preview.occupied_homes),_format_count(park_preview.occupied_jobs),notice]
-	park_status.tooltip_text="Parks provide up to +8 desirability within 500 m.\nCreation costs $100,000/ha plus clearing and displacement.\nUpkeep is $50/ha/day.\nReturning a park to zoning enables future construction, with no refund or immediate occupancy."
+	park_status.tooltip_text="Parks provide up to +8 desirability within 500 m.\nInterior local streets close; perimeter, collector and arterial roads remain.\nCreation costs $100,000/ha plus clearing and displacement.\nPark upkeep is $50/ha/day; closed streets stop incurring upkeep.\nReturning a park to zoning restores its local streets and enables future construction, with no refund or immediate occupancy."
 
 func _set_park_tool(index:int) -> void:
 	map_view.set_park_mode(["","Create","Remove"][index])

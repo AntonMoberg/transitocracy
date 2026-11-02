@@ -123,6 +123,8 @@ static func build_starting_city(region, city: Dictionary) -> void:
 		preload("res://scripts/simulation/starter_fabric.gd").parks(layout,region.generation_seed,city_id)
 		StreetNetwork.attach(region, region.neighborhoods[neighborhood_ids[index]], layout, true)
 		register_layout(region, layout, neighborhood_ids[index], 3)
+	# A park can cross a district seam; retire both copies of its local street.
+	preload("res://scripts/simulation/park_streets.gd").apply_region(region, neighborhood_ids)
 
 
 static func starting_radius(region, city_id: int, count: int) -> float:

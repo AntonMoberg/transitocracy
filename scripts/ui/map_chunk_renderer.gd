@@ -30,6 +30,9 @@ var retirement_backlog:Array[Dictionary]=[]
 var chunks: Dictionary = {}
 var requests: Dictionary = {}
 var uploads: Array[Dictionary] = []
+var upload_heap_count := 0
+var upload_view := Rect2()
+var upload_epoch := -1
 var retire: Array[Node] = []
 var cache_bytes := 0
 var build_count := 0
@@ -398,7 +401,7 @@ func _poll_workers() -> void:
 				packet["part"] = 0
 				packet["nodes"] = []
 				packet["bytes"] = 0
-				uploads.append(packet)
+				_enqueue_upload(packet)
 
 func _chunk_id(key: Vector3i, layer: String) -> String:
 	return "%s:%d:%d:%d" % [layer, key.x, key.y, key.z]
@@ -510,15 +513,15 @@ func _start_jobs() -> void:
 
 func _publish(deadline: int) -> void:
 	var started := Time.get_ticks_usec()
-	# A large building upload can span many frames. Let ready river and
-	# interchange packets pass it, without increasing the main-thread budget.
-	uploads.sort_custom(func(a,b):return _job_priority(a) < _job_priority(b))
+	# Priorities are cached in a heap. Sorting the whole backlog every frame
+	# could consume the entire upload budget and permanently starve all meshes.
+	_prepare_upload_heap()
 	while not uploads.is_empty() and Time.get_ticks_usec() < deadline:
 		var result: Dictionary = uploads[0]
 		if result.epoch != epoch:
 			for node in result.nodes:
 				retire.append(node)
-			uploads.pop_front()
+			_pop_upload()
 			continue
 		if result.part < result.parts.size():
 			var part: Dictionary = result.parts[result.part]
@@ -556,7 +559,7 @@ func _publish(deadline: int) -> void:
 				for failed_node in result.nodes:
 					retire.append(failed_node)
 				requests.erase(_chunk_id(result.key, result.layer))
-				uploads.pop_front()
+				_pop_upload()
 				push_error("Map mesh upload failed; retaining previous coverage.")
 				continue
 			var node := MeshInstance2D.new()
@@ -583,9 +586,53 @@ func _publish(deadline: int) -> void:
 		chunks[id] = {"nodes": result.nodes, "epoch": result.epoch, "bytes": result.bytes, "used": tick_id, "wanted": false, "buildings": result.buildings, "streets": result.streets, "districts": result.districts}
 		cache_bytes += result.bytes
 		requests.erase(id)
-		uploads.pop_front()
+		_pop_upload()
 		publish_count += 1
 	last_publish_us = Time.get_ticks_usec() - started
+
+
+func _prepare_upload_heap() -> void:
+	if upload_heap_count == uploads.size() and upload_epoch == epoch and upload_view == visible_world: return
+	upload_epoch = epoch
+	upload_view = visible_world
+	for packet in uploads: packet["upload_priority"] = _job_priority(packet)
+	# Bottom-up heap construction is linear and happens only after navigation,
+	# a source replacement, or a caller directly supplying upload packets.
+	for i in range(uploads.size() / 2 - 1, -1, -1): _sift_upload_down(i)
+	upload_heap_count = uploads.size()
+
+
+func _enqueue_upload(packet: Dictionary) -> void:
+	_prepare_upload_heap()
+	packet["upload_priority"] = _job_priority(packet)
+	var cursor: int = uploads.size()
+	uploads.append(packet)
+	while cursor > 0:
+		var parent: int = (cursor - 1) / 2
+		if uploads[parent].upload_priority <= packet.upload_priority: break
+		uploads[cursor] = uploads[parent]
+		cursor = parent
+	uploads[cursor] = packet
+	upload_heap_count = uploads.size()
+
+
+func _pop_upload() -> void:
+	var last: Dictionary = uploads.pop_back()
+	if not uploads.is_empty():
+		uploads[0] = last
+		_sift_upload_down(0)
+	upload_heap_count = uploads.size()
+
+
+func _sift_upload_down(cursor: int) -> void:
+	var packet: Dictionary = uploads[cursor]
+	while cursor * 2 + 1 < uploads.size():
+		var child: int = cursor * 2 + 1
+		if child + 1 < uploads.size() and uploads[child + 1].upload_priority < uploads[child].upload_priority: child += 1
+		if uploads[child].upload_priority >= packet.upload_priority: break
+		uploads[cursor] = uploads[child]
+		cursor = child
+	uploads[cursor] = packet
 
 func _evict(deadline: int) -> void:
 	if cache_bytes > CACHE_BYTES or chunks.size() > 768:
