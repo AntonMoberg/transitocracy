@@ -13,7 +13,7 @@ const SHARED_MIN_KM = 5.0
 const SAMPLE_KM = 0.25
 
 static func rank(road_class: String) -> int:
-	return {Roads.HIGHWAY: 3, Roads.ARTERIAL: 2, Roads.COLLECTOR: 1}.get(road_class, 0)
+	return 3 if road_class==Roads.HIGHWAY else (2 if road_class==Roads.ARTERIAL else (1 if road_class==Roads.COLLECTOR else 0))
 
 static func minimum_radius(road_class: String) -> float:
 	return 2.0 if road_class == Roads.HIGHWAY else (0.4 if road_class == Roads.ARTERIAL else 0.15)
@@ -199,9 +199,9 @@ static func structured(link,point:Vector2) -> bool:
 		if project(path,point).distance<0.02: return true
 	return false
 
-static func shared_runs(region,points:PackedVector2Array,road_class:String,excluded_id:int=-1,minimum_km:float=SHARED_MIN_KM,spacing_km:float=SAMPLE_KM,nearest:bool=false,available:Callable=Callable()) -> Array:
+static func shared_runs(region,points:PackedVector2Array,road_class:String,excluded_id:int=-1,minimum_km:float=SHARED_MIN_KM,spacing_km:float=SAMPLE_KM,nearest:bool=false,available:Callable=Callable(), frozen_index:Dictionary={}) -> Array:
 	if points.size()<2: return []
-	var source=Spatial.cache(region)
+	var source:Dictionary=Spatial.cache(region) if frozen_index.is_empty() else frozen_index
 	var owner=null
 	for link in region.road_links:
 		if link.id==excluded_id: owner=link; break
@@ -210,6 +210,7 @@ static func shared_runs(region,points:PackedVector2Array,road_class:String,exclu
 	var total:float=length(points)
 	var count:int=ceili(total/spacing_km)
 	var stations_by_link:Dictionary={}
+	var eligibility:Dictionary={}
 	var travelled:=0.0
 	var segment:=1
 	for i in range(count+1):
@@ -233,8 +234,8 @@ static func shared_runs(region,points:PackedVector2Array,road_class:String,exclu
 					if seen.has(key): continue
 					seen[key]=true
 					var link=region.road_links[key.x]
-					if link.id==excluded_id or link.managed_neighborhood_id>=0 or rank(link.road_class)<rank(road_class): continue
-					if owner!=null and not preferred(link,owner): continue
+					if not eligibility.has(link.id): eligibility[link.id]=link.id!=excluded_id and link.managed_neighborhood_id<0 and rank(link.road_class)>=rank(road_class) and (owner==null or preferred(link,owner))
+					if not eligibility[link.id]: continue
 					var a:Vector2=link.points[key.y-1]
 					var b:Vector2=link.points[key.y]
 					var along:Vector2=(b-a).normalized()
@@ -295,7 +296,7 @@ static func rounded(region,points:PackedVector2Array,road_class:String) -> Packe
 		var b:Vector2=path[i]+outgoing*trim
 		var handle:float=radius*4.0/3.0*tan(turn*.25)
 		result.append(a)
-		if not Route._sample_player_curve(region.jurisdictions[0].polygon_km,result,a,a+incoming*handle,b-outgoing*handle,b,0): return PackedVector2Array()
+		if not Route._sample_player_curve(region.jurisdictions[0].polygon_km,result,a,a+incoming*handle,b-outgoing*handle,b,0,region.jurisdictions[0].land_query): return PackedVector2Array()
 	result.append(path[-1])
 	return result
 
@@ -472,21 +473,24 @@ static func smooth_corners(region,focus_id:int=-1) -> int:
 			var incoming:Vector2=(point-link.points[i-1]).normalized()
 			var outgoing:Vector2=(link.points[i+1]-point).normalized()
 			var turn:float=absf(incoming.angle_to(outgoing))
+			var radius:float=minimum_radius(link.road_class)*1.08
+			var trim:float=radius*tan(turn*.5)
+			if turn<deg_to_rad(12) or turn>deg_to_rad(160) or trim>minf(point.distance_to(link.points[i-1]),point.distance_to(link.points[i+1]))*.48:
+				path.append(point)
+				continue
 			var protected:=structured(link,point)
 			for junction in link.junctions:
 				if arms[junction.node_id].size()>=3 and region.road_nodes[junction.node_id].position_km.distance_to(point)<.025: protected=true
 			for neighborhood in region.neighborhoods:
 				if neighborhood.street_layout!=null and neighborhood.street_layout.bounds.has_point(point) and Geometry2D.is_point_in_polygon(point,neighborhood.street_layout.polygon): protected=true; break
-			var radius:float=minimum_radius(link.road_class)*1.08
-			var trim:float=radius*tan(turn*.5)
-			if protected or turn<deg_to_rad(12) or turn>deg_to_rad(160) or trim>minf(point.distance_to(link.points[i-1]),point.distance_to(link.points[i+1]))*.48:
+			if protected:
 				path.append(point)
 				continue
 			var a:Vector2=point-incoming*trim
 			var b:Vector2=point+outgoing*trim
 			var handle:float=radius*4.0/3.0*tan(turn*.25)
 			var curve:=PackedVector2Array([a])
-			if not Route._sample_player_curve(region.jurisdictions[0].polygon_km,curve,a,a+incoming*handle,b-outgoing*handle,b,0):
+			if not Route._sample_player_curve(region.jurisdictions[0].polygon_km,curve,a,a+incoming*handle,b-outgoing*handle,b,0,region.jurisdictions[0].land_query):
 				path.append(point)
 				continue
 			path.append_array(curve)
@@ -529,9 +533,17 @@ static func consolidate(region,focus_id:int=-1,options:Dictionary={}) -> Diction
 							for entry in range(0,entries.size(),2): candidates[region.road_links[entries[entry]].id]=true
 		roads=roads.filter(func(link):return candidates.has(link.id))
 	roads.sort_custom(preferred)
-	for link in roads:
-		if link.managed_neighborhood_id>=0 or link.length_km<minimum_km: continue
-		var runs:Array=find_runs.call(link) if find_runs.is_valid() else shared_runs(region,link.points,link.road_class,link.id,minimum_km,spacing_km,options.get("nearest",false))
+	roads=roads.filter(func(link):return link.managed_neighborhood_id<0 and link.length_km>=minimum_km)
+	var prepared:Array=[]
+	if options.get("parallel",false) and find_runs.is_valid() and roads.size()>1:
+		var index:=Spatial.cache(region)
+		for link in roads: prepared.append({"runs":[]})
+		var work:=func(i:int): prepared[i].runs=find_runs.call(roads[i],index)
+		var task:=WorkerThreadPool.add_group_task(work,roads.size(),maxi(1,mini(8,OS.get_processor_count()-1)),false,"Shared road corridors")
+		WorkerThreadPool.wait_for_group_task_completion(task)
+	for i in range(roads.size()):
+		var link=roads[i]
+		var runs:Array=prepared[i].runs if not prepared.is_empty() else (find_runs.call(link) if find_runs.is_valid() else shared_runs(region,link.points,link.road_class,link.id,minimum_km,spacing_km,options.get("nearest",false)))
 		for run in runs:
 			if accept_run.is_valid() and not accept_run.call(link,run): continue
 			if focus_id>=0 and link.id!=focus_id and run.link.id!=focus_id: continue
@@ -618,7 +630,7 @@ static func alignment(region, points: PackedVector2Array, road_class: String, ex
 	if points.size()<2: return {}
 	if Route.significant_curve_radius(points)<minf(minimum_radius(road_class),existing_radius)-0.005: return {}
 	for i in range(1,points.size()):
-		if not Geography.segment_on_land(region.jurisdictions[0].polygon_km,points[i-1],points[i]): return {}
+		if not Geography.segment_on_land(region.jurisdictions[0].polygon_km,points[i-1],points[i],region.jurisdictions[0].land_query): return {}
 	if region.terrain==null:
 		return {"points":points,"elevations_m":PackedFloat32Array(),"terrain_spans":[],"length_km":length(points)}
 	return Planner.new(region,1.0)._profile(points,road_class,tunnels)
@@ -658,24 +670,34 @@ static func apply_join_plan(region,node_id:int,arms:Array,packet:Dictionary) -> 
 static func _join_stamp(region,node_id:int,arms:Array) -> int:
 	return hash([region.road_nodes[node_id].position_km,arms.map(func(a):return [a.link.id,a.link.points,a.link.junctions])])
 
-static func _prepare_join_repairs(region,arms:Array,urban:Dictionary) -> Dictionary:
+static func _prepare_join_repairs(region,arms:Array,urban:Dictionary,start_id:int=0) -> Dictionary:
 	var jobs:Array[int]=[]
 	var prepared:Dictionary={}
-	for node_id in range(arms.size()):
+	var links:Dictionary={}
+	var end_id:int=arms.size()
+	for node_id in range(start_id,arms.size()):
 		if urban.has(node_id) or arms[node_id].size()!=2: continue
 		var highway:bool=arms[node_id].any(func(a):return a.link.road_class==Roads.HIGHWAY)
 		if join_error(arms[node_id])<=(.25 if highway else 1.0): continue
+		var first_id:int=arms[node_id][0].link.id
+		var second_id:int=arms[node_id][1].link.id
+		# Preserve serial node order. Finish this independent batch before
+		# preparing a neighbor that would otherwise use stale endpoint geometry.
+		if links.has(first_id) or links.has(second_id):
+			end_id=node_id
+			break
+		links[first_id]=true
+		links[second_id]=true
 		jobs.append(node_id)
 		prepared[node_id]={"stamp":_join_stamp(region,node_id,arms[node_id]),"packet":{}}
-	if jobs.size()<4: return {}
-	# Workers only calculate packets against a frozen graph. No scene access,
-	# geometry mutations, or shared planner state occurs until all jobs finish.
 	var slots:Array=[]
 	for node_id in jobs: slots.append(prepared[node_id])
 	var work:=func(index:int): slots[index].packet=plan_join(region,jobs[index],arms[jobs[index]])
-	var task:=WorkerThreadPool.add_group_task(work,jobs.size(),maxi(1,mini(8,OS.get_processor_count()-1)),false,"Junction geometry")
-	WorkerThreadPool.wait_for_group_task_completion(task)
-	return prepared
+	if jobs.size()>1:
+		var task:=WorkerThreadPool.add_group_task(work,jobs.size(),maxi(1,mini(8,OS.get_processor_count()-1)),false,"Junction geometry")
+		WorkerThreadPool.wait_for_group_task_completion(task)
+	elif jobs.size()==1: work.call(0)
+	return {"packets":prepared,"end":end_id}
 
 static func plan_join(region, node_id: int, arms: Array) -> Dictionary:
 	if arms.size()!=2 or arms[0].link==arms[1].link: return {}
@@ -692,9 +714,13 @@ static func plan_join(region, node_id: int, arms: Array) -> Dictionary:
 	var available_b: float=maxf(0,absf(b.station-b.other_station)-0.005)*0.98
 	var reaches:Array[float]=[minimum*2,minf(available_a,available_b),minimum*4,minimum*8,minimum*16,minimum*32,minimum*64,minimum*128,minimum*256]
 	reaches.sort()
+	var previous_cut:=Vector2(-1,-1)
 	for reach in reaches:
 		var cut_a: float=minf(reach,available_a)
 		var cut_b: float=minf(reach,available_b)
+		var cut:=Vector2(cut_a,cut_b)
+		if cut==previous_cut: continue
+		previous_cut=cut
 		if minf(cut_a,cut_b)<EPS: continue
 		var sa: float=a.station+signf(a.other_station-a.station)*cut_a
 		var sb: float=b.station+signf(b.other_station-b.station)*cut_b
@@ -712,7 +738,7 @@ static func plan_join(region, node_id: int, arms: Array) -> Dictionary:
 				var trial:=PackedVector2Array([start.point])
 				var handle_a:float=minf(start.point.distance_to(joint)*factor,start.point.distance_to(finish.point)*2.0)
 				var handle_b:float=minf(finish.point.distance_to(joint)*factor,start.point.distance_to(finish.point)*2.0)
-				if not Route._sample_player_curve(region.jurisdictions[0].polygon_km,trial,start.point,start.point+incoming*handle_a,finish.point-outgoing*handle_b,finish.point,0): continue
+				if not Route._sample_player_curve(region.jurisdictions[0].polygon_km,trial,start.point,start.point+incoming*handle_a,finish.point-outgoing*handle_b,finish.point,0,region.jurisdictions[0].land_query): continue
 				var radius:float=Route.significant_curve_radius(trial)
 				if radius>best_radius:
 					best_radius=radius
@@ -861,14 +887,18 @@ static func cleanup(region,depth:int=0,parallel:bool=true) -> Dictionary:
 			break
 		if not changed: break
 	for _pass in range(3):
-		var prepared:Dictionary=_prepare_join_repairs(region,indexed_arms,urban) if parallel else {}
+		var batch:Dictionary={"packets":{},"end":0}
+		var prepared:Dictionary={}
 		var arms:=indexed_arms
 		var changed:=false
 		for node_id in range(arms.size()):
 			if urban.has(node_id) or arms[node_id].size()!=2: continue
 			var highway: bool=arms[node_id][0].link.road_class==Roads.HIGHWAY or arms[node_id][1].link.road_class==Roads.HIGHWAY
 			if join_error(arms[node_id])<=(0.25 if highway else 1.0): continue
-			# Earlier repairs may have changed the other end of these links.
+			if parallel and node_id>=int(batch.end):
+				batch=_prepare_join_repairs(region,indexed_arms,urban,node_id)
+				prepared=batch.packets
+			# Keep a stamp guard for pruning or any future nonlocal repair.
 			var current:Array=indexed_arms[node_id].duplicate()
 			var packet:Dictionary
 			if prepared.has(node_id) and prepared[node_id].stamp==_join_stamp(region,node_id,current):

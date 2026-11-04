@@ -24,6 +24,9 @@ static func bounds(points: PackedVector2Array) -> Rect2:
 	return result
 
 static func index_source(source: Dictionary) -> Dictionary:
+	var started:=Time.get_ticks_usec()
+	var measured:=started
+	var timings:Dictionary={}
 	# A narrow land-cover skirt closes street-width gaps between completed
 	# blocks. It never includes undeveloped administrative city polygons.
 	var features:Array=[]
@@ -42,18 +45,39 @@ static func index_source(source: Dictionary) -> Dictionary:
 					features.append(part); part_id+=1
 		else: features.append(feature)
 	source.features=features
+	timings["landcover"]=Time.get_ticks_usec()-measured
+	measured=Time.get_ticks_usec()
 	_prepare_junctions_and_crossings(source)
 	preload("res://scripts/ui/street_detail_geometry.gd").prepare(source)
 	preload("res://scripts/ui/interchange_geometry.gd").prepare(source)
+	timings["street_details"]=Time.get_ticks_usec()-measured
+	measured=Time.get_ticks_usec()
 	var prepared:Dictionary={}
 	var prepared_bytes:=0
+	var buildings:Array=[]
+	var pending:Array=[]
 	for feature in source.features:
 		if feature.kind!="building_inventory": continue
 		var stamp:int=hash([feature.footprints,feature.color,feature.constructing])
 		var old:Dictionary=source.get("prepared_buildings",{}).get(feature.identity,{})
-		var parts:Array=[]
-		if old.get("stamp",0)==stamp: parts=old.parts
-		else: parts=building_parts(feature)
+		var entry:Dictionary={"feature":feature,"stamp":stamp,"parts":[]}
+		buildings.append(entry)
+		if old.get("stamp",0)==stamp: entry.parts=old.parts
+		else: pending.append(entry)
+	# Owned feature packets can be tessellated independently. Batch small
+	# houses to avoid one worker-pool dispatch per footprint.
+	var batch_size:=128
+	var work:=func(batch:int):
+		for i in range(batch*batch_size,mini((batch+1)*batch_size,pending.size())):
+			pending[i].parts=building_parts(pending[i].feature)
+	if pending.size()>batch_size:
+		var task:=WorkerThreadPool.add_group_task(work,ceili(float(pending.size())/batch_size),maxi(1,mini(8,OS.get_processor_count()-1)),false,"Building map geometry")
+		WorkerThreadPool.wait_for_group_task_completion(task)
+	else: work.call(0)
+	for entry in buildings:
+		var feature:Dictionary=entry.feature
+		var parts:Array=entry.parts
+		var stamp:int=entry.stamp
 		var bytes:=0
 		for part in parts: bytes+=part.polygon.size()*8+part.indices.size()*4
 		if prepared_bytes+bytes<=64*1024*1024:
@@ -62,6 +86,8 @@ static func index_source(source: Dictionary) -> Dictionary:
 			prepared_bytes+=bytes
 	source["prepared_buildings"]=prepared
 	source["prepared_building_bytes"]=prepared_bytes
+	timings["buildings"]=Time.get_ticks_usec()-measured
+	measured=Time.get_ticks_usec()
 	var grid := {}
 	var fingerprints := {}
 	var changed := {}
@@ -104,6 +130,9 @@ static func index_source(source: Dictionary) -> Dictionary:
 	source["fingerprints"] = fingerprints
 	source["changed"] = changed
 	source["grid"] = grid
+	timings["index"]=Time.get_ticks_usec()-measured
+	timings["total"]=Time.get_ticks_usec()-started
+	source["preparation_us"]=timings
 	return source
 
 static func cell(point: Vector2, extent: Rect2, resolution:int=GRID) -> Vector2i:

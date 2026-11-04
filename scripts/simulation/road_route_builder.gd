@@ -20,8 +20,9 @@ static func build_player(region, first: Vector2, last: Vector2, road_class: Stri
 	if mode == MULTIPOINT and (anchors.is_empty() or anchors.size() % 2 == 0):
 		return PackedVector2Array()
 	var land: PackedVector2Array = region.jurisdictions[0].polygon_km
+	var query=region.jurisdictions[0].land_query
 	if mode == STRAIGHT:
-		if first.distance_to(last)<0.1 or not StateGeography.segment_on_land(land,first,last): return PackedVector2Array()
+		if first.distance_to(last)<0.1 or not StateGeography.segment_on_land(land,first,last,query): return PackedVector2Array()
 		var chord:Vector2=(last-first).normalized()
 		if (start_tangent==Vector2.ZERO or start_tangent.dot(chord)>.99999) and (end_tangent==Vector2.ZERO or end_tangent.dot(chord)>.99999): return PackedVector2Array([first,last])
 		var reach:float=minf(first.distance_to(last)*.45,maxf(1.6,first.distance_to(last)*.2))
@@ -30,12 +31,12 @@ static func build_player(region, first: Vector2, last: Vector2, road_class: Stri
 		if start_tangent!=Vector2.ZERO:
 			path.append(first+start_tangent*lead)
 			var body:Vector2=first+chord*reach
-			if not _sample_player_curve(land,path,path[-1],path[-1]+start_tangent*reach*.5,body-chord*reach*.5,body,0): return PackedVector2Array()
+			if not _sample_player_curve(land,path,path[-1],path[-1]+start_tangent*reach*.5,body-chord*reach*.5,body,0,query): return PackedVector2Array()
 		if end_tangent!=Vector2.ZERO:
 			var body:Vector2=last-chord*reach
 			if path[-1].distance_to(body)>.000001: path.append(body)
 			var finish:Vector2=last-end_tangent*lead
-			if not _sample_player_curve(land,path,body,body+chord*reach*.5,finish-end_tangent*reach*.5,finish,0): return PackedVector2Array()
+			if not _sample_player_curve(land,path,body,body+chord*reach*.5,finish-end_tangent*reach*.5,finish,0,query): return PackedVector2Array()
 		path.append(last)
 		return path
 	if mode == MULTIPOINT:
@@ -61,7 +62,7 @@ static func build_player(region, first: Vector2, last: Vector2, road_class: Stri
 	var lead: float = minf(HIGHWAY_TANGENT_STRAIGHT_KM, first.distance_to(last) * 0.1)
 	if start_tangent != Vector2.ZERO:
 		start += start_tangent.normalized() * lead
-		if not StateGeography.segment_on_land(land, first, start):
+		if not StateGeography.segment_on_land(land, first, start, query):
 			return PackedVector2Array()
 		result.append(start)
 	if end_tangent != Vector2.ZERO:
@@ -88,16 +89,16 @@ static func build_player(region, first: Vector2, last: Vector2, road_class: Stri
 		var segment_end: Vector2 = joins[index + 1]
 		var control_a: Vector2 = segment_start + tangents[index] * handles[index]
 		var control_b: Vector2 = segment_end - tangents[index + 1] * handles[index + 1]
-		if not _sample_player_curve(land, result, segment_start, control_a, control_b, segment_end, 0):
+		if not _sample_player_curve(land, result, segment_start, control_a, control_b, segment_end, 0, query):
 			return PackedVector2Array()
 	if end_tangent != Vector2.ZERO:
-		if not StateGeography.segment_on_land(land, result[-1], last):
+		if not StateGeography.segment_on_land(land, result[-1], last, query):
 			return PackedVector2Array()
 		result.append(last)
 	return result
 
 
-static func _sample_player_curve(land: PackedVector2Array, result: PackedVector2Array, first: Vector2, control_a: Vector2, control_b: Vector2, last: Vector2, depth: int) -> bool:
+static func _sample_player_curve(land: PackedVector2Array, result: PackedVector2Array, first: Vector2, control_a: Vector2, control_b: Vector2, last: Vector2, depth: int, query=null) -> bool:
 	var chord_error: float = maxf(control_a.distance_to(Geometry2D.get_closest_point_to_segment(control_a, first, last)), control_b.distance_to(Geometry2D.get_closest_point_to_segment(control_b, first, last)))
 	var entry: Vector2 = control_a - first
 	var exit: Vector2 = last - control_b
@@ -105,7 +106,7 @@ static func _sample_player_curve(land: PackedVector2Array, result: PackedVector2
 	if depth >= 14 or (chord_error <= 0.00005 and turn <= deg_to_rad(2.0)):
 		if result[-1].distance_to(last) < 0.0000001:
 			return true
-		if not StateGeography.segment_on_land(land, result[-1], last):
+		if not StateGeography.segment_on_land(land, result[-1], last, query):
 			return false
 		result.append(last)
 		return true
@@ -115,7 +116,7 @@ static func _sample_player_curve(land: PackedVector2Array, result: PackedVector2
 	var first_middle: Vector2 = (first_a + middle) * 0.5
 	var last_middle: Vector2 = (middle + last_b) * 0.5
 	var midpoint: Vector2 = (first_middle + last_middle) * 0.5
-	return _sample_player_curve(land, result, first, first_a, first_middle, midpoint, depth + 1) and _sample_player_curve(land, result, midpoint, last_middle, last_b, last, depth + 1)
+	return _sample_player_curve(land, result, first, first_a, first_middle, midpoint, depth + 1, query) and _sample_player_curve(land, result, midpoint, last_middle, last_b, last, depth + 1, query)
 
 
 static func build(region, from_id: int, to_id: int, road_class: String, waypoints: PackedVector2Array = PackedVector2Array(), from_tangent: Vector2 = Vector2.ZERO, to_tangent: Vector2 = Vector2.ZERO, land_certified: bool = false) -> PackedVector2Array:

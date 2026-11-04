@@ -5,6 +5,39 @@ const Geography=preload("res://scripts/simulation/state_geography.gd")
 const Section=preload("res://scripts/simulation/street_cross_section.gd")
 const ZONES=["Residential","Commercial","Office","Mixed","Industry"]
 
+# Per-inventory broad phase: only nearby road masks/frontages reach exact
+# polygon clipping. Sorted indices preserve the original clipping/tie order.
+class BoundsIndex:
+	var boxes:Array[Rect2]=[]
+	var cells:Dictionary={}
+	var broad:Array[int]=[]
+	func _init(rects:Array[Rect2]) -> void:
+		boxes=rects
+		for i in range(boxes.size()):
+			var first:=Vector2i((boxes[i].position/.25).floor())
+			var last:=Vector2i((boxes[i].end/.25).floor())
+			if (last.x-first.x+1)*(last.y-first.y+1)>64:
+				broad.append(i)
+				continue
+			for y in range(first.y,last.y+1):
+				for x in range(first.x,last.x+1):
+					var cell:=Vector2i(x,y)
+					if not cells.has(cell): cells[cell]=[]
+					cells[cell].append(i)
+	func query(rect:Rect2) -> Array:
+		var seen:Dictionary={}
+		for i in broad:
+			if rect.intersects(boxes[i]): seen[i]=true
+		var first:=Vector2i((rect.position/.25).floor())
+		var last:=Vector2i((rect.end/.25).floor())
+		for y in range(first.y,last.y+1):
+			for x in range(first.x,last.x+1):
+				for i in cells.get(Vector2i(x,y),[]):
+					if not seen.has(i) and rect.intersects(boxes[i]): seen[i]=true
+		var ids:=seen.keys()
+		ids.sort()
+		return ids
+
 static func overlaps(polygon:PackedVector2Array,masks:Array,mask_bounds:Array=[]) -> bool:
 	var bounds:=Geography._bounds(polygon)
 	for i in range(masks.size()):
@@ -14,10 +47,21 @@ static func overlaps(polygon:PackedVector2Array,masks:Array,mask_bounds:Array=[]
 			if Geography.polygon_area(piece)>.00000001: return true
 	return false
 
-static func masks_for(region,layout) -> Array:
+static func masks_for(region,layout,road_index:Dictionary={}) -> Array:
 	var masks:Array=[]
 	var extent:Rect2=layout.bounds.grow(.08)
-	for road in region.road_links:
+	var roads:Array=region.road_links
+	if not road_index.is_empty():
+		var seen:Dictionary={}
+		for y in range(floori(extent.position.y),floori(extent.end.y)+1):
+			for x in range(floori(extent.position.x),floori(extent.end.x)+1):
+				var entries:PackedInt32Array=road_index.segments.get(Vector2i(x,y),PackedInt32Array())
+				for i in range(0,entries.size(),2): seen[entries[i]]=true
+		var indices:Array=seen.keys()
+		indices.sort()
+		roads=[]
+		for index in indices: roads.append(region.road_links[index])
+	for road in roads:
 		if not Geography._bounds(road.points).intersects(extent): continue
 		for i in range(1,road.points.size()):
 			if not Rect2(road.points[i-1],Vector2.ZERO).expand(road.points[i]).intersects(extent): continue
@@ -87,17 +131,21 @@ static func generate(n,terrain=null,masks:Array=[],shares:Dictionary={},densitie
 		var edge:Vector2=layout.edges[edge_id]
 		var path:PackedVector2Array=layout.edge_paths.get(edge_id,PackedVector2Array([layout.nodes[int(edge.x)],layout.nodes[int(edge.y)]]))
 		frontage_edges.append({"points":path,"bounds":Geography._bounds(path).grow(.05),"phase":layout.phases[edge_id]})
+	var mask_index:=BoundsIndex.new(mask_bounds)
+	var edge_bounds:Array[Rect2]=[]
+	for edge in frontage_edges: edge_bounds.append(edge.bounds)
+	var edge_index:=BoundsIndex.new(edge_bounds)
 	for block_id in range(n.street_layout.blocks.size()):
 		var block:Dictionary=n.street_layout.blocks[block_id]
 		if block.park or block.get("demolished",false): continue
 		var block_bounds:=Geography._bounds(block.polygon)
 		var nearby_masks:Array=[]
 		var nearby_bounds:Array[Rect2]=[]
-		var nearby_edges:Array=frontage_edges.filter(func(edge):return edge.bounds.intersects(block_bounds))
-		for mask_id in range(masks.size()):
-			if block_bounds.intersects(mask_bounds[mask_id]):
-				nearby_masks.append(masks[mask_id])
-				nearby_bounds.append(mask_bounds[mask_id])
+		var nearby_edges:Array=[]
+		for edge_id in edge_index.query(block_bounds): nearby_edges.append(frontage_edges[edge_id])
+		for mask_id in mask_index.query(block_bounds):
+			nearby_masks.append(masks[mask_id])
+			nearby_bounds.append(mask_bounds[mask_id])
 		var zone:=zone_for(block,shares)
 		var density:int=densities[zone]
 		var spec:=template(zone,density,n.character_profile)
@@ -165,42 +213,53 @@ static func serviced_capacity(n) -> Vector2i:
 		if b.phase<=n.development_plan.completed_phase: capacity+=Vector2i(b.housing,b.jobs)
 	return capacity
 
-static func initialize(region) -> void:
+static func initialize(region,parallel:bool=true) -> void:
+	var developed:Array=[]
 	for n in region.neighborhoods:
 		if n.street_layout==null:
-			# Municipal detail must not create vacant homes or jobs on land
-			# with no completed buildings. Proposal capacity is computed later.
 			n.housing_capacity=0
 			n.job_capacity=0
 			n.base_housing_capacity=0
 			n.base_job_capacity=0
-			continue
-		var home_ratio:float=float(n.households)/maxf(1,n.housing_capacity)
-		var job_ratio:float=float(n.jobs)/maxf(1,n.job_capacity)
-		var people:float=float(n.population)/maxf(1,n.households)
-		rebuild(region,n,true)
-		n.households=roundi(n.housing_capacity*clampf(home_ratio,.68,.88)) if n.initially_developed else 0
-		set_jobs(n,roundi(n.job_capacity*clampf(job_ratio,.64,.86)) if n.initially_developed else 0)
-		n.population=roundi(n.households*maxf(2.0,people))
-		allocate_occupancy(n)
-		if n.development_plan!=null:
-			n.development_plan.design_demand=maxf(1,n.base_housing_capacity*2+n.base_job_capacity)
+		else: developed.append(n)
+	# Each job owns one neighborhood and its inventory. Road/terrain inputs
+	# remain immutable, and no global IDs or scene objects are allocated here.
+	var road_index:=preload("res://scripts/simulation/street_spatial_index.gd").cache(region)
+	var work:=func(index:int): _initialize_neighborhood(region,developed[index],road_index)
+	if parallel and developed.size()>1:
+		var task:=WorkerThreadPool.add_group_task(work,developed.size(),maxi(1,mini(8,OS.get_processor_count()-1)),false,"Building inventories")
+		WorkerThreadPool.wait_for_group_task_completion(task)
+	else:
+		for i in range(developed.size()): work.call(i)
 
-static func rebuild(region,n,initial:bool=false,preserve_completed:bool=false,timings:Dictionary={}) -> void:
+static func _initialize_neighborhood(region,n,road_index:Dictionary) -> void:
+	var home_ratio:float=float(n.households)/maxf(1,n.housing_capacity)
+	var job_ratio:float=float(n.jobs)/maxf(1,n.job_capacity)
+	var people:float=float(n.population)/maxf(1,n.households)
+	rebuild(region,n,true,false,{},road_index)
+	n.households=roundi(n.housing_capacity*clampf(home_ratio,.68,.88)) if n.initially_developed else 0
+	set_jobs(n,roundi(n.job_capacity*clampf(job_ratio,.64,.86)) if n.initially_developed else 0)
+	n.population=roundi(n.households*maxf(2.0,people))
+	allocate_occupancy(n)
+	if n.development_plan!=null:
+		n.development_plan.design_demand=maxf(1,n.base_housing_capacity*2+n.base_job_capacity)
+
+static func rebuild(region,n,initial:bool=false,preserve_completed:bool=false,timings:Dictionary={},road_index:Dictionary={}) -> void:
 	var started:=Time.get_ticks_usec()
 	if n.street_layout==null: return
 	var signature:int=hash([n.street_layout.get_instance_id(),n.street_layout.blocks,n.zone_shares,n.zone_density,region.road_geometry_revision,region.road_reservations.size()])
 	if not initial and n.building_model_version>0 and signature==n.building_plan_signature: return
-	var masks:=masks_for(region,n.street_layout)
+	var masks:=masks_for(region,n.street_layout,road_index)
 	var nearby:Dictionary={}
 	var mask_bounds:Array[Rect2]=[]
 	for mask in masks: mask_bounds.append(Geography._bounds(mask))
-	for block_id in range(n.street_layout.blocks.size()):
-		var bounds:=Geography._bounds(n.street_layout.blocks[block_id].polygon)
-		var local_masks:Array=[]
-		for index in range(masks.size()):
-			if bounds.intersects(mask_bounds[index]): local_masks.append(masks[index])
-		nearby[block_id]=local_masks
+	if not n.buildings.is_empty():
+		var index:=BoundsIndex.new(mask_bounds)
+		for block_id in range(n.street_layout.blocks.size()):
+			var bounds:=Geography._bounds(n.street_layout.blocks[block_id].polygon)
+			var local_masks:Array=[]
+			for id in index.query(bounds): local_masks.append(masks[id])
+			nearby[block_id]=local_masks
 	var old:Dictionary={}
 	for b in n.buildings: old[b.id]=b
 	timings["building_masks"]=Time.get_ticks_usec()-started

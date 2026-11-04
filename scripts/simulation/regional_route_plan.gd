@@ -9,9 +9,9 @@ const SAMPLE_KM := 0.1
 const MIN_SHARED_KM := 0.4
 
 
-static func shared_intervals(region, points:PackedVector2Array, road_class:String, excluded_id:int=-1,service_link=null) -> Array:
+static func shared_intervals(region, points:PackedVector2Array, road_class:String, excluded_id:int=-1,service_link=null,frozen_index:Dictionary={}) -> Array:
 	var available:Callable=service_availability(region,service_link) if service_link!=null else Callable()
-	var runs := Topology.shared_runs(region,points,road_class,excluded_id,0.0,SAMPLE_KM,true,available)
+	var runs := Topology.shared_runs(region,points,road_class,excluded_id,0.0,SAMPLE_KM,true,available,frozen_index)
 	var groups:Array = []
 	for run in runs:
 		if not groups.is_empty():
@@ -40,9 +40,9 @@ static func service_availability(region,link) -> Callable:
 		return cursor[0]>=ranges.size() or station<ranges[cursor[0]].x
 
 
-static func consolidation_runs(region,link) -> Array:
+static func consolidation_runs(region,link,frozen_index:Dictionary={}) -> Array:
 	var runs:Array=[]
-	for interval in shared_intervals(region,link.points,link.road_class,link.id,link):
+	for interval in shared_intervals(region,link.points,link.road_class,link.id,link,frozen_index):
 		var first:Dictionary=interval.pieces[0]
 		var last:Dictionary=interval.pieces[-1]
 		var direction:float=signf(first.exit-first.entry)
@@ -139,6 +139,7 @@ static func prepare(region, first:int,last:int,road_class:String,alignment:Dicti
 
 static func _service_ranges(region,link) -> Array:
 	var ranges:Array=[]
+	var layouts:=_nearby_layouts(region,link.points)
 	for span in link.terrain_spans:
 		if span.kind not in ["Bridge","Tunnel"]: continue
 		var a:float=Topology.project(link.points,span.from).station
@@ -150,9 +151,8 @@ static func _service_ranges(region,link) -> Array:
 		var b:Vector2=link.points[i]
 		var distance:float=a.distance_to(b)
 		var bounds:=Rect2(a,Vector2.ZERO).expand(b).grow(.001)
-		for neighborhood in region.neighborhoods:
-			var layout=neighborhood.street_layout
-			if layout==null or not layout.bounds.intersects(bounds): continue
+		for layout in layouts:
+			if not layout.bounds.intersects(bounds): continue
 			var count:int=maxi(1,ceili(distance/.1))
 			for j in range(count+1):
 				var station:float=travelled+distance*j/count
@@ -169,6 +169,7 @@ static func _service_ranges(region,link) -> Array:
 
 
 static func _protected_service(region,link,interval:Dictionary) -> bool:
+	var layouts:=_nearby_layouts(region,link.points)
 	for span in link.terrain_spans:
 		if span.kind not in ["Bridge","Tunnel"]: continue
 		var a:float=Topology.project(link.points,span.from).station
@@ -181,10 +182,19 @@ static func _protected_service(region,link,interval:Dictionary) -> bool:
 		var station:float=index*.25
 		if station<.01 or station>link.length_km-.01: continue
 		var point:Vector2=query.sample_at(station).point
-		for neighborhood in region.neighborhoods:
-			var layout=neighborhood.street_layout
-			if layout!=null and layout.bounds.has_point(point) and Geometry2D.is_point_in_polygon(point,layout.polygon): return true
+		for layout in layouts:
+			if layout.bounds.has_point(point) and Geometry2D.is_point_in_polygon(point,layout.polygon): return true
 	return false
+
+
+static func _nearby_layouts(region,points:PackedVector2Array) -> Array:
+	var bounds:=Rect2(points[0],Vector2.ZERO)
+	for point in points: bounds=bounds.expand(point)
+	bounds=bounds.grow(.001)
+	var layouts:Array=[]
+	for n in region.neighborhoods:
+		if n.street_layout!=null and n.street_layout.bounds.intersects(bounds): layouts.append(n.street_layout)
+	return layouts
 
 
 static func materialize(region,anchor:Dictionary,preferred_node:int=-1) -> int:
@@ -200,15 +210,30 @@ static func materialize(region,anchor:Dictionary,preferred_node:int=-1) -> int:
 	return anchor.node
 
 
-static func audit(region) -> Dictionary:
-	var shared:Array = []
-	var backtracking:Array = []
+static func audit(region,parallel:bool=true) -> Dictionary:
+	var shared:Array=[]
+	var backtracking:Array=[]
+	var roads:Array=[]
 	for link in region.road_links:
 		if link.managed_neighborhood_id>=0 or link.road_class not in [Roads.ARTERIAL,Roads.COLLECTOR]: continue
 		if link.length_km<2.0 and region.road_nodes[link.from_node_id].is_urban_street and region.road_nodes[link.to_node_id].is_urban_street: continue
-		for interval in shared_intervals(region,link.points,link.road_class,link.id,link):
-			shared.append({"link_id":link.id,"target_ids":interval.pieces.map(func(piece):return piece.link.id),"km":interval.last-interval.first})
-		if has_hook(link.points): backtracking.append(link.id)
+		roads.append(link)
+	var index:=Topology.Spatial.cache(region)
+	var slots:Array=[]
+	for link in roads: slots.append({"shared":[],"hook":false})
+	var work:=func(i:int):
+		var link=roads[i]
+		for interval in shared_intervals(region,link.points,link.road_class,link.id,link,index):
+			slots[i].shared.append({"link_id":link.id,"target_ids":interval.pieces.map(func(piece):return piece.link.id),"km":interval.last-interval.first})
+		slots[i].hook=has_hook(link.points)
+	if parallel and roads.size()>1:
+		var task:=WorkerThreadPool.add_group_task(work,roads.size(),maxi(1,mini(8,OS.get_processor_count()-1)),false,"Regional road audit")
+		WorkerThreadPool.wait_for_group_task_completion(task)
+	else:
+		for i in range(roads.size()): work.call(i)
+	for i in range(roads.size()):
+		shared.append_array(slots[i].shared)
+		if slots[i].hook: backtracking.append(roads[i].id)
 	return {"shared_corridors":shared,"backtracking":backtracking}
 
 
@@ -278,7 +303,7 @@ static func _repair_fixed_junction(region,node_id:int,pair:Array) -> bool:
 				var away:Vector2=tangent if index==0 else -tangent
 				var near:Vector2=joint+away*minf(.005,cut*.01)
 				var path:=PackedVector2Array([joint,near])
-				if not Topology.Route._sample_player_curve(region.jurisdictions[0].polygon_km,path,near,near+away*cut*factor,far.point-direction*cut*factor,far.point,0): break
+				if not Topology.Route._sample_player_curve(region.jurisdictions[0].polygon_km,path,near,near+away*cut*factor,far.point-direction*cut*factor,far.point,0,region.jurisdictions[0].land_query): break
 				var rest:=Topology.slice(arm.link.points,station,arm.link.length_km if arm.station<Topology.EPS else 0.0)
 				path.append_array(rest.slice(1))
 				if arm.station>Topology.EPS: path.reverse()

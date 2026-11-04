@@ -276,6 +276,16 @@ static func _sector_boundary(region, city_id: int, horizontal: bool, seam: int) 
 	var count: int = int(city.get("urban_count_x" if horizontal else "urban_count_y", 0))
 	if seam >= start and seam <= start + count:
 		return seam * stride
+	var caps:Vector2i=city.get("urban_growth_width_caps",Vector2i.ZERO)
+	var stamp:=Vector4i(start,count,caps.x,caps.y)
+	var axes:Dictionary=city.get("urban_boundary_cache",{})
+	city["urban_boundary_cache"]=axes
+	var cache:Dictionary=axes.get(horizontal,{})
+	if cache.get("stamp",Vector4i(-1,-1,-1,-1))!=stamp:
+		cache={"stamp":stamp,"positions":{}}
+		axes[horizontal]=cache
+	var key:=seam
+	if cache.positions.has(key): return cache.positions[key]
 	var position: int = (start + count) * stride if seam > start + count else start * stride
 	if seam > start + count:
 		for index in range(start + count, seam):
@@ -283,6 +293,7 @@ static func _sector_boundary(region, city_id: int, horizontal: bool, seam: int) 
 	else:
 		for index in range(seam, start):
 			position -= _sector_width(region, city_id, horizontal, index)
+	cache.positions[key]=position
 	return position
 
 

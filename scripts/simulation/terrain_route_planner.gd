@@ -543,7 +543,7 @@ func _segment_on_land(first: Vector2, last: Vector2) -> bool:
 			for offset_x in range(-1, 2):
 				var neighbor_index: int = _cell_data(cell + Vector2i(offset_x, offset_y))
 				if neighbor_index < 0 or cell_land[neighbor_index] == 0:
-					return Geography.segment_on_land(region.jurisdictions[0].polygon_km, first, last)
+					return Geography.segment_on_land(region.jurisdictions[0].polygon_km, first, last, region.jurisdictions[0].land_query)
 	return true
 
 

@@ -4,6 +4,7 @@ var stage:="Preparing world"
 var preview:Dictionary={}
 var started:=Time.get_ticks_msec()
 var timings:Dictionary={}
+var measurements:Dictionary={}
 var stage_started:=Time.get_ticks_usec()
 var revision:=0
 var completed:=0
@@ -11,6 +12,10 @@ var total:=0
 var failed:=false
 var last_preview_ms:=-1000
 const STAGES={"Shaping terrain and placing cities":1,"Mapping settlement opportunities":1,"Tracing historical trade routes":1,"Growing settlement clusters":1,"Drawing settlement territories":1,"Placing city streets":2,"Building historical regional roads":3,"Routing highways":3,"Connecting regional roads":4,"Installing regional roads":4,"Refining road connections":5,"Preparing land and buildings":6,"Finding development opportunities":7,"Preparing simulation":8,"Drawing the map":9}
+func measure(label:String,started_us:int) -> void:
+	mutex.lock()
+	measurements[label]=int(measurements.get(label,0))+Time.get_ticks_usec()-started_us
+	mutex.unlock()
 func advance(count:int, maximum:int) -> void:
 	mutex.lock()
 	completed+=count
@@ -45,6 +50,6 @@ func report(label:String,region=null) -> void:
 	mutex.unlock()
 func status() -> Dictionary:
 	mutex.lock()
-	var result:Dictionary={"stage":stage,"stage_number":STAGES.get(stage,0),"preview":preview,"revision":revision,"completed":completed,"total":total,"failed":failed,"timings":timings.duplicate(),"seconds":(Time.get_ticks_msec()-started)/1000.0}
+	var result:Dictionary={"stage":stage,"stage_number":STAGES.get(stage,0),"preview":preview,"revision":revision,"completed":completed,"total":total,"failed":failed,"timings":timings.duplicate(),"measurements":measurements.duplicate(),"seconds":(Time.get_ticks_msec()-started)/1000.0}
 	mutex.unlock()
 	return result

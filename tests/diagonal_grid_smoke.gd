@@ -324,6 +324,30 @@ func _run() -> void:
 		quit(1)
 		return
 	print("Diagonal grids remain straight; built junctions stay fixed and arterial local crossings remain straight and spaced.")
+	# Alternate axes and then change width caps: cached district seams must
+	# match the original seeded sum, including negative addresses.
+	region.cities[0]["urban_start_x"]=-2
+	region.cities[0]["urban_start_y"]=-1
+	region.cities[0]["urban_count_x"]=4
+	region.cities[0]["urban_count_y"]=3
+	for caps in [Vector2i(10,16),Vector2i(6,8)]:
+		region.cities[0]["urban_growth_width_caps"]=caps
+		for seam in range(-30,31):
+			for horizontal in [true,false]:
+				var start:int=-2 if horizontal else -1
+				var count:int=4 if horizontal else 3
+				var stride:int=UrbanGraph.COLUMNS if horizontal else UrbanGraph.ROWS
+				var expected:int=seam*stride
+				if seam>start+count:
+					expected=(start+count)*stride
+					for i in range(start+count,seam): expected+=UrbanGraph._sector_width(region,0,horizontal,i)
+				elif seam<start:
+					expected=start*stride
+					for i in range(seam,start): expected-=UrbanGraph._sector_width(region,0,horizontal,i)
+				if UrbanGraph._sector_boundary(region,0,horizontal,seam)!=expected:
+					push_error("Cached district boundary differs from seeded reference")
+					quit(1)
+					return
 	quit(0)
 
 

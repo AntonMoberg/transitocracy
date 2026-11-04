@@ -1201,7 +1201,10 @@ func _generate_region(seed_value: int) -> void:
 
 func _poll_generation() -> void:
 	if generation_render_pending and map_view.chunk_renderer.is_settled() and not map_view.terrain_base_textures.is_empty():
+		generation_progress.report("Ready")
+		print("State ready seed=%d cities=%d: %s"%[region.generation_seed,region.cities.size(),{ "seconds":generation_progress.status().seconds,"stages_us":generation_progress.status().timings,"measurements_us":generation_progress.status().measurements,"map_preparation_us":map_view.chunk_renderer.source.get("preparation_us",{})}])
 		generation_render_pending=false
+		map_view.chunk_renderer.preparing_world=false
 		generation_overlay.queue_free()
 		playing=true
 	if generation_thread == null or generation_thread.is_alive():
@@ -1222,6 +1225,7 @@ func _poll_generation() -> void:
 		_retire_simulation_data(result)
 		return
 	_apply_generated_region(result)
+	map_view.chunk_renderer.preparing_world=true
 	playing=false
 	generation_progress.report("Drawing the map")
 	generation_render_pending=true

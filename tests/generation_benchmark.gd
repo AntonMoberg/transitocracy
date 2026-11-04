@@ -12,6 +12,6 @@ func _run() -> void:
 	var result=preload("res://scripts/simulation/region_setup.gd").build(seed_value,cities,.1,progress)
 	var elapsed:=(Time.get_ticks_usec()-start)/1000000.0
 	progress.report("Complete")
-	print("Generation seed=%d cities=%d: %.3f seconds; stages_us=%s"%[seed_value,cities,elapsed,progress.status().timings])
+	print("Generation seed=%d cities=%d: %.3f seconds; stages_us=%s measurements_us=%s"%[seed_value,cities,elapsed,progress.status().timings,progress.status().measurements])
 	if not result.errors.is_empty(): push_error(str(result.errors))
 	quit(0 if result.errors.is_empty() else 1)

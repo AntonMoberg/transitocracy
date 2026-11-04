@@ -235,7 +235,7 @@ static func _retarget_packet(region,branch:Dictionary,target:Vector2,cut:float,t
 		var curve:=PackedVector2Array([target])
 		if distance>Topology.EPS:
 			var heading:Vector2=(far.point-target).normalized()
-			if not Topology.Route._sample_player_curve(region.jurisdictions[0].polygon_km,curve,target,target+heading*distance*.45,far.point-away*distance*.45,far.point,0): continue
+			if not Topology.Route._sample_player_curve(region.jurisdictions[0].polygon_km,curve,target,target+heading*distance*.45,far.point-away*distance*.45,far.point,0,region.jurisdictions[0].land_query): continue
 		if _crosses_trunk(region,curve,trunk,target): continue
 		if Topology.Route.significant_curve_radius(curve)<Topology.minimum_radius(link.road_class)-.005: continue
 		var rest:=Topology.slice(link.points,station,link.length_km if sign_a>0 else 0.0)

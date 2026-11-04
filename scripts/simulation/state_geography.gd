@@ -404,7 +404,8 @@ static func _settlement_point(area, rng: RandomNumberGenerator, terrain = null) 
 	return best_point
 
 
-static func segment_on_land(polygon: PackedVector2Array, first: Vector2, second: Vector2) -> bool:
+static func segment_on_land(polygon: PackedVector2Array, first: Vector2, second: Vector2, query=null) -> bool:
+	if query!=null: return query.segment_on_land(first,second)
 	var direction: Vector2 = second - first
 	if direction.length_squared() < 0.000001:
 		return JurisdictionData.polygon_contains_point(first, polygon)

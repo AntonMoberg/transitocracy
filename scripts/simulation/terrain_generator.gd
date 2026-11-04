@@ -4,7 +4,7 @@ const TerrainData = preload("res://scripts/simulation/terrain_data.gd")
 const RIVER_CATCHMENT_CELLS = 32.0
 
 
-static func generate(seed_value: int, outline: PackedVector2Array, bounds: Rect2, coastline: PackedVector2Array, land_query=null):
+static func generate(seed_value: int, outline: PackedVector2Array, bounds: Rect2, coastline: PackedVector2Array, land_query=null, parallel:bool=true):
 	var terrain = TerrainData.new()
 	terrain.seed_value = seed_value
 	terrain.coastline = coastline
@@ -27,16 +27,44 @@ static func generate(seed_value: int, outline: PackedVector2Array, bounds: Rect2
 	terrain.climate_noise = _noise(seed_value + 823, 0.000035, 2)
 	terrain.vegetation_noise = _noise(seed_value + 947, 0.000075, 2)
 	terrain.ground_noise = _noise(seed_value + 991, 0.00055, 3)
-	var count: int = terrain.width * terrain.height
-	terrain.elevations.resize(count)
-	var coast_distances := PackedFloat32Array()
-	coast_distances.resize(count)
-	for y in range(terrain.height):
+	var coast_distances:=PackedFloat32Array()
+	var packets:Array=[]
+	var batch_rows:=8
+	var batch_count:int=ceili(float(terrain.height)/batch_rows)
+	for i in range(batch_count): packets.append({})
+	var work:=func(i:int): packets[i]=_height_rows(terrain,broad,hills,ridges,ridge_warp,ranges,i*batch_rows,mini((i+1)*batch_rows,terrain.height))
+	if parallel and batch_count>1:
+		var task:=WorkerThreadPool.add_group_task(work,batch_count,maxi(1,mini(8,OS.get_processor_count()-1)),false,"Terrain elevation")
+		WorkerThreadPool.wait_for_group_task_completion(task)
+	else:
+		for i in range(batch_count): work.call(i)
+	# Row packets have exclusive owners while sampling. Publish in row order;
+	# drainage and erosion still see the exact same complete height field.
+	for packet in packets:
+		terrain.elevations.append_array(packet.heights)
+		coast_distances.append_array(packet.coasts)
+	_smooth_elevations(terrain)
+	_make_lakes(terrain, outline)
+	terrain.index_lakes()
+	_carve_lake_basins(terrain)
+	_make_drainage(terrain, outline, coast_distances)
+	_make_delta_branches(terrain, outline)
+	terrain.index_rivers()
+	terrain.water_exclusions=load("res://scripts/simulation/water_exclusions.gd").new(terrain)
+	return terrain
+
+
+static func _height_rows(terrain,broad,hills,ridges,ridge_warp,ranges:Array[Dictionary],first_row:int,last_row:int) -> Dictionary:
+	var heights:=PackedFloat32Array()
+	var coasts:=PackedFloat32Array()
+	heights.resize((last_row-first_row)*terrain.width)
+	coasts.resize(heights.size())
+	for y in range(first_row,last_row):
 		for x in range(terrain.width):
 			var point: Vector2 = terrain.bounds.position + Vector2(x, y) * TerrainData.GRID_KM
-			var id: int = y * terrain.width + x
+			var id: int = (y-first_row) * terrain.width + x
 			var coast_distance: float = point.distance_to(terrain.closest_shore(point))
-			coast_distances[id] = coast_distance
+			coasts[id] = coast_distance
 			var bx: float = broad.get_noise_2d(point.x * 1000.0, point.y * 1000.0)
 			var hx: float = hills.get_noise_2d(point.x * 1000.0, point.y * 1000.0)
 			var rx: float = ridges.get_noise_2d(point.x * 1000.0, point.y * 1000.0)
@@ -58,16 +86,8 @@ static func generate(seed_value: int, outline: PackedVector2Array, bounds: Rect2
 				var spur: float = 1.0 + rx * 0.30 + hx * 0.15 - gully * 0.55
 				uplift = maxf(uplift, range_data["height"] * envelope * (shoulder * 0.70 + crest * 0.30) * maxf(0.35, spur))
 			var inland_elevation: float = maxf(2.0, 75.0 + bx * 65.0 + hx * 45.0 + uplift)
-			terrain.elevations[id] = lerpf(2.0, inland_elevation, smoothstep(0.0, 18.0, coast_distance))
-	_smooth_elevations(terrain)
-	_make_lakes(terrain, outline)
-	terrain.index_lakes()
-	_carve_lake_basins(terrain)
-	_make_drainage(terrain, outline, coast_distances)
-	_make_delta_branches(terrain, outline)
-	terrain.index_rivers()
-	terrain.water_exclusions=load("res://scripts/simulation/water_exclusions.gd").new(terrain)
-	return terrain
+			heights[id] = lerpf(2.0, inland_elevation, smoothstep(0.0, 18.0, coast_distance))
+	return {"heights":heights,"coasts":coasts}
 
 
 static func _mountain_ranges(seed_value: int, bounds: Rect2) -> Array[Dictionary]:

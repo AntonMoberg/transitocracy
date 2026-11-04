@@ -66,3 +66,44 @@ func contains(point:Vector2) -> bool:
 		var along:float=direction.dot(crossing-point)/length_squared
 		if along>0 and along<1: inside=not inside
 	return inside
+
+func segment_on_land(first:Vector2,last:Vector2) -> bool:
+	# Walk only cells crossed by this chord. Edge buckets include a tolerance
+	# margin, so a chord on a cell boundary also sees touching coastline edges.
+	# Exact intersections (not sampled land points) detect even narrow inlets.
+	var direction:=last-first
+	var length_squared:=direction.length_squared()
+	if length_squared<.000001: return contains(first)
+	if not bounds.has_point(first) or not bounds.has_point(last): return false
+	var cell:=Vector2i(((first-bounds.position)/CELL_KM).floor())
+	var end:=Vector2i(((last-bounds.position)/CELL_KM).floor())
+	if cell==end and not edges.has(cell): return anchors[cell.y*width+cell.x]!=0
+	var step:=Vector2i(signi(end.x-cell.x),signi(end.y-cell.y))
+	var delta:=Vector2(INF,INF)
+	var next:=Vector2(INF,INF)
+	if step.x!=0:
+		delta.x=CELL_KM/absf(direction.x)
+		next.x=(bounds.position.x+(cell.x+(1 if step.x>0 else 0))*CELL_KM-first.x)/direction.x
+	if step.y!=0:
+		delta.y=CELL_KM/absf(direction.y)
+		next.y=(bounds.position.y+(cell.y+(1 if step.y>0 else 0))*CELL_KM-first.y)/direction.y
+	var seen:Dictionary={}
+	var crossings:Array[float]=[0.0,1.0]
+	while true:
+		for id in edges.get(cell,PackedInt32Array()):
+			if seen.has(id): continue
+			seen[id]=true
+			var intersection=Geometry2D.segment_intersects_segment(first,last,polygon[id],polygon[(id+1)%polygon.size()])
+			if intersection!=null: crossings.append(clampf((intersection-first).dot(direction)/length_squared,0.0,1.0))
+		if cell==end: break
+		if (next.x<next.y and cell.x!=end.x) or cell.y==end.y:
+			cell.x+=step.x
+			next.x+=delta.x
+		else:
+			cell.y+=step.y
+			next.y+=delta.y
+	crossings.sort()
+	for i in range(1,crossings.size()):
+		if crossings[i]-crossings[i-1]<.000001: continue
+		if not contains(first+direction*((crossings[i]+crossings[i-1])*.5)): return false
+	return true

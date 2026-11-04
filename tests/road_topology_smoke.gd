@@ -143,6 +143,21 @@ func _initialize() -> void:
 		{"point":Vector2(10,0),"city":-1,"tangent":Vector2.ZERO}]
 	_check(Generator._facing_city_site(gates,0,Vector2(10,0))==1,"incoming road must choose a facing city gate instead of looping around the nearest backward gate")
 	_check(Generator._facing_city_site(gates,2,Vector2.ZERO)==2,"rural sites must retain their original attachment")
+	var chain=Region.new()
+	chain.jurisdictions.append(state)
+	for i in range(10):
+		var node=RoadNode.new()
+		node.id=i
+		node.position_km=Vector2(-35+i*7,4 if i%2 else -4)
+		node.is_urban_street=i==0 or i==9
+		chain.road_nodes.append(node)
+		if i>0: _add(chain,i-1,i)
+	var serial=preload("res://scripts/simulation/region_snapshot.gd").copy_region(chain)
+	var serial_report:=Topology.cleanup(serial,0,false)
+	var parallel_report:=Topology.cleanup(chain,0,true)
+	_check(serial_report==parallel_report,"independent repair batches preserve serial topology results")
+	for i in range(chain.road_links.size()):
+		_check(chain.road_links[i].points==serial.road_links[i].points,"neighboring repair batches preserve exact road geometry")
 	print("Road topology fixtures: ","PASS" if errors.is_empty() else errors)
 	quit(0 if errors.is_empty() else 1)
 func _add(region,a:int,b:int) -> void:

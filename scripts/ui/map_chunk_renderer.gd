@@ -13,6 +13,7 @@ const MAX_WORKERS = 2
 const JOB_LAYERS = ["water", "roads", "structures", "blocks", "buildings", "junctions", "sidewalks", "street_details", "clearance", "borders"]
 
 var map
+var preparing_world:=false
 var source: Dictionary = {}
 var snapshot: Dictionary = {}
 var snapshot_region
@@ -139,8 +140,11 @@ func tick() -> void:
 	_poll_workers()
 	# Capture and publication share the budget. Once a mesh is ready, capture
 	# must leave room for it instead of starving uploads for the entire city.
-	_capture_snapshot(started + (BUDGET_US / 2 if not uploads.is_empty() else BUDGET_US))
-	_publish(started + BUDGET_US)
+	# Loading has no active simulation/input workload. Spend up to 8 ms on
+	# capture/publication there, then restore the normal 1 ms navigation budget.
+	var budget:int=8000 if preparing_world else BUDGET_US
+	_capture_snapshot(started + (budget / 2 if not uploads.is_empty() else budget))
+	_publish(started + budget)
 	if not source.is_empty():
 		var desired := maxi(0, floori(log(maxf(1.0, source.bounds.size.x * ppk / 512.0)) / log(2.0)))
 		if desired > target_level and source.bounds.size.x * ppk / pow(2.0, target_level + 1) > 512.0 * 1.15:

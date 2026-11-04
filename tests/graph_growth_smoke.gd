@@ -21,6 +21,19 @@ func _run() -> void:
 		push_error("Starting cities did not use the shared graph")
 		quit(1)
 		return
+	var Growth=preload("res://scripts/simulation/graph_growth_planner.gd")
+	var serial=preload("res://scripts/simulation/region_snapshot.gd").copy_region(region)
+	var parallel=preload("res://scripts/simulation/region_snapshot.gd").copy_region(region)
+	var expected:Array=Growth.proposals(serial,[],false)
+	var actual:Array=Growth.proposals(parallel,[],true)
+	if expected.size()!=actual.size():
+		push_error("Parallel planning changed proposal count"); quit(1); return
+	for i in range(expected.size()):
+		var a=expected[i]
+		var b=actual[i]
+		if a.sector!=b.sector or a.frontage_id!=b.frontage_id or a.priority!=b.priority or a.layout.nodes!=b.layout.nodes or a.layout.edges!=b.layout.edges or a.layout.blocks!=b.layout.blocks or a.layout.grid_families!=b.layout.grid_families:
+			push_error("Parallel planning changed proposal geometry/order at %d"%i); quit(1); return
+	print("Serial/parallel development geometry and priority: identical (%d proposals)"%expected.size())
 	var choice := -1
 	for candidate in region.development_candidates:
 		if int(candidate["neighborhood_id"]) >= 0 or not candidate.has("urban_sector"):
@@ -74,7 +87,9 @@ func _run() -> void:
 		if int(next_candidate["neighborhood_id"]) >= 0 or int(next_candidate["city_id"]) != int(design["city_id"]) or not next_candidate.has("urban_sector"):
 			continue
 		var offset: Vector2i = next_candidate["urban_sector"] - first_sector
-		if absi(offset.x) + absi(offset.y) == 1:
+		# Adjacent sector addresses can lie across a diagonal corridor and use
+		# different street families. This fixture needs a physically shared seam.
+		if absi(offset.x) + absi(offset.y) == 1 and region.neighborhoods[first_id].street_layout.canonical_edges.values().any(func(key): return next_candidate["layout"].canonical_edges.values().has(key)):
 			neighbor = next_candidate
 			break
 	if neighbor.is_empty():

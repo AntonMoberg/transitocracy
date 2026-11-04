@@ -85,7 +85,8 @@ static func _build_regional_roads(region,progress=null) -> void:
 		print("Shared stems and loops: ",stems)
 		var sharing_options:Dictionary={"minimum_km":.4,"spacing_km":.1,"nearest":true,"accept_run":func(link,run):
 			return run.max_gap<=minf(1.0,(run.last-run.first)*.2) and not RegionalRoutes._protected_service(region,link,run)}
-		sharing_options["find_runs"]=func(link):return RegionalRoutes.consolidation_runs(region,link)
+		sharing_options["parallel"]=true
+		sharing_options["find_runs"]=func(link,index:Dictionary={}):return RegionalRoutes.consolidation_runs(region,link,index)
 		sharing_options["build_fragment"]=func(link,first,last,start,end,target):return RegionalCleanup.fragment(region,link,first,last,start,end,target)
 		var shared:=Topology.consolidate(region,-1,sharing_options)
 		for retry in range(2):

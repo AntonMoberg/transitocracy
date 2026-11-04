@@ -61,9 +61,30 @@ func _initialize() -> void:
 	n.street_layout.nodes=PackedVector2Array([Vector2.ZERO,Vector2(.16,0),Vector2(0,.11),Vector2(.16,.11)])
 	n.street_layout.edges=PackedVector2Array([Vector2(0,1),Vector2(2,3)])
 	n.street_layout.phases=PackedInt32Array([1,2])
+	n.street_layout.classes=PackedStringArray(["Local","Local"])
 	n.street_layout.blocks[0].phase=2
 	var frontage:=Inventory.generate(n)
 	_check(frontage.any(func(b):return b.phase==1) and frontage.any(func(b):return b.phase==2),"construction follows each building's frontage street rather than the entire block's last phase")
+	# Independent inventories must retain identical seeded geometry/capacity.
+	var many=Snapshot.copy_region(region)
+	for i in range(4):
+		var road=preload("res://scripts/simulation/road_link_data.gd").new()
+		road.id=i
+		road.road_class="Arterial"
+		road.points=PackedVector2Array([Vector2(-2,i*.07),Vector2(2,i*.07)]) if i<3 else PackedVector2Array([Vector2(10,10),Vector2(20,20)])
+		many.road_links.append(road)
+	var index=preload("res://scripts/simulation/street_spatial_index.gd").cache(many)
+	_check(Inventory.masks_for(many,n.street_layout)==Inventory.masks_for(many,n.street_layout,index),"indexed road masks match exhaustive clearance, including nearby and distant roads")
+	for i in range(1,8):
+		var detached=Snapshot.copy_region(many).neighborhoods[0]
+		detached.id=i
+		many.neighborhoods.append(detached)
+	var serial=Snapshot.copy_region(many)
+	Inventory.initialize(serial,false)
+	Inventory.initialize(many,true)
+	for i in range(many.neighborhoods.size()):
+		_check(many.neighborhoods[i].buildings==serial.neighborhoods[i].buildings,"parallel building geometry and occupancy match serial generation")
+		_check(many.neighborhoods[i].housing_capacity==serial.neighborhoods[i].housing_capacity,"parallel building capacity matches serial generation")
 	print("Building inventory: ","PASS" if errors.is_empty() else errors)
 	quit(0 if errors.is_empty() else 1)
 func _check(value:bool,message:String) -> void:
