@@ -32,12 +32,24 @@ func _run() -> void:
 	tool.draw_button.button_pressed = true
 	_check(tool.drawing and main.map_view.transit_drawing, "New line starts drawing on the map")
 	var points: Array = TransitLineSmoke.stop_points_across(region, city_id, 7)
+	var started: int = Time.get_ticks_msec()
 	for point in points:
 		main.map_view.transit_point_added.emit(point)
+	print("Placing %d stops took %d ms (street graph, routing and preview)" % [points.size(), Time.get_ticks_msec() - started])
+	started = Time.get_ticks_msec()
+	main.map_view.transit_hovered.emit(points[points.size() - 1] + Vector2(0.4, 0.1))
+	print("Hover snap took %d ms" % (Time.get_ticks_msec() - started))
+	_check(not is_nan(main.map_view.transit_hover_point.x), "hovering near a street shows where the stop would go")
 	_check(not tool.planned.is_empty(), "clicked stops become a planned line")
 	_check(tool.preview_label.visible and tool.preview_label.text.contains("riders a day"), "the preview shows the line's effect before building")
 	print(tool.preview_label.get_parsed_text())
 	await _capture(main, "transit_draft")
+	var middle: Vector2 = points[points.size() / 2]
+	for step in range(5):
+		main.map_view._zoom_at(main.map_view._world_to_screen(middle), 1.35)
+	await _capture(main, "transit_draft_close")
+	for step in range(5):
+		main.map_view._zoom_at(main.map_view._world_to_screen(middle), 1.0 / 1.35)
 	var treasury: float = region.jurisdictions[city_area].treasury
 	var undo_size: int = main.undo_stack.entries.size()
 	_press_key(KEY_ENTER)

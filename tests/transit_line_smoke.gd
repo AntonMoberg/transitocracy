@@ -39,9 +39,19 @@ func _run() -> void:
 		quit(1)
 		return
 	var line: Dictionary = plan.line
-	_check(line.stop_nodes.size() >= 4 and line.length_km > 1.0, "the line has several stops and follows roads (%d stops, %.1f km)" % [line.stop_nodes.size(), line.length_km])
+	_check(line.stop_points.size() >= 4 and line.length_km > 1.0, "the line has several stops and follows roads (%d stops, %.1f km)" % [line.stop_points.size(), line.length_km])
 	_check(not TransitNetwork.plan_line(region, TransitNetwork.BUS, [points[0]]).ok, "one stop is not a line")
 
+	var locals: Array = local_street_midpoints(region, city_id)
+	_check(locals.size() == 2, "the city has built local streets")
+	if locals.size() == 2:
+		var local_plan: Dictionary = TransitNetwork.plan_line(region, TransitNetwork.BUS, [locals[0] + Vector2(0.03, 0.02), locals[1]])
+		_check(local_plan.ok, "a line can run between two local streets (%s)" % local_plan.get("reason", ""))
+		if local_plan.ok:
+			var snapped: Vector2 = local_plan.line.stop_points[0]
+			_check(snapped.distance_to(locals[0]) < 0.06, "a stop snaps to the middle of a local street, not a junction (%.3f km off)" % snapped.distance_to(locals[0]))
+			_check(local_plan.line.path_points[0].distance_to(snapped) < 0.001, "the line starts at the stop on the local street")
+	_check(TransitNetwork.snap_stop(region, region.cities[city_id]["center_km"] + Vector2(500, 500), city_id).is_empty(), "clicks far from streets do not place stops")
 	var preview: Dictionary = TransitTool.predict(region, flow, line)
 	print("Trips between the line's %d neighborhoods (%.0f a day): transit %.3f -> %.3f, car %.3f -> %.3f" % [preview.served.size(), preview.line_trips, preview.line_before.y, preview.line_after.y, preview.line_before.x, preview.line_after.x])
 	_check(preview.line_after.y >= preview.line_before.y * 1.15, "the line visibly raises transit use on the trips it can carry")
@@ -95,13 +105,9 @@ static func busiest_city(region) -> int:
 	return best
 
 
-## Road junctions spread across a city's built-up neighborhoods, edge to edge.
+## Stop positions spread across a city's built-up neighborhoods, edge to edge,
+## each snapped onto the nearest street.
 static func stop_points_across(region, city_id: int, count: int) -> Array:
-	var nodes: Array = []
-	var usable: PackedByteArray = TransitNetwork.stop_node_mask(region)
-	for node in region.road_nodes:
-		if node.city_id == city_id and usable[node.id] != 0:
-			nodes.append(node)
 	var places: Array = []
 	for neighborhood_id in region.cities[city_id]["neighborhood_ids"]:
 		if region.neighborhoods[neighborhood_id].street_layout != null:
@@ -119,13 +125,33 @@ static func stop_points_across(region, city_id: int, count: int) -> Array:
 			last = place
 	var points: Array = []
 	for step in range(count):
-		var target: Vector2 = first.lerp(last, float(step) / float(count - 1))
-		var nearest = nodes[0]
-		for node in nodes:
-			if node.position_km.distance_to(target) < nearest.position_km.distance_to(target):
-				nearest = node
-		points.append(nearest.position_km)
+		var stop: Dictionary = TransitNetwork.snap_stop(region, first.lerp(last, float(step) / float(count - 1)), city_id)
+		if not stop.is_empty():
+			points.append(stop.point)
 	return points
+
+
+## Midpoints of two built local streets in the city, far apart from each other.
+static func local_street_midpoints(region, city_id: int) -> Array:
+	var found: Array = []
+	for neighborhood_id in region.cities[city_id]["neighborhood_ids"]:
+		var neighborhood = region.neighborhoods[neighborhood_id]
+		var layout = neighborhood.street_layout
+		if layout == null or neighborhood.development_plan == null:
+			continue
+		for edge_id in range(layout.edges.size()):
+			if layout.classes[edge_id] != "Local" or layout.phases[edge_id] > neighborhood.development_plan.completed_phase or layout.closed_edges.has(edge_id):
+				continue
+			var edge: Vector2 = layout.edges[edge_id]
+			if layout.edge_paths.has(edge_id) or layout.nodes[int(edge.x)].distance_to(layout.nodes[int(edge.y)]) < 0.08:
+				continue
+			var middle: Vector2 = layout.nodes[int(edge.x)].lerp(layout.nodes[int(edge.y)], 0.5)
+			if found.is_empty() or middle.distance_to(found[0]) > 1.5:
+				found.append(middle)
+				break
+		if found.size() == 2:
+			return found
+	return found
 
 
 static func _car_demand(state) -> float:

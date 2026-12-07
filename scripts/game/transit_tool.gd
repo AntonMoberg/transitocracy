@@ -18,6 +18,8 @@ var points: Array = []
 var planned: Dictionary = {}
 var preview: Dictionary = {}
 var plan_error := ""
+## The city the line being drawn belongs to (set by its first stop).
+var line_city := -1
 
 var mode_buttons: Dictionary = {}
 var draw_button: Button
@@ -121,6 +123,7 @@ func _choose_mode(mode_name: String) -> void:
 
 func start() -> void:
 	drawing = true
+	line_city = -1
 	points.clear()
 	planned = {}
 	preview = {}
@@ -132,6 +135,7 @@ func start() -> void:
 
 func cancel() -> void:
 	drawing = false
+	line_city = -1
 	points.clear()
 	planned = {}
 	preview = {}
@@ -141,16 +145,39 @@ func cancel() -> void:
 	_refresh_controls()
 
 
+## A click on the map: the stop snaps to the nearest street (any street,
+## local ones included) of the line's city.
 func add_point(world: Vector2) -> void:
-	if not drawing:
+	if not drawing or host.region == null:
 		return
-	points.append(world)
+	var stop: Dictionary = TransitNetwork.snap_stop(host.region, world, line_city)
+	if stop.is_empty():
+		plan_error = "Place stops on a street in %s." % _city_name(line_city) if line_city >= 0 else "Place stops on a street in a city."
+		_refresh_controls()
+		return
+	line_city = int(stop.city_id)
+	points.append(stop.point)
 	_replan()
+
+
+## The pointer moved while drawing: show where a stop would go.
+func hover(world: Vector2) -> void:
+	if not drawing or host.region == null:
+		return
+	var stop: Dictionary = TransitNetwork.snap_stop(host.region, world, line_city)
+	host.map_view.transit_hover_point = stop.point if not stop.is_empty() else Vector2(NAN, NAN)
+	host.map_view.queue_redraw()
+
+
+func _city_name(city_id: int) -> String:
+	return host.region.jurisdictions[host.region.city_jurisdiction_ids[city_id]].name
 
 
 func remove_last_point() -> void:
 	if drawing and not points.is_empty():
 		points.pop_back()
+		if points.is_empty():
+			line_city = -1
 		_replan()
 
 
@@ -257,6 +284,8 @@ func _sync_map() -> void:
 	host.map_view.transit_drawing = drawing
 	host.map_view.transit_draft_points = PackedVector2Array(points)
 	host.map_view.transit_draft_line = planned
+	if not drawing:
+		host.map_view.transit_hover_point = Vector2(NAN, NAN)
 	host.map_view.queue_redraw()
 
 
@@ -272,9 +301,9 @@ func _refresh_controls() -> void:
 	elif not plan_error.is_empty():
 		hint_label.text = plan_error
 	elif points.size() < 2:
-		hint_label.text = "Click to place stops (%d so far). Backspace removes the last one; Escape cancels." % points.size()
+		hint_label.text = "Click a street to place stops (%d so far); they snap to the nearest street. Backspace removes the last one; Escape cancels." % points.size()
 	else:
-		hint_label.text = "%d stops • %.1f km. Enter builds the line." % [planned.stop_nodes.size(), planned.length_km]
+		hint_label.text = "%d stops • %.1f km. Keep clicking to extend it; Enter or a double-click builds it." % [planned.stop_points.size(), planned.length_km]
 	preview_label.text = _preview_text()
 	preview_label.visible = not preview.is_empty()
 	refresh_lines()
@@ -319,7 +348,7 @@ func refresh_lines() -> void:
 		var label := Label.new()
 		var riders: float = float(host.region.transit_riders.get(int(line.id), -1.0))
 		label.text = "%s • %s" % [line.name, "%s riders/day" % _count(riders) if riders >= 0.0 else "opens today"]
-		label.tooltip_text = "%d stops • %.1f km • %d vehicles • $%s a day" % [line.stop_nodes.size(), line.length_km, TransitNetwork.vehicles(line), _count(TransitNetwork.daily_operating_cost(line))]
+		label.tooltip_text = "%d stops • %.1f km • %d vehicles • $%s a day" % [line.stop_points.size(), line.length_km, TransitNetwork.vehicles(line), _count(TransitNetwork.daily_operating_cost(line))]
 		label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		row.add_child(label)
 		var headway := SpinBox.new()

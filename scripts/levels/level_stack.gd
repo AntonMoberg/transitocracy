@@ -1,8 +1,11 @@
 extends RefCounted
-## Discrete navigation levels: State › Region › City › Neighborhood.
+## Discrete navigation levels: State › Region › City. The City level zooms from
+## the whole city down to single streets; its neighborhoods are picked for
+## details but are not a level of their own.
 ## Counties stay jurisdictions (policy, budgets) but are not a navigation level.
 
-const LEVELS = ["State", "Region", "City", "Neighborhood"]
+const LEVELS = ["State", "Region", "City"]
+## The areas each level is divided into (only the first two are enterable levels).
 const CHILD_KIND = {"State": "Region", "Region": "City", "City": "Neighborhood", "Neighborhood": ""}
 
 ## Object exposing the live `region` (main swaps region objects when edits publish).
@@ -29,7 +32,14 @@ func level_index() -> int:
 	return LEVELS.find(level())
 
 
+## The kind of area a double-click opens from here, or "" at the deepest level.
 func child_kind() -> String:
+	var kind: String = part_kind()
+	return kind if kind in LEVELS else ""
+
+
+## The kind of area the current level is divided into (neighborhoods in a City).
+func part_kind() -> String:
 	return CHILD_KIND.get(level(), "")
 
 
@@ -164,7 +174,7 @@ func area_of_kind_at(point: Vector2, kind: String) -> int:
 ## a child inside the current area, a sibling outside it, or the current area itself.
 func area_at(point: Vector2) -> int:
 	if area().contains_point(point) or level() == "State":
-		var kind := child_kind()
+		var kind := part_kind()
 		var child: int = area_of_kind_at(point, kind) if not kind.is_empty() else -1
 		if child >= 0 and ancestor_of_kind(child, level()) == area_id:
 			return child
@@ -175,4 +185,4 @@ func area_at(point: Vector2) -> int:
 ## How far past the fitted view the wheel may zoom within a level. Going a level
 ## deeper always takes a click (double-click, Enter or Open).
 func zoom_range() -> float:
-	return {"State": 2.5, "Region": 3.0, "City": 4.0, "Neighborhood": 40.0}.get(level(), 3.0)
+	return {"State": 2.5, "Region": 3.0, "City": 40.0}.get(level(), 3.0)

@@ -68,15 +68,17 @@ func refresh() -> void:
 					popup.set_item_disabled(popup.item_count - 1, true)
 			popup.id_pressed.connect(func(chosen: int): area_chosen.emit(chosen))
 			row.add_child(menu)
-	hint.text = hint_text(levels.child_kind(), crumbs.size() > 1)
+	hint.text = hint_text(levels.child_kind(), crumbs.size() > 1, levels.part_kind())
 	size = Vector2.ZERO
 	reset_size.call_deferred()
 
 
-static func hint_text(child_kind: String, can_go_up: bool) -> String:
+static func hint_text(child_kind: String, can_go_up: bool, part_kind: String = "") -> String:
 	var parts: PackedStringArray = []
 	if not child_kind.is_empty():
 		parts.append("Double-click a %s to open it" % child_kind.to_lower())
+	elif not part_kind.is_empty():
+		parts.append("Scroll to zoom in · click a %s for details" % part_kind.to_lower())
 	if can_go_up:
 		parts.append("Backspace goes up")
 	return "  ·  ".join(parts)

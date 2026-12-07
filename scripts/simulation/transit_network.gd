@@ -2,12 +2,12 @@ extends RefCounted
 ## Transit lines the player draws, and the service they give each neighborhood pair.
 ##
 ## A line is a Dictionary so region snapshots copy it with duplicate(true):
-## {id, mode, name, color, city_id, stop_nodes, stop_points, path_points,
+## {id, mode, name, color, city_id, stop_points, path_points,
 ##  stop_offsets_km, length_km, loop, headway_min, fare, opened_day}
-## Buses run on the road graph between stops. Riders walk to the nearest stop of a
+## Buses run along streets (local ones included) between stops. Riders walk to the nearest stop of a
 ## line, wait half a headway, ride and walk from the stop nearest their destination.
 
-const RoadGraph = preload("res://scripts/simulation/road_graph.gd")
+const Streets = preload("res://scripts/simulation/transit_streets.gd")
 
 const BUS = "Bus"
 const TRAM = "Tram"
@@ -20,100 +20,69 @@ const MODES = {
 }
 const LINE_COLORS = ["d64545", "2f7fd1", "e39a1b", "3b9a4f", "8a4fc7", "e0559b", "1f9e9a", "7a5a3a"]
 const WALK_KMH = 4.8
-const STOP_SNAP_KM = 0.6 # a click must land this close to a road junction
 const COVER_KM = 0.8 # neighborhoods within this walk of a stop are served
 const MIN_STOP_GAP_KM = 0.2
 const DEFAULT_HEADWAY_MIN = 10.0
 const DEFAULT_FARE = 2.5
 
 
-## Snap clicked points to road junctions of one city and route the line between
-## them. Returns {"ok": true, "line": {...}} or {"ok": false, "reason": "..."}.
+## Snap clicked points to the nearest street of one city (local streets included)
+## and route the line along streets between them. Returns {"ok": true, "line": {...}}
+## or {"ok": false, "reason": "..."}.
 static func plan_line(region, mode: String, points: Array, loop: bool = false, headway_min: float = DEFAULT_HEADWAY_MIN) -> Dictionary:
 	if not MODES.has(mode):
 		return {"ok": false, "reason": "Unknown transit mode."}
 	if points.size() < 2:
 		return {"ok": false, "reason": "Place at least two stops."}
-	var stop_nodes := PackedInt32Array()
-	var city_id := -1
+	var city_id: int = Streets.city_at(region, points[0])
+	if city_id < 0:
+		return {"ok": false, "reason": "Stops must be on a street in a city."}
+	var street_graph: Dictionary = Streets.graph(region, city_id)
+	var stops: Array = []
 	for point in points:
-		var node_id: int = nearest_stop_node(region, point)
-		if node_id < 0:
-			return {"ok": false, "reason": "Stops must be on a road in a city."}
-		var node_city: int = region.road_nodes[node_id].city_id
-		if city_id >= 0 and node_city != city_id:
+		if Streets.city_at(region, point) != city_id:
 			return {"ok": false, "reason": "A line stays within one city."}
-		city_id = node_city
-		if not stop_nodes.is_empty() and region.road_nodes[node_id].position_km.distance_to(region.road_nodes[stop_nodes[stop_nodes.size() - 1]].position_km) < MIN_STOP_GAP_KM:
+		var stop: Dictionary = Streets.snap(street_graph, point)
+		if stop.is_empty():
+			return {"ok": false, "reason": "Stops must be on a street in a city."}
+		if not stops.is_empty() and stop.point.distance_to(stops[stops.size() - 1].point) < MIN_STOP_GAP_KM:
 			continue
-		stop_nodes.append(node_id)
-	if stop_nodes.size() < 2:
+		stops.append(stop)
+	if stops.size() < 2:
 		return {"ok": false, "reason": "Place stops farther apart."}
-	var legs: Array = []
-	var leg_count: int = stop_nodes.size() if loop else stop_nodes.size() - 1
-	var costs: PackedVector2Array = RoadGraph.free_flow_costs(region)
-	for leg in range(leg_count):
-		var from_node: int = stop_nodes[leg]
-		var to_node: int = stop_nodes[(leg + 1) % stop_nodes.size()]
-		var edges: Array[Vector2i] = RoadGraph.route_from_node(region, costs, from_node, to_node)
-		if edges.is_empty() and from_node != to_node:
-			return {"ok": false, "reason": "No road connects two of the stops."}
-		legs.append(edges)
-	var path_points := PackedVector2Array()
-	var stop_offsets := PackedFloat32Array()
+	var path_points := PackedVector2Array([stops[0].point])
+	var stop_offsets := PackedFloat32Array([0.0])
 	var length := 0.0
-	path_points.append(region.road_nodes[stop_nodes[0]].position_km)
-	stop_offsets.append(0.0)
-	for leg in range(legs.size()):
-		for edge in legs[leg]:
-			var link = region.road_links[edge.x]
-			var link_points: PackedVector2Array = link.points
-			if edge.y != 0:
-				link_points = link_points.duplicate()
-				link_points.reverse()
-			for index in range(1, link_points.size()):
-				length += path_points[path_points.size() - 1].distance_to(link_points[index])
-				path_points.append(link_points[index])
-		if leg + 1 < stop_nodes.size():
+	var leg_count: int = stops.size() if loop else stops.size() - 1
+	for leg in range(leg_count):
+		var piece: Dictionary = Streets.route(street_graph, stops[leg], stops[(leg + 1) % stops.size()])
+		if piece.is_empty():
+			return {"ok": false, "reason": "No street connects stops %d and %d." % [leg + 1, (leg + 1) % stops.size() + 1]}
+		for index in range(1, piece.points.size()):
+			path_points.append(piece.points[index])
+		length += float(piece.length)
+		if leg + 1 < stops.size():
 			stop_offsets.append(length)
 	var stop_points := PackedVector2Array()
-	for node_id in stop_nodes:
-		stop_points.append(region.road_nodes[node_id].position_km)
+	for stop in stops:
+		stop_points.append(stop.point)
 	var line := {
 		"id": -1, "mode": mode, "name": "", "color": LINE_COLORS[0], "city_id": city_id,
-		"stop_nodes": stop_nodes, "stop_points": stop_points, "path_points": path_points,
+		"stop_points": stop_points, "path_points": path_points,
 		"stop_offsets_km": stop_offsets, "length_km": length, "loop": loop,
 		"headway_min": headway_min, "fare": DEFAULT_FARE, "opened_day": -1,
 	}
 	return {"ok": true, "line": line}
 
 
-static func nearest_stop_node(region, point: Vector2) -> int:
-	var usable: PackedByteArray = stop_node_mask(region)
-	var best := -1
-	var best_distance: float = STOP_SNAP_KM
-	for node in region.road_nodes:
-		if node.city_id < 0 or usable[node.id] == 0:
-			continue
-		var distance: float = node.position_km.distance_to(point)
-		if distance < best_distance:
-			best_distance = distance
-			best = node.id
-	return best
-
-
-## Junctions a stop may use: inside a city and joined to the main road network.
-static func stop_node_mask(region) -> PackedByteArray:
-	var key: int = hash([region.road_geometry_revision, region.road_nodes.size(), region.road_links.size()])
-	if region.has_meta("transit_stop_nodes") and region.get_meta("transit_stop_nodes").key == key:
-		return region.get_meta("transit_stop_nodes").mask
-	var mask: PackedByteArray = RoadGraph.nodes_connected_to_start(region)
-	var neighbors: Array = RoadGraph.adjacency(region)["neighbors"]
-	for node in region.road_nodes:
-		if node.city_id < 0 or neighbors[node.id].is_empty():
-			mask[node.id] = 0
-	region.set_meta("transit_stop_nodes", {"key": key, "mask": mask})
-	return mask
+## Where a stop placed at this point would go: {point, city_id} or {}.
+static func snap_stop(region, point: Vector2, city_id: int = -1) -> Dictionary:
+	if city_id < 0:
+		city_id = Streets.city_at(region, point)
+	if city_id < 0 or Streets.city_at(region, point) != city_id:
+		return {}
+	var stop: Dictionary = Streets.snap(Streets.graph(region, city_id), point)
+	return {} if stop.is_empty() else {"point": stop.point, "city_id": city_id}
 
 
 ## Vehicles needed to run the line at its headway (round trip for open lines).
@@ -125,7 +94,7 @@ static func vehicles(line: Dictionary) -> int:
 
 static func build_cost(line: Dictionary) -> float:
 	var mode: Dictionary = MODES[line.mode]
-	return mode.stop_cost * line.stop_nodes.size() + mode.km_cost * line.length_km
+	return mode.stop_cost * line.stop_points.size() + mode.km_cost * line.length_km
 
 
 static func daily_operating_cost(line: Dictionary) -> float:

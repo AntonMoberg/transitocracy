@@ -50,7 +50,6 @@ const LEVEL_TOOLS = {
 	"State": [["Map", "Statistics"], []],
 	"Region": [["Roads", "Planning", "Map", "Statistics"], [1, 2, 3, 4, 5, 6, 7, 8, 9]],
 	"City": [["Roads", "Transit", "Zoning", "Planning", "Map", "Statistics"], [1, 3, 5, 6, 8, 9]],
-	"Neighborhood": [["Roads", "Transit", "Zoning", "Map", "Statistics"], [6, 8, 9]],
 }
 ## Game speeds as (simulation mode, pace index). The mode is chosen for the player.
 const SPEED_PRESETS = [[MultiScaleTraffic.MINUTE, 1], [MultiScaleTraffic.HOUR, 0], [MultiScaleTraffic.DAY, 0]]
@@ -455,6 +454,7 @@ func _build_interface() -> void:
 	transit_tool.host = self
 	hud.slots.Transit.add_child(transit_tool)
 	map_view.transit_point_added.connect(transit_tool.add_point)
+	map_view.transit_hovered.connect(transit_tool.hover)
 	map_view.transit_finish_requested.connect(func() -> void: transit_tool.build())
 	hud.undo_button.pressed.connect(_undo)
 	hud.funds_button.pressed.connect(func(): _on_jurisdiction_selected(selected_jurisdiction_id))
@@ -2943,6 +2943,8 @@ func _show_road_inspector(link_id: int) -> void:
 
 
 func _format_count(value: int) -> String:
+	if value < 0:
+		return "−" + _format_count(-value)
 	var digits := str(value)
 	var formatted := ""
 	while digits.length() > 3:
@@ -3179,7 +3181,7 @@ func _on_area_hovered(area_id: int, screen_position: Vector2) -> void:
 			figures_text += "\n%d%% car  •  %d%% transit  •  %d%% walk/bike\n%d min average commute" % [roundi(figures.car_share * 100.0), roundi(figures.transit_share * 100.0), roundi(figures.active_share * 100.0), roundi(figures.commute_minutes)]
 		hover_card.set_meta("content", [area.name, relation + kind_text,
 			figures_text,
-			"Double-click to open" if levels.can_enter(area_id) else ""])
+			"Double-click to open" if levels.can_enter(area_id) else ("Click for details" if area.kind == "Neighborhood" else "")])
 	var content: Array = hover_card.get_meta("content")
 	hover_card.show_at(screen_position, content[0], content[1], content[2], content[3])
 

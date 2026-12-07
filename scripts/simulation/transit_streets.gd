@@ -1,0 +1,309 @@
+extends RefCounted
+## Every street a bus can use in one city, local streets included: the region's
+## arterials and collectors plus each neighborhood's built street layout, joined
+## where their junctions meet. Stops snap to any point along a street and lines
+## follow the shortest street path between consecutive stops.
+##
+## Graphs are cached on the region (meta "transit_streets") until roads change.
+
+const Roads = preload("res://scripts/simulation/road_link_data.gd")
+
+const SNAP_KM = 0.3 # a click must land this close to a street
+const CELL_KM = 0.25 # snapping grid
+const MERGE_KM = 0.0015 # junctions closer than this are the same place
+## Buses prefer through streets a little, so lines don't zig-zag through blocks
+## unless a stop asks for it.
+const CLASS_FACTOR = {Roads.LOCAL: 1.15}
+
+
+## The street graph of one city: {points, edges: [{a, b, path, length, cost}],
+## adjacency: node -> [edge ids], cells: Vector2i -> [edge ids]}.
+static func graph(region, city_id: int) -> Dictionary:
+	var key: int = _revision(region)
+	var cache: Dictionary = region.get_meta("transit_streets") if region.has_meta("transit_streets") else {}
+	if cache.get("key", -1) != key:
+		cache = {"key": key, "cities": {}}
+		region.set_meta("transit_streets", cache)
+	if not cache.cities.has(city_id):
+		cache.cities[city_id] = _build(region, city_id)
+	return cache.cities[city_id]
+
+
+static func _revision(region) -> int:
+	var phases := 0
+	var closed := 0
+	for neighborhood in region.neighborhoods:
+		if neighborhood.street_layout != null and neighborhood.development_plan != null:
+			phases += neighborhood.development_plan.completed_phase
+			closed += neighborhood.street_layout.closed_edges.size()
+	return hash([region.road_geometry_revision, region.road_links.size(), region.neighborhoods.size(), phases, closed])
+
+
+static func _build(region, city_id: int) -> Dictionary:
+	var result := {"points": PackedVector2Array(), "edges": [], "adjacency": [], "cells": {}, "lookup": {}, "legs": {}}
+	for link in region.road_links:
+		if link.road_class == Roads.HIGHWAY or link.points.size() < 2:
+			continue
+		var cities: Array = [region.road_nodes[link.from_node_id].city_id, region.road_nodes[link.to_node_id].city_id, link.border_city_ids.x, link.border_city_ids.y]
+		if cities.has(city_id):
+			_add_edge(result, link.points, link.road_class)
+	for neighborhood_id in region.cities[city_id]["neighborhood_ids"]:
+		var neighborhood = region.neighborhoods[neighborhood_id]
+		var layout = neighborhood.street_layout
+		if layout == null or neighborhood.development_plan == null:
+			continue
+		var built: int = neighborhood.development_plan.completed_phase
+		for edge_id in range(layout.edges.size()):
+			if layout.phases[edge_id] > built or layout.closed_edges.has(edge_id):
+				continue
+			var path: PackedVector2Array
+			if layout.edge_paths.has(edge_id):
+				path = layout.edge_paths[edge_id]
+			else:
+				var edge: Vector2 = layout.edges[edge_id]
+				path = PackedVector2Array([layout.nodes[int(edge.x)], layout.nodes[int(edge.y)]])
+			_add_edge(result, path, layout.classes[edge_id])
+	result.erase("lookup")
+	return result
+
+
+static func _add_edge(result: Dictionary, path: PackedVector2Array, road_class: String) -> void:
+	var length := 0.0
+	for index in range(1, path.size()):
+		length += path[index - 1].distance_to(path[index])
+	if length < 0.001:
+		return
+	var a: int = _node(result, path[0])
+	var b: int = _node(result, path[path.size() - 1])
+	if a == b:
+		return
+	var edge_id: int = result.edges.size()
+	result.edges.append({"a": a, "b": b, "path": path, "length": length, "cost": length * float(CLASS_FACTOR.get(road_class, 1.0)), "class": road_class})
+	result.adjacency[a].append(edge_id)
+	result.adjacency[b].append(edge_id)
+	var cells: Dictionary = {}
+	for index in range(1, path.size()):
+		var first: Vector2 = path[index - 1]
+		var last: Vector2 = path[index]
+		var steps: int = maxi(1, ceili(first.distance_to(last) / (CELL_KM * 0.5)))
+		for step in range(steps + 1):
+			cells[_cell(first.lerp(last, float(step) / float(steps)))] = true
+	for cell in cells:
+		if not result.cells.has(cell):
+			result.cells[cell] = []
+		result.cells[cell].append(edge_id)
+
+
+static func _node(result: Dictionary, point: Vector2) -> int:
+	var key := Vector2i(roundi(point.x / MERGE_KM), roundi(point.y / MERGE_KM))
+	for dx in [-1, 0, 1]:
+		for dy in [-1, 0, 1]:
+			var found = result.lookup.get(key + Vector2i(dx, dy), -1)
+			if found >= 0:
+				return found
+	var node_id: int = result.points.size()
+	result.points.append(point)
+	result.adjacency.append([])
+	result.lookup[key] = node_id
+	return node_id
+
+
+static func _cell(point: Vector2) -> Vector2i:
+	return Vector2i(floori(point.x / CELL_KM), floori(point.y / CELL_KM))
+
+
+## The city whose area holds the point, or the nearest city center.
+static func city_at(region, point: Vector2) -> int:
+	var nearest := -1
+	var nearest_distance: float = INF
+	for city in region.cities:
+		var area = region.jurisdictions[region.city_jurisdiction_ids[city["id"]]]
+		if area.bounds_km.grow(0.1).has_point(point) and area.contains_point(point):
+			return city["id"]
+		var distance: float = point.distance_to(city["center_km"])
+		if distance < nearest_distance:
+			nearest_distance = distance
+			nearest = city["id"]
+	return nearest
+
+
+## The nearest point on a street of the city: {edge, offset (km along the edge),
+## point}, or {} when no street is within SNAP_KM.
+static func snap(street_graph: Dictionary, point: Vector2, reach: float = SNAP_KM) -> Dictionary:
+	var center: Vector2i = _cell(point)
+	var span: int = ceili(reach / CELL_KM)
+	var best := {}
+	var best_distance: float = reach
+	var seen: Dictionary = {}
+	for dx in range(-span, span + 1):
+		for dy in range(-span, span + 1):
+			for edge_id in street_graph.cells.get(center + Vector2i(dx, dy), []):
+				if seen.has(edge_id):
+					continue
+				seen[edge_id] = true
+				var path: PackedVector2Array = street_graph.edges[edge_id].path
+				var along := 0.0
+				for index in range(1, path.size()):
+					var closest: Vector2 = Geometry2D.get_closest_point_to_segment(point, path[index - 1], path[index])
+					var distance: float = closest.distance_to(point)
+					if distance < best_distance:
+						best_distance = distance
+						best = {"edge": edge_id, "offset": along + path[index - 1].distance_to(closest), "point": closest}
+					along += path[index - 1].distance_to(path[index])
+	return best
+
+
+## Street path between two snapped stops: {points, length} or {} if unconnected.
+static func route(street_graph: Dictionary, from_stop: Dictionary, to_stop: Dictionary) -> Dictionary:
+	var leg_key: String = "%d:%.4f>%d:%.4f" % [from_stop.edge, from_stop.offset, to_stop.edge, to_stop.offset]
+	if street_graph.legs.has(leg_key):
+		return street_graph.legs[leg_key]
+	var result: Dictionary = _route(street_graph, from_stop, to_stop)
+	if street_graph.legs.size() > 256:
+		street_graph.legs.clear()
+	street_graph.legs[leg_key] = result
+	return result
+
+
+static func _route(street_graph: Dictionary, from_stop: Dictionary, to_stop: Dictionary) -> Dictionary:
+	var first: Dictionary = street_graph.edges[from_stop.edge]
+	var last: Dictionary = street_graph.edges[to_stop.edge]
+	var best_cost: float = INF
+	var best: Dictionary = {}
+	if from_stop.edge == to_stop.edge:
+		best_cost = absf(to_stop.offset - from_stop.offset) * first.cost / first.length
+		best = {"points": _slice(first.path, from_stop.offset, to_stop.offset), "length": absf(to_stop.offset - from_stop.offset)}
+	# Dijkstra from both ends of the first street, to both ends of the last.
+	var count: int = street_graph.points.size()
+	var distance := PackedFloat32Array()
+	distance.resize(count)
+	distance.fill(INF)
+	var previous_edge := PackedInt32Array()
+	previous_edge.resize(count)
+	previous_edge.fill(-1)
+	var heap: Array = []
+	var start_costs: Dictionary = {first.a: from_stop.offset * first.cost / first.length, first.b: (first.length - from_stop.offset) * first.cost / first.length}
+	for node_id in start_costs:
+		if start_costs[node_id] < distance[node_id]:
+			distance[node_id] = start_costs[node_id]
+			_push(heap, Vector2(start_costs[node_id], node_id))
+	var targets: Dictionary = {last.a: to_stop.offset * last.cost / last.length, last.b: (last.length - to_stop.offset) * last.cost / last.length}
+	var settled_targets := 0
+	while not heap.is_empty():
+		var entry: Vector2 = _pop(heap)
+		var node_id: int = int(entry.y)
+		if entry.x > distance[node_id]:
+			continue
+		if entry.x >= best_cost:
+			break
+		if targets.has(node_id):
+			settled_targets += 1
+			if settled_targets >= targets.size():
+				break
+		for edge_id in street_graph.adjacency[node_id]:
+			var edge: Dictionary = street_graph.edges[edge_id]
+			var other: int = edge.b if edge.a == node_id else edge.a
+			var cost: float = entry.x + edge.cost
+			if cost < distance[other]:
+				distance[other] = cost
+				previous_edge[other] = edge_id
+				_push(heap, Vector2(cost, other))
+	for target in targets:
+		var total: float = distance[target] + targets[target]
+		if total >= best_cost:
+			continue
+		# Walk back from the target to whichever end of the first street began it.
+		var chain: Array = []
+		var cursor: int = target
+		while previous_edge[cursor] >= 0:
+			var edge: Dictionary = street_graph.edges[previous_edge[cursor]]
+			chain.append(previous_edge[cursor])
+			cursor = edge.a if edge.b == cursor else edge.b
+		chain.reverse()
+		var points := PackedVector2Array()
+		var length := 0.0
+		var start_offset: float = 0.0 if cursor == first.a else first.length
+		_append(points, _slice(first.path, from_stop.offset, start_offset))
+		length += absf(from_stop.offset - start_offset)
+		var at: int = cursor
+		for edge_id in chain:
+			var edge: Dictionary = street_graph.edges[edge_id]
+			_append(points, edge.path if edge.a == at else _reversed(edge.path))
+			length += edge.length
+			at = edge.b if edge.a == at else edge.a
+		var end_offset: float = 0.0 if target == last.a else last.length
+		_append(points, _slice(last.path, end_offset, to_stop.offset))
+		length += absf(to_stop.offset - end_offset)
+		best_cost = total
+		best = {"points": points, "length": length}
+	return best
+
+
+## The part of a polyline between two distances along it, in that direction.
+static func _slice(path: PackedVector2Array, from_km: float, to_km: float) -> PackedVector2Array:
+	var reverse: bool = to_km < from_km
+	var low: float = minf(from_km, to_km)
+	var high: float = maxf(from_km, to_km)
+	var result := PackedVector2Array([_point_at(path, low)])
+	var along := 0.0
+	for index in range(1, path.size()):
+		along += path[index - 1].distance_to(path[index])
+		if along > low and along < high:
+			result.append(path[index])
+	result.append(_point_at(path, high))
+	return _reversed(result) if reverse else result
+
+
+static func _point_at(path: PackedVector2Array, km: float) -> Vector2:
+	var along := 0.0
+	for index in range(1, path.size()):
+		var step: float = path[index - 1].distance_to(path[index])
+		if along + step >= km and step > 0.0:
+			return path[index - 1].lerp(path[index], clampf((km - along) / step, 0.0, 1.0))
+		along += step
+	return path[path.size() - 1]
+
+
+static func _reversed(path: PackedVector2Array) -> PackedVector2Array:
+	var copy: PackedVector2Array = path.duplicate()
+	copy.reverse()
+	return copy
+
+
+static func _append(points: PackedVector2Array, more: PackedVector2Array) -> void:
+	for point in more:
+		if points.is_empty() or points[points.size() - 1].distance_to(point) > 0.0005:
+			points.append(point)
+
+
+static func _push(heap: Array, entry: Vector2) -> void:
+	heap.append(entry)
+	var index: int = heap.size() - 1
+	while index > 0:
+		var parent: int = (index - 1) >> 1
+		if heap[parent].x <= entry.x:
+			break
+		heap[index] = heap[parent]
+		index = parent
+	heap[index] = entry
+
+
+static func _pop(heap: Array) -> Vector2:
+	var top: Vector2 = heap[0]
+	var last: Vector2 = heap.pop_back()
+	if heap.is_empty():
+		return top
+	var index := 0
+	var count: int = heap.size()
+	while true:
+		var child: int = index * 2 + 1
+		if child >= count:
+			break
+		if child + 1 < count and heap[child + 1].x < heap[child].x:
+			child += 1
+		if heap[child].x >= last.x:
+			break
+		heap[index] = heap[child]
+		index = child
+	heap[index] = last
+	return top

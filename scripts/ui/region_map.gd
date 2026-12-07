@@ -27,6 +27,7 @@ signal zoom_out_limit
 signal zoom_in_limit(screen_position: Vector2)
 signal transit_point_added(world_position: Vector2)
 signal transit_finish_requested
+signal transit_hovered(world_position: Vector2)
 
 const FlowProfile = preload("res://scripts/simulation/flow_profile.gd")
 const StateGeography = preload("res://scripts/simulation/state_geography.gd")
@@ -121,6 +122,7 @@ var label_area_ids: Array = []
 var transit_drawing := false
 var transit_draft_points := PackedVector2Array()
 var transit_draft_line: Dictionary = {}
+var transit_hover_point := Vector2(NAN, NAN)
 var camera_tween: Tween
 var nav_hover_area_id: int = -1
 var last_hover_check_msec: int = 0
@@ -2086,6 +2088,12 @@ func _draw_transit(pen) -> void:
 		var at: Vector2 = _world_to_screen(point)
 		pen.draw_circle(at, 6.0, Color(1, 1, 1, 0.9))
 		pen.draw_arc(at, 6.0, 0.0, TAU, 20, Color("26363c"), 2.0, true)
+	if transit_drawing and not is_nan(transit_hover_point.x):
+		var hover_at: Vector2 = _world_to_screen(transit_hover_point)
+		if not transit_draft_points.is_empty():
+			pen.draw_dashed_line(_world_to_screen(transit_draft_points[transit_draft_points.size() - 1]), hover_at, Color("26363c", 0.45), 2.0, 6.0, true)
+		pen.draw_circle(hover_at, 6.0, Color(1, 1, 1, 0.6))
+		pen.draw_arc(hover_at, 6.0, 0.0, TAU, 20, Color("287b88"), 2.0, true)
 
 
 func _draw_transit_line(pen, line: Dictionary, color: Color, width: float, dashed: bool) -> void:
@@ -3092,6 +3100,8 @@ func _gui_input(event: InputEvent) -> void:
 			accept_event()
 	elif event is InputEventMouseMotion:
 		var motion := event as InputEventMouseMotion
+		if transit_drawing:
+			transit_hovered.emit(_screen_to_world(motion.position))
 		_sync_view()
 		hover_world_position = _screen_to_world(motion.position)
 		if pointer_down:

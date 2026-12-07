@@ -1,5 +1,5 @@
 extends SceneTree
-## Level navigation (State › Region › City › Neighborhood), one-step navigation, hover cards and undo.
+## Level navigation (State › Region › City), one-step navigation, hover cards and undo.
 ## Run with a graphical renderer to also save screenshots of each level.
 
 const UiFixture = preload("res://tests/ui_fixture.gd")
@@ -46,19 +46,30 @@ func _run() -> void:
 	_check(levels.level() == "City" and levels.area_id == city_id, "Open enters the city")
 	_check(main.hud.section_buttons.Zoning.visible and not main.hud.tool_buttons[2].visible, "City level offers zoning but not highways")
 	main._on_area_hovered(levels.children(city_id)[0], Vector2(500, 400))
-	_check(main.hover_card.visible and main.hover_card.hint.text.contains("Double-click"), "hovering a neighborhood shows a card")
+	_check(main.hover_card.visible and main.hover_card.hint.text.contains("Click for details"), "hovering a neighborhood shows a card")
 	main._on_area_hovered(city_id, Vector2(500, 400))
 	_check(not main.hover_card.visible, "the current area shows no hover card")
 	await _capture(main, "level_city")
 
+	# The City is the deepest level: neighborhoods are picked, not entered, and
+	# the wheel zooms from the whole city down to single streets.
 	var neighborhood_id: int = levels.children(city_id)[0]
-	main._navigate_to(neighborhood_id)
+	_check(not levels.can_enter(neighborhood_id) and not levels.can_move_to(neighborhood_id), "neighborhoods are not a level")
+	map.jurisdiction_activated.emit(neighborhood_id)
 	await _settle()
-	_check(levels.level() == "Neighborhood" and levels.path().size() == 4, "a neighborhood is the deepest level")
-	_check(main.summary_panel.visible, "the inspector shows the area's key figures")
-	# Every speed works at a local level; the map keeps drawing individual roads.
+	_check(levels.level() == "City", "double-clicking a neighborhood stays in the city")
+	main._on_jurisdiction_selected(neighborhood_id)
+	_check(not main.open_area_button.visible and main.summary_panel.visible, "a neighborhood shows its details without an Open button")
+	_check(main.breadcrumb.hint.text.contains("click a neighborhood"), "the city hint explains neighborhoods")
+	_check(map.zoom_max >= map.fit_zoom(main._focus_bounds(levels.area())) * 30.0, "the city zooms in to street detail")
+	var street_point: Vector2 = main.region.jurisdictions[neighborhood_id].center_km
+	for step in range(14):
+		map._zoom_at(map._world_to_screen(street_point), 1.35)
+	await _settle()
+	_check(levels.level() == "City" and map.zoom > map.fit_zoom(main._focus_bounds(levels.area())) * 8.0, "zooming far into the city keeps the City level")
+	# Every speed works at the city level; the map keeps drawing individual roads.
 	main._set_speed(2)
-	_check(main.speed_level == 2 and main.map_view.detail_level == "Neighborhood", "very fast speed runs inside a neighborhood")
+	_check(main.speed_level == 2 and main.map_view.detail_level == "Neighborhood", "very fast speed runs while zoomed into a city")
 	var start_day: int = main.traffic_state.day_key
 	var deadline: int = Time.get_ticks_msec() + 60000
 	while main.traffic_state.day_key == start_day and Time.get_ticks_msec() < deadline:
@@ -67,7 +78,7 @@ func _run() -> void:
 	_check(main.summaries.series_for(levels.area_id, "population").size() >= 2, "summaries keep a daily history")
 	main._set_speed(0)
 	main.playing = false
-	await _capture(main, "level_neighborhood")
+	await _capture(main, "level_city_close")
 
 	# The wheel never changes level: it stops at the level's zoom limits.
 	var level_before: String = levels.level()
@@ -79,9 +90,6 @@ func _run() -> void:
 		map._zoom_at(map.size * 0.5, 1.0 / 1.35)
 	await _settle()
 	_check(levels.level() == level_before and map.zoom >= map.zoom_min - 0.001, "zooming out stays within the current level")
-	main._navigate_up()
-	await _settle()
-	_check(levels.level() == "City", "going up returns to the city")
 	main.hud.select_section("")
 	main.hud.hide_inspector()
 	main._dismiss_hud()
