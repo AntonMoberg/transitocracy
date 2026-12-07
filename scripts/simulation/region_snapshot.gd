@@ -73,6 +73,10 @@ static func _copy_region(source):
 	copy.urban_corridors = source.urban_corridors.duplicate(true)
 	copy.rail_reservations = source.rail_reservations.duplicate(true)
 	copy.station_sites = source.station_sites.duplicate(true)
+	copy.transit_lines = source.transit_lines.duplicate(true)
+	copy.next_transit_line_id = source.next_transit_line_id
+	copy.transit_revision = source.transit_revision
+	copy.transit_riders = source.transit_riders.duplicate()
 	copy.urban_route_revision = source.urban_route_revision
 	for city_id in source.urban_route_cache:
 		var graph: Dictionary = source.urban_route_cache[city_id].duplicate()
@@ -164,6 +168,8 @@ static func _copy_region(source):
 		j.daily_transfer_expense = original.daily_transfer_expense
 		j.daily_road_upkeep = original.daily_road_upkeep
 		j.daily_park_upkeep = original.daily_park_upkeep
+		j.daily_transit_revenue = original.daily_transit_revenue
+		j.daily_transit_expense = original.daily_transit_expense
 		j.last_fiscal_change = original.last_fiscal_change
 		copy.jurisdictions.append(j)
 	for original in source.road_nodes:

@@ -41,14 +41,16 @@ const UndoRebuild = preload("res://scripts/simulation/undo_rebuild.gd")
 const AreaSummaries = preload("res://scripts/game/area_summaries.gd")
 const SummaryPanel = preload("res://scripts/ui/summary_panel.gd")
 const ModeChoice = preload("res://scripts/simulation/mode_choice.gd")
+const TransitTool = preload("res://scripts/game/transit_tool.gd")
+const TransitNetwork = preload("res://scripts/simulation/transit_network.gd")
 ## Toolbar sections and road/planning tool indices offered at each level.
 ## Tools: 1 Arterial, 2 Highway, 3 Growth corridor, 4 Rail corridor, 5 Station site,
 ## 6 Junction, 7 Interchange, 8 Widen, 9 Demolish.
 const LEVEL_TOOLS = {
 	"State": [["Map", "Statistics"], []],
 	"Region": [["Roads", "Planning", "Map", "Statistics"], [1, 2, 3, 4, 5, 6, 7, 8, 9]],
-	"City": [["Roads", "Zoning", "Planning", "Map", "Statistics"], [1, 3, 5, 6, 8, 9]],
-	"Neighborhood": [["Roads", "Zoning", "Map", "Statistics"], [6, 8, 9]],
+	"City": [["Roads", "Transit", "Zoning", "Planning", "Map", "Statistics"], [1, 3, 5, 6, 8, 9]],
+	"Neighborhood": [["Roads", "Transit", "Zoning", "Map", "Statistics"], [6, 8, 9]],
 }
 ## Game speeds as (simulation mode, pace index). The mode is chosen for the player.
 const SPEED_PRESETS = [[MultiScaleTraffic.MINUTE, 1], [MultiScaleTraffic.HOUR, 0], [MultiScaleTraffic.DAY, 0]]
@@ -99,6 +101,7 @@ var hud
 var flow_timeline
 var levels
 var summaries
+var transit_tool
 var smoothed_day_rate := 0.0
 var summary_panel
 var last_day_traffic_profile
@@ -378,6 +381,16 @@ func _input(event: InputEvent) -> void:
 	var focused_control := get_viewport().gui_get_focus_owner()
 	if focused_control is LineEdit or focused_control is TextEdit:
 		return
+	if transit_tool.drawing and key_event.keycode in [KEY_ESCAPE, KEY_BACKSPACE, KEY_ENTER, KEY_KP_ENTER]:
+		match key_event.keycode:
+			KEY_ESCAPE:
+				transit_tool.cancel()
+			KEY_BACKSPACE:
+				transit_tool.remove_last_point()
+			_:
+				transit_tool.build()
+		get_viewport().set_input_as_handled()
+		return
 	match key_event.keycode:
 		KEY_SPACE:
 			_on_play_pressed()
@@ -392,7 +405,7 @@ func _input(event: InputEvent) -> void:
 		KEY_BACKSPACE:
 			_navigate_up()
 		KEY_ENTER, KEY_KP_ENTER:
-			if region != null and selected_jurisdiction_id != levels.area_id and levels.can_enter(selected_jurisdiction_id):
+			if region != null and levels.can_move_to(selected_jurisdiction_id):
 				_navigate_to(selected_jurisdiction_id)
 		_:
 			return
@@ -438,6 +451,11 @@ func _build_interface() -> void:
 	map_view.area_resolver = func(point: Vector2) -> int: return levels.area_at(point) if region != null else -1
 	map_view.jurisdiction_activated.connect(_on_area_activated)
 	map_view.area_hovered.connect(_on_area_hovered)
+	transit_tool = TransitTool.new()
+	transit_tool.host = self
+	hud.slots.Transit.add_child(transit_tool)
+	map_view.transit_point_added.connect(transit_tool.add_point)
+	map_view.transit_finish_requested.connect(func() -> void: transit_tool.build())
 	hud.undo_button.pressed.connect(_undo)
 	hud.funds_button.pressed.connect(func(): _on_jurisdiction_selected(selected_jurisdiction_id))
 	main_menu = MainMenu.new()
@@ -824,6 +842,8 @@ func _build_hud_map_controls() -> void:
 
 
 func _on_hud_section(value: String) -> void:
+	if value != "Transit" and transit_tool.drawing:
+		transit_tool.cancel()
 	_on_map_mode_selected(2 if value=="Zoning" else 0)
 	_on_road_tool_selected(0)
 	var available: Array = LEVEL_TOOLS.get(levels.level() if region != null else "State", [[], []])[1]
@@ -1187,11 +1207,11 @@ func _refresh_fiscal_controls() -> void:
 			stack.append_array(child.child_ids)
 	var totals: Dictionary = region.get_jurisdiction_totals(area.id)
 	var available_text: String = "∞" if region.dev_mode else _format_count(roundi(balance))
-	fiscal_label.text = "%s  •  $%s available  •  $%s reserved  •  $%s/day net%s" % [area.name, available_text, _format_count(region.reserved_development_funds(area.id)), _format_count(roundi(income + property + sales + fees + grants - upkeep - area.daily_park_upkeep - transfers)), pending_text]
-	fiscal_label.tooltip_text = "%s: %s people, %s jobs\nAvailable treasury $%s • Development reserves $%s\nIncome $%s/day  •  Property $%s/day\nSales $%s today  •  Fees $%s today\nState grants $%s/day  •  Transfers $%s/day\nRoad upkeep $%s/day · Parks $%s/day" % [
+	fiscal_label.text = "%s  •  $%s available  •  $%s reserved  •  $%s/day net%s" % [area.name, available_text, _format_count(region.reserved_development_funds(area.id)), _format_count(roundi(area.daily_net())), pending_text]
+	fiscal_label.tooltip_text = "%s: %s people, %s jobs\nAvailable treasury $%s • Development reserves $%s\nIncome $%s/day  •  Property $%s/day\nSales $%s today  •  Fees $%s today\nState grants $%s/day  •  Transfers $%s/day\nRoad upkeep $%s/day · Parks $%s/day\nTransit fares $%s/day · Transit operations $%s/day" % [
 		area.name, _format_count(totals["population"]), _format_count(totals["jobs"]), available_text, _format_count(region.reserved_development_funds(area.id)),
 		_format_count(roundi(income)), _format_count(roundi(property)),
-		_format_count(roundi(sales)), _format_count(roundi(fees)), _format_count(roundi(grants)), _format_count(roundi(transfers)), _format_count(roundi(upkeep)), _format_count(roundi(area.daily_park_upkeep))]
+		_format_count(roundi(sales)), _format_count(roundi(fees)), _format_count(roundi(grants)), _format_count(roundi(transfers)), _format_count(roundi(upkeep)), _format_count(roundi(area.daily_park_upkeep)), _format_count(roundi(area.daily_transit_revenue)), _format_count(roundi(area.daily_transit_expense))]
 	hud.population_label.text = "%s people" % _compact_count(int(totals.population))
 	hud.population_label.tooltip_text = "%s • %s people" % [area.name,_format_count(int(totals.population))]
 	hud.funds_button.text = "$%s" % ("∞" if region.dev_mode else _compact_count(roundi(balance)))
@@ -1368,6 +1388,7 @@ func _dismiss_generation_failure() -> void:
 
 func _apply_generated_region(result: Dictionary) -> void:
 	_discard_pending_day()
+	transit_tool.cancel()
 	deferred_region_edits.clear()
 	deferred_mode_index = -1
 	region = result["region"]
@@ -3251,6 +3272,7 @@ func _record_area_summaries() -> void:
 		if selected_jurisdiction_id >= 0:
 			summary_panel.show_area(selected_jurisdiction_id)
 		hover_card_area_id = -1
+		transit_tool.refresh_lines()
 	last_day_traffic_profile = traffic_profile
 
 
@@ -3273,3 +3295,38 @@ func _sync_traffic_focus() -> void:
 	if city_area_id >= 0:
 		city_id = region.city_jurisdiction_ids.find(city_area_id)
 	MultiScaleTraffic.set_focus(traffic_state, city_id)
+
+
+# --- Transit ------------------------------------------------------------------
+
+func current_day_key() -> int:
+	return traffic_state.day_key if traffic_state != null else 0
+
+
+## Apply a transit change now, or once background workers release the region.
+func edit_transit(change: Callable) -> void:
+	if region == null:
+		return
+	if _region_snapshot_busy():
+		deferred_region_edits.append(func() -> void: edit_transit(change))
+		return
+	change.call()
+	_on_transit_changed()
+
+
+func record_transit_undo(label: String, undo: Callable) -> void:
+	if recording_undo:
+		undo_stack.push_action(label, func() -> void:
+			undo.call()
+			_on_transit_changed(), current_day_key())
+
+
+## Lines changed: today's car demand, prepared days and the money all follow.
+func _on_transit_changed() -> void:
+	TransitNetwork.settle_day(region, region.transit_riders)
+	if traffic_state != null and flow_profile != null:
+		MultiScaleTraffic.refresh_demand(region, flow_profile, traffic_state)
+	_discard_pending_day()
+	transit_tool.refresh_lines()
+	_refresh_fiscal_controls()
+	map_view.queue_redraw()

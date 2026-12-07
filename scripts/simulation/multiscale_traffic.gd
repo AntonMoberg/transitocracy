@@ -7,6 +7,7 @@ const FiscalCalculator = preload("res://scripts/simulation/fiscal_calculator.gd"
 const CompactTrafficCalculator = preload("res://scripts/simulation/compact_traffic_calculator.gd")
 const LocalStreetTraffic = preload("res://scripts/simulation/local_street_traffic.gd")
 const ModeChoice = preload("res://scripts/simulation/mode_choice.gd")
+const TransitNetwork = preload("res://scripts/simulation/transit_network.gd")
 
 const SimLayers = preload("res://scripts/simulation/sim_layers.gd")
 
@@ -457,7 +458,20 @@ static func _finish_hour(region, state, hour: int) -> void:
 	state.profile.hourly_pair_times[hour] = pair_times
 
 
+## Rebuild today's car demand after transit lines change, keeping queues and time.
+static func refresh_demand(region, flow_profile, state) -> void:
+	if region.is_large_scale:
+		state.cached_hour = -1
+		state.compact_hourly_links.clear()
+		return
+	state.hourly_fiscal_base.clear()
+	_precompute_demand(region, flow_profile, state)
+	state.layer_demand = {}
+	state.cached_hour = -1
+
+
 static func _precompute_demand(region, flow_profile, state) -> void:
+	TransitNetwork.service(region) # build once before the parallel hours read it
 	var results: Array = []
 	results.resize(24)
 	if region.neighborhoods.size() >= 32 and OS.get_processor_count() > 1:
@@ -485,6 +499,7 @@ static func _build_hour_demand(region, flow_profile, hour: int) -> Dictionary:
 		detailed.append(row)
 	var fiscal: Dictionary = {"shopping": {}, "city_parking": {}, "neighborhood_parking": {}}
 	var parking_fees: PackedFloat32Array = ModeChoice.parking_fees_by_neighborhood(region)
+	var service = TransitNetwork.service(region)
 	for origin in range(neighborhood_count):
 		var home = region.neighborhoods[origin]
 		for destination in range(neighborhood_count):
@@ -501,7 +516,7 @@ static func _build_hour_demand(region, flow_profile, hour: int) -> Dictionary:
 				continue
 			var destination_neighborhood = region.neighborhoods[destination]
 			var distance: float = home.position_km.distance_to(destination_neighborhood.position_km)
-			var share: float = ModeChoice.car_share(distance, parking_fees[destination])
+			var share: float = ModeChoice.car_share(distance, parking_fees[destination], 1.0, service.best(origin, destination).x)
 			var cars: float = share * (work / 1.2 + shop / 1.5 + social / 1.8)
 			var detailed_row: PackedFloat32Array = detailed[origin]
 			detailed_row[destination] = cars

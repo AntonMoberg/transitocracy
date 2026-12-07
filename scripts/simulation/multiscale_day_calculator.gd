@@ -12,6 +12,8 @@ const MultiScaleTraffic = preload("res://scripts/simulation/multiscale_traffic.g
 const CalendarClock = preload("res://scripts/simulation/calendar_clock.gd")
 const RegionSnapshot = preload("res://scripts/simulation/region_snapshot.gd")
 const RoadTrafficSummary = preload("res://scripts/simulation/road_traffic_summary.gd")
+const TransitNetwork = preload("res://scripts/simulation/transit_network.gd")
+const TripChoices = preload("res://scripts/simulation/trip_choices.gd")
 
 
 static func advance_day(region, day_key: int, previous_flow, previous_state) -> Dictionary:
@@ -51,6 +53,9 @@ static func advance_day(region, day_key: int, previous_flow, previous_state) -> 
 	TripFlowCalculator.populate_day(flow, region.generation_seed, day_key * 86400, CalendarClock.is_weekend_unix(day_key * 86400), previous_flow)
 	timings["flow_hours"] = Time.get_ticks_usec() - stage_start
 	stage_start = Time.get_ticks_usec()
+	settle_transit(region, flow)
+	timings["transit"] = Time.get_ticks_usec() - stage_start
+	stage_start = Time.get_ticks_usec()
 	var traffic = MultiScaleTraffic.new_day(region, flow, day_key * 86400, previous_state)
 	timings["traffic_new_day"] = Time.get_ticks_usec() - stage_start
 	NeighborhoodDynamics.refresh_desirability(region)
@@ -64,6 +69,16 @@ static func advance_day(region, day_key: int, previous_flow, previous_state) -> 
 	balance += region.reserved_development_funds()
 	var summary_stats := {"population": totals["population"], "jobs": totals["jobs"], "balance": balance, "net": net}
 	return {"region": region, "flow": flow, "traffic_state": traffic, "traffic": traffic.profile, "summary_stats": summary_stats, "timings_us": timings}
+
+
+## Riders per line for the day, and each city's fares and operating costs.
+static func settle_transit(region, flow) -> void:
+	var line_cities: Array = []
+	for line in region.transit_lines:
+		if int(line.city_id) >= 0 and not line_cities.has(int(line.city_id)):
+			line_cities.append(int(line.city_id))
+	region.transit_riders = {} if line_cities.is_empty() else TripChoices.daily(region, flow, null, line_cities).line_riders
+	TransitNetwork.settle_day(region, region.transit_riders)
 
 
 static func produce_seven_day_windows(region, flow, traffic_state, buffer) -> void:

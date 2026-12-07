@@ -123,8 +123,10 @@ static func assign_local(region, profile, hour: int, volumes: PackedVector2Array
 		if profile.compact_origin_daily[purpose].size() < region.neighborhoods.size() or profile.compact_destination_daily[purpose].size() < region.neighborhoods.size() or profile.compact_city_od[purpose].size() < region.cities.size():
 			return
 	prepare(region)
+	var car_shares: Dictionary = local_car_shares(region)
 	for city in region.cities:
 		var ids: Array = city["neighborhood_ids"]
+		var city_shares: PackedFloat32Array = car_shares.get(city["id"], PackedFloat32Array())
 		var outward: Dictionary = {}
 		var inward: Dictionary = {}
 		for neighborhood_id in ids:
@@ -149,11 +151,14 @@ static func assign_local(region, profile, hour: int, volumes: PackedVector2Array
 				outward[origin_id] += maxf(0.0, profile.compact_destination_daily[purpose][origin_id] - internal_daily * destination_share) * back_curve * 0.9 / occupancy
 				if origin_share <= 0.0:
 					continue
-				for destination_id in ids:
+				var origin_local: int = ids.find(origin_id)
+				for destination_local in range(ids.size()):
+					var destination_id: int = ids[destination_local]
 					if destination_id == origin_id:
 						continue
 					var target_share: float = profile.compact_destination_daily[purpose][destination_id] / maxf(1.0, destination_total)
-					var cars: float = internal_daily * origin_share * target_share * 0.35 / occupancy
+					var share: float = city_shares[origin_local * ids.size() + destination_local] if not city_shares.is_empty() else 0.35
+					var cars: float = internal_daily * origin_share * target_share * share / occupancy
 					if cars < 0.001:
 						continue
 					for edge in route(region, origin_id, destination_id)["path"]:
@@ -161,3 +166,30 @@ static func assign_local(region, profile, hour: int, volumes: PackedVector2Array
 		for neighborhood_id in ids:
 			for edge in hub_route(region, neighborhood_id)["path"]:
 				volumes[edge.x] += Vector2(outward[neighborhood_id], inward[neighborhood_id]) if edge.y == 0 else Vector2(inward[neighborhood_id], outward[neighborhood_id])
+
+
+## Car share for each neighborhood pair inside each city (row-major per city),
+## from mode choice with parking fees and drawn transit lines. Cached on the
+## region until lines or parking fees change.
+static func local_car_shares(region) -> Dictionary:
+	var ModeChoice = load("res://scripts/simulation/mode_choice.gd")
+	var fees: PackedFloat32Array = ModeChoice.parking_fees_by_neighborhood(region)
+	var key: int = hash([region.transit_revision, region.neighborhoods.size(), fees])
+	var cached: Dictionary = region.get_meta("local_car_shares", {})
+	if cached.get("key", 0) == key:
+		return cached.shares
+	var service = load("res://scripts/simulation/transit_network.gd").service(region)
+	var shares: Dictionary = {}
+	for city in region.cities:
+		var ids: Array = city["neighborhood_ids"]
+		var values := PackedFloat32Array()
+		values.resize(ids.size() * ids.size())
+		for origin_local in range(ids.size()):
+			var origin_position: Vector2 = region.neighborhoods[ids[origin_local]].position_km
+			for destination_local in range(ids.size()):
+				var destination_id: int = ids[destination_local]
+				var distance: float = maxf(0.6, origin_position.distance_to(region.neighborhoods[destination_id].position_km))
+				values[origin_local * ids.size() + destination_local] = ModeChoice.car_share(distance, fees[destination_id], 1.0, service.best(ids[origin_local], destination_id).x)
+		shares[city["id"]] = values
+	region.set_meta("local_car_shares", {"key": key, "shares": shares})
+	return shares

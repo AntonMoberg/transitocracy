@@ -35,6 +35,8 @@ var daily_grant_revenue: float = 0.0
 var daily_transfer_expense: float = 0.0
 var daily_road_upkeep: float = 0.0
 var daily_park_upkeep: float = 0.0
+var daily_transit_revenue: float = 0.0
+var daily_transit_expense: float = 0.0
 var last_fiscal_change: float = 0.0
 
 
@@ -73,11 +75,11 @@ static func polygon_contains_point(point: Vector2, polygon: PackedVector2Array) 
 
 
 func daily_revenue() -> float:
-	return daily_income_revenue + daily_property_revenue + daily_sales_revenue + daily_fee_revenue + daily_grant_revenue
+	return daily_income_revenue + daily_property_revenue + daily_sales_revenue + daily_fee_revenue + daily_grant_revenue + daily_transit_revenue
 
 
 func daily_net() -> float:
-	return daily_revenue() - daily_road_upkeep - daily_park_upkeep - daily_transfer_expense
+	return daily_revenue() - daily_road_upkeep - daily_park_upkeep - daily_transfer_expense - daily_transit_expense
 
 
 func is_congestion_hour(hour: int) -> bool:

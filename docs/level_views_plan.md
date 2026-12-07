@@ -1,6 +1,6 @@
 # Transitocracy: level-based views and UX overhaul
 
-Status: Phases 0–2 implemented on the `levels` branch (Phase 2 in two commits: 2a mode choice and area summaries, 2b gateway-linked layers with speed as time step only) · Author: planning session, 2026-12-07
+Status: Phases 0–2 implemented on the `levels` branch (Phase 2 in two commits: 2a mode choice and area summaries, 2b gateway-linked layers with speed as time step only); Phase 3 in progress (3a bus lines with preview on the 2D map done; 3b 3D City view and 3c tram/metro, info views and flows to come) · Author: planning session, 2026-12-07
 
 ## 1. Goal
 

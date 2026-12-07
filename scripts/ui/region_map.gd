@@ -25,6 +25,8 @@ signal area_hovered(jurisdiction_id: int, screen_position: Vector2)
 ## Wheel/pinch pushed past the current level's zoom limits.
 signal zoom_out_limit
 signal zoom_in_limit(screen_position: Vector2)
+signal transit_point_added(world_position: Vector2)
+signal transit_finish_requested
 
 const FlowProfile = preload("res://scripts/simulation/flow_profile.gd")
 const StateGeography = preload("res://scripts/simulation/state_geography.gd")
@@ -115,6 +117,10 @@ var label_kinds: Array = []
 var border_area_ids: Array = []
 ## When set, only these areas get labels (the divisions of the current area).
 var label_area_ids: Array = []
+## Transit line drawing (TransitTool): clicks become stops while active.
+var transit_drawing := false
+var transit_draft_points := PackedVector2Array()
+var transit_draft_line: Dictionary = {}
 var camera_tween: Tween
 var nav_hover_area_id: int = -1
 var last_hover_check_msec: int = 0
@@ -1019,6 +1025,7 @@ func _draw_dynamic_content(pen) -> void:
 		return
 	var draw_started: int = Time.get_ticks_usec()
 	_draw_level_borders(pen)
+	_draw_transit(pen)
 	if selected_jurisdiction_id >= 0:
 		var selected = region.jurisdictions[selected_jurisdiction_id]
 		_draw_polygon_border(pen, selected, Color("26363c", 0.7), 6.0)
@@ -2067,6 +2074,47 @@ func _draw_level_borders(pen) -> void:
 		_draw_polygon_border(pen, area, Color(_jurisdiction_border_color(area.kind), 0.9), width)
 
 
+## Built lines as colored ribbons on a white casing with stop markers, then the
+## draft line being drawn (dashed) and the clicked stop points.
+func _draw_transit(pen) -> void:
+	var ribbon: float = clampf(1.5 + zoom * 0.35, 2.0, 6.0)
+	for line in region.transit_lines:
+		_draw_transit_line(pen, line, Color(String(line.color)), ribbon, false)
+	if not transit_draft_line.is_empty():
+		_draw_transit_line(pen, transit_draft_line, Color("26363c", 0.75), ribbon, true)
+	for point in transit_draft_points:
+		var at: Vector2 = _world_to_screen(point)
+		pen.draw_circle(at, 6.0, Color(1, 1, 1, 0.9))
+		pen.draw_arc(at, 6.0, 0.0, TAU, 20, Color("26363c"), 2.0, true)
+
+
+func _draw_transit_line(pen, line: Dictionary, color: Color, width: float, dashed: bool) -> void:
+	var path := PackedVector2Array()
+	for point in line.path_points:
+		path.append(_world_to_screen(point))
+	if path.size() < 2 or not Rect2(Vector2.ZERO, size).grow(200.0).intersects(_points_rect(path)):
+		return
+	if bool(line.get("loop", false)):
+		path.append(path[0])
+	pen.draw_polyline(path, Color(1, 1, 1, 0.9), width + 3.0, true)
+	if dashed:
+		for index in range(path.size() - 1):
+			pen.draw_dashed_line(path[index], path[index + 1], color, width, 8.0, true)
+	else:
+		pen.draw_polyline(path, color, width, true)
+	for point in line.stop_points:
+		var at: Vector2 = _world_to_screen(point)
+		pen.draw_circle(at, width + 2.0, Color.WHITE)
+		pen.draw_arc(at, width + 2.0, 0.0, TAU, 20, color, 2.0, true)
+
+
+static func _points_rect(points: PackedVector2Array) -> Rect2:
+	var rect := Rect2(points[0], Vector2.ZERO)
+	for point in points:
+		rect = rect.expand(point)
+	return rect
+
+
 func _needs_terrain_raster() -> bool:
 	return show_terrain_overlay or show_slope_overlay or show_contours
 
@@ -2965,6 +3013,15 @@ func _gui_input(event: InputEvent) -> void:
 				pointer_dragged = false
 				pointer_start = mouse_button.position
 			else:
+				if pointer_down and not pointer_dragged and transit_drawing:
+					if pointer_double_clicked:
+						transit_finish_requested.emit()
+					else:
+						transit_point_added.emit(_screen_to_world(mouse_button.position))
+					pointer_down = false
+					pointer_double_clicked = false
+					accept_event()
+					return
 				if pointer_down and not pointer_dragged:
 					if pointer_double_clicked and area_resolver.is_valid() and (map_mode != "Roads" or road_tool == "Inspect"):
 						var activated: int = area_resolver.call(_screen_to_world(mouse_button.position))

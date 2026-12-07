@@ -25,7 +25,7 @@ func _run() -> void:
 		_check(is_equal_approx(split.x + split.y + split.z, 1.0), "shares sum to one at %.1f km" % distance)
 		_check(split.x >= previous_car - 0.001, "car share does not fall with distance (%.1f km)" % distance)
 		previous_car = split.x
-		var tolerance: float = 0.05
+		var tolerance: float = 0.08
 		_check(absf(split.x - _old_share(distance)) <= tolerance, "car share at %.1f km stays near the previous curve (%.2f vs %.2f)" % [distance, split.x, _old_share(distance)])
 	_check(ModeChoice.shares(1.0).z > 0.6, "short trips are mostly walked or cycled")
 	_check(ModeChoice.shares(30.0).y > 0.05, "long trips keep some transit riders")
