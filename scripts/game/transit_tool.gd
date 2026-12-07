@@ -10,7 +10,7 @@ const TransitNetwork = preload("res://scripts/simulation/transit_network.gd")
 const TripChoices = preload("res://scripts/simulation/trip_choices.gd")
 
 
-## main.gd: provides region, flow_profile, map_view, undo, day key and edit gating.
+## main.gd: provides region, flow_profile, map_view, undo, _current_day_key() and edit gating.
 var host
 var drawing := false
 var mode: String = TransitNetwork.BUS
@@ -241,7 +241,7 @@ func build() -> bool:
 		return false
 	var line: Dictionary = planned.duplicate(true)
 	host.edit_transit(func() -> void:
-		var stored: Dictionary = TransitNetwork.add_line(host.region, line, host.current_day_key())
+		var stored: Dictionary = TransitNetwork.add_line(host.region, line, host._current_day_key())
 		var line_id: int = int(stored.id)
 		var refund: float = 0.0 if host.region.dev_mode else TransitNetwork.build_cost(stored)
 		var city_area_id: int = host.region.city_jurisdiction_ids[stored.city_id]

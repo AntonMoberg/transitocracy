@@ -112,8 +112,11 @@ static func plan_region(region, neighborhood_ids: Array, overrides: Dictionary =
 	var extents: Array[Rect2] = []
 	for id in neighborhood_ids:
 		var n = region.neighborhoods[id]
+		# A starting district whose streets could not be laid out has no layout.
+		if n.street_layout == null: continue
 		cities[n.city_id] = true
 		extents.append(n.street_layout.bounds.grow(.01))
+	if extents.is_empty(): return []
 	var layouts: Array = []
 	var phases: Array = []
 	var ids: Array = []

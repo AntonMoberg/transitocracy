@@ -3301,10 +3301,6 @@ func _sync_traffic_focus() -> void:
 
 # --- Transit ------------------------------------------------------------------
 
-func current_day_key() -> int:
-	return traffic_state.day_key if traffic_state != null else 0
-
-
 ## Apply a transit change now, or once background workers release the region.
 func edit_transit(change: Callable) -> void:
 	if region == null:
@@ -3320,7 +3316,7 @@ func record_transit_undo(label: String, undo: Callable) -> void:
 	if recording_undo:
 		undo_stack.push_action(label, func() -> void:
 			undo.call()
-			_on_transit_changed(), current_day_key())
+			_on_transit_changed(), _current_day_key())
 
 
 ## Lines changed: today's car demand, prepared days and the money all follow.
