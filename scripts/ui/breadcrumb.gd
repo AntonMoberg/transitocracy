@@ -7,6 +7,7 @@ signal area_chosen(area_id: int)
 const GameHUD = preload("res://scripts/ui/game_hud.gd")
 
 var row: HBoxContainer
+var hint: Label
 var levels
 
 
@@ -14,9 +15,17 @@ func _ready() -> void:
 	name = "Breadcrumb"
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	add_theme_stylebox_override("panel", GameHUD.style(GameHUD.PAPER, 6))
+	var column := VBoxContainer.new()
+	column.add_theme_constant_override("separation", 0)
+	add_child(column)
 	row = HBoxContainer.new()
 	row.add_theme_constant_override("separation", 2)
-	add_child(row)
+	column.add_child(row)
+	# Wheel zoom stays inside a level, so say how to move between levels.
+	hint = Label.new()
+	hint.add_theme_color_override("font_color", GameHUD.MUTED)
+	hint.add_theme_font_size_override("font_size", 12)
+	column.add_child(hint)
 
 
 func refresh() -> void:
@@ -59,5 +68,15 @@ func refresh() -> void:
 					popup.set_item_disabled(popup.item_count - 1, true)
 			popup.id_pressed.connect(func(chosen: int): area_chosen.emit(chosen))
 			row.add_child(menu)
+	hint.text = hint_text(levels.child_kind(), crumbs.size() > 1)
 	size = Vector2.ZERO
 	reset_size.call_deferred()
+
+
+static func hint_text(child_kind: String, can_go_up: bool) -> String:
+	var parts: PackedStringArray = []
+	if not child_kind.is_empty():
+		parts.append("Double-click a %s to open it" % child_kind.to_lower())
+	if can_go_up:
+		parts.append("Backspace goes up")
+	return "  ·  ".join(parts)

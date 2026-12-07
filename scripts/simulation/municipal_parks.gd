@@ -108,7 +108,30 @@ static func refresh_upkeep(region) -> void:
 		for block in n.street_layout.blocks:
 			if block.get("park_kind","")=="Municipal" and not block.get("demolished",false) and int(block.phase)<=n.development_plan.completed_phase: owner.daily_park_upkeep+=block.area_ha*UPKEEP_PER_HA
 
+## Park bonuses only change when parks, demolitions or built phases change, so the
+## result is cached on the region under a cheap signature of those inputs.
 static func bonuses(region) -> Dictionary:
+	var signature:=_signature(region)
+	var cached:Dictionary=region.get_meta("park_bonus_cache",{})
+	if cached.get("signature",-1)==signature: return cached.result
+	var result:=_compute_bonuses(region)
+	region.set_meta("park_bonus_cache",{"signature":signature,"result":result})
+	return result
+
+
+static func _signature(region) -> int:
+	var parts:=PackedInt64Array()
+	for n in region.neighborhoods:
+		if n.street_layout==null or n.development_plan==null: continue
+		var parks:=0
+		for block in n.street_layout.blocks:
+			if block.park: parks+=1
+			if block.get("park_kind","")=="Municipal" and not block.get("demolished",false): parks+=1000+int(block.phase)
+		parts.append(n.id); parts.append(n.street_layout.blocks.size()); parts.append(n.development_plan.completed_phase); parts.append(parks)
+	return hash(parts)
+
+
+static func _compute_bonuses(region) -> Dictionary:
 	var index:Dictionary={}
 	for n in region.neighborhoods:
 		if n.street_layout==null or n.development_plan==null: continue

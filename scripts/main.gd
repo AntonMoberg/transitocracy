@@ -50,7 +50,6 @@ const LEVEL_TOOLS = {
 	"City": [["Roads", "Zoning", "Planning", "Map", "Statistics"], [1, 3, 5, 6, 8, 9]],
 	"Neighborhood": [["Roads", "Zoning", "Map", "Statistics"], [6, 8, 9]],
 }
-const ZOOM_THROUGH_STEPS = 3
 ## Game speeds as (simulation mode, pace index). The mode is chosen for the player.
 const SPEED_PRESETS = [[MultiScaleTraffic.MINUTE, 1], [MultiScaleTraffic.HOUR, 0], [MultiScaleTraffic.DAY, 0]]
 const ANIMATED_MAP_REDRAW_INTERVAL_MS = 150
@@ -100,6 +99,7 @@ var hud
 var flow_timeline
 var levels
 var summaries
+var smoothed_day_rate := 0.0
 var summary_panel
 var last_day_traffic_profile
 var breadcrumb
@@ -110,10 +110,6 @@ var undo_stack
 var open_area_button: Button
 var recording_undo := true
 var pending_undo_label := ""
-var zoom_limit_direction := ""
-var zoom_limit_count := 0
-var zoom_limit_last_msec := 0
-var navigation_cooldown_until_msec := 0
 var hover_card_area_id := -1
 var main_menu
 var speed_controls
@@ -442,8 +438,6 @@ func _build_interface() -> void:
 	map_view.area_resolver = func(point: Vector2) -> int: return levels.area_at(point) if region != null else -1
 	map_view.jurisdiction_activated.connect(_on_area_activated)
 	map_view.area_hovered.connect(_on_area_hovered)
-	map_view.zoom_out_limit.connect(_on_zoom_limit.bind("out", Vector2.ZERO))
-	map_view.zoom_in_limit.connect(func(position: Vector2): _on_zoom_limit("in", position))
 	hud.undo_button.pressed.connect(_undo)
 	hud.funds_button.pressed.connect(func(): _on_jurisdiction_selected(selected_jurisdiction_id))
 	main_menu = MainMenu.new()
@@ -1087,7 +1081,7 @@ func _on_jurisdiction_selected(area_id: int, show_panel: bool = true) -> void:
 	selected_jurisdiction_id = area_id
 	var area = region.jurisdictions[area_id]
 	_refresh_growth_policy_controls()
-	var enterable: bool = area_id != levels.area_id and levels.can_enter(area_id)
+	var enterable: bool = levels.is_child(area_id)
 	open_area_button.visible = enterable
 	if enterable:
 		open_area_button.text = "Open %s  ›" % area.name
@@ -1227,7 +1221,7 @@ func _on_inspector_meta_clicked(meta: Variant) -> void:
 		return
 	var id_text: String = link.trim_prefix("jurisdiction:")
 	if id_text.is_valid_int():
-		if levels.can_enter(int(id_text)):
+		if levels.can_move_to(int(id_text)):
 			_navigate_to(int(id_text))
 		else:
 			_on_jurisdiction_selected(int(id_text))
@@ -1622,14 +1616,18 @@ func _poll_week_worker() -> void:
 		map_view.set_current_day_road_summary(completed_road_day)
 
 
+## Very fast speed plays prepared days. The clock follows the worker's measured
+## output, slightly slower while no day is banked and slightly faster while days
+## are, so it moves steadily instead of racing to midnight and stalling there.
 func _effective_day_rate(target_rate: float) -> float:
 	if week_buffer == null:
 		return minf(target_rate, 86400.0)
 	var status: Dictionary = week_buffer.status()
 	var ready_days: int = int(status["ready"]) + int(pending_day_result_key == last_dynamics_day_key + 1)
-	var production_rate: float = maxf(0.75, float(status["rate"]))
-	var safe_days_per_second: float = maxf(0.7, production_rate * 0.95 + maxf(0.0, float(ready_days - 1)) * 0.35)
-	return minf(target_rate, safe_days_per_second * 86400.0)
+	var production: float = float(status["rate"]) if int(status["produced"]) > 0 else 0.3
+	var wanted: float = production * (0.85 + 0.1 * float(mini(ready_days, 4)))
+	smoothed_day_rate = wanted if smoothed_day_rate <= 0.0 else lerpf(smoothed_day_rate, wanted, 0.03)
+	return minf(target_rate, maxf(0.05, smoothed_day_rate) * 86400.0)
 
 
 func _queue_next_day(current_day_key: int) -> void:
@@ -3071,9 +3069,10 @@ func _navigate_to(area_id: int, animate: bool = true) -> void:
 	var area = region.jurisdictions[area_id]
 	hover_card.hide()
 	hover_card_area_id = -1
-	navigation_cooldown_until_msec = Time.get_ticks_msec() + 450
-	zoom_limit_count = 0
 	focus_mask.show_area(area)
+	map_view.label_kinds = levels.label_kinds()
+	map_view.border_area_ids = levels.border_areas()
+	map_view.label_area_ids = map_view.border_area_ids if levels.level() in ["State", "Region"] else []
 	var bounds: Rect2 = _focus_bounds(area)
 	if area.kind == "State":
 		# The whole-state view keeps the map's native framing (zoom 1), which its
@@ -3126,30 +3125,8 @@ func _refresh_navigation() -> void:
 
 
 func _on_area_activated(area_id: int) -> void:
-	if area_id != levels.area_id and levels.can_enter(area_id):
+	if levels.can_move_to(area_id):
 		_navigate_to(area_id)
-
-
-## Wheel or pinch beyond a level's zoom range moves to the next level after a few
-## consecutive steps, so a single overshoot doesn't change level by accident.
-func _on_zoom_limit(direction: String, screen_position: Vector2) -> void:
-	var now := Time.get_ticks_msec()
-	if region == null or now < navigation_cooldown_until_msec:
-		return
-	if direction != zoom_limit_direction or now - zoom_limit_last_msec > 600:
-		zoom_limit_count = 0
-	zoom_limit_direction = direction
-	zoom_limit_last_msec = now
-	zoom_limit_count += 1
-	if zoom_limit_count < ZOOM_THROUGH_STEPS:
-		return
-	zoom_limit_count = 0
-	if direction == "out":
-		_navigate_up()
-		return
-	var target: int = levels.area_at(map_view._screen_to_world(screen_position))
-	if target >= 0 and target != levels.area_id and region.jurisdictions[target].kind == levels.child_kind() and levels.can_enter(target):
-		_navigate_to(target)
 
 
 func _on_minimap_point(world_point: Vector2) -> void:

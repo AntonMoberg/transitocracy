@@ -1,5 +1,5 @@
 extends SceneTree
-## Level navigation (State › Region › City › Neighborhood), zoom-through, hover cards and undo.
+## Level navigation (State › Region › City › Neighborhood), one-step navigation, hover cards and undo.
 ## Run with a graphical renderer to also save screenshots of each level.
 
 const UiFixture = preload("res://tests/ui_fixture.gd")
@@ -69,30 +69,41 @@ func _run() -> void:
 	main.playing = false
 	await _capture(main, "level_neighborhood")
 
-	# Zoom-through: repeated wheel steps past the limit change level.
-	main.navigation_cooldown_until_msec = 0
-	for step in range(3):
-		map.zoom_out_limit.emit()
+	# The wheel never changes level: it stops at the level's zoom limits.
+	var level_before: String = levels.level()
+	for step in range(12):
+		map._zoom_at(map.size * 0.5, 1.35)
 	await _settle()
-	_check(levels.level() == "City", "zooming out past the limit returns to the city")
-	main.navigation_cooldown_until_msec = 0
-	map.zoom_out_limit.emit()
+	_check(levels.level() == level_before and map.zoom <= map.zoom_max + 0.001, "zooming in stays within the current level")
+	for step in range(12):
+		map._zoom_at(map.size * 0.5, 1.0 / 1.35)
 	await _settle()
-	_check(levels.level() == "City", "a single overshoot does not change level")
+	_check(levels.level() == level_before and map.zoom >= map.zoom_min - 0.001, "zooming out stays within the current level")
+	main._navigate_up()
+	await _settle()
+	_check(levels.level() == "City", "going up returns to the city")
 	main.hud.select_section("")
 	main.hud.hide_inspector()
 	main._dismiss_hud()
 	await _settle()
 	_check(levels.level() == "Region", "Escape with nothing open goes up a level")
+
+	# Levels are walked one at a time: the state view cannot open a city or county.
 	main._navigate_to(0)
 	await _settle()
-	main.navigation_cooldown_until_msec = 0
-	var target_screen: Vector2 = map._world_to_screen(main.region.jurisdictions[region_id].center_km)
-	if levels.area_at(main.region.jurisdictions[region_id].center_km) == region_id:
-		for step in range(3):
-			map.zoom_in_limit.emit(target_screen)
-		await _settle()
-		_check(levels.area_id == region_id, "zooming in past the limit opens the region under the pointer")
+	var deep_city: int = main.region.city_jurisdiction_ids[0]
+	main._on_area_activated(deep_city)
+	_check(levels.level() == "State", "a city cannot be opened from the state view")
+	main._on_jurisdiction_selected(deep_city)
+	_check(not main.open_area_button.visible, "the state view offers no Open button for a city")
+	main._on_jurisdiction_selected(region_id)
+	_check(main.open_area_button.visible, "the state view offers Open for a region")
+	_check(map.label_kinds == ["Region"], "the state view labels only regions")
+	var county_id: int = main.region.county_ids[0]
+	_check(not levels.can_move_to(county_id), "counties are never opened as a level")
+	main._on_area_activated(region_id)
+	await _settle()
+	_check(levels.area_id == region_id, "double-clicking a region opens it")
 
 	# Undo a setting change.
 	main._navigate_to(0, false)

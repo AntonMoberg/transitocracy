@@ -109,6 +109,12 @@ var zoom_min: float = 1.0
 var zoom_max: float = INF
 var pan_bounds := Rect2()
 var area_resolver: Callable
+## Jurisdiction kinds whose labels show (and can be clicked); empty shows all.
+var label_kinds: Array = []
+## Areas whose borders are emphasized at the current level.
+var border_area_ids: Array = []
+## When set, only these areas get labels (the divisions of the current area).
+var label_area_ids: Array = []
 var camera_tween: Tween
 var nav_hover_area_id: int = -1
 var last_hover_check_msec: int = 0
@@ -1012,9 +1018,11 @@ func _draw_dynamic_content(pen) -> void:
 	if region == null:
 		return
 	var draw_started: int = Time.get_ticks_usec()
+	_draw_level_borders(pen)
 	if selected_jurisdiction_id >= 0:
 		var selected = region.jurisdictions[selected_jurisdiction_id]
-		_draw_polygon_border(pen, selected, Color("fff0b0", 0.95), 3.5)
+		_draw_polygon_border(pen, selected, Color("26363c", 0.7), 6.0)
+		_draw_polygon_border(pen, selected, Color("ffd65c"), 3.0)
 	if map_mode == "Zoning":
 		# Interactive suggestions use the live camera, like their hit tests.
 		# Keeping them in the band-scaled static bake can lose their coverage
@@ -2045,46 +2053,18 @@ func _visible_zoning_candidate_at(point: Vector2) -> int:
 	return built_id
 
 
-func _draw_boundaries(pen) -> void:
-	var state_polygon: PackedVector2Array = _screen_polyline(region.jurisdictions[0].polygon_km)
-	if state_polygon.size() >= 3:
-		pen.draw_colored_polygon(state_polygon, Color("c7e9d6"))
-		if terrain_texture != null:
-			var bounds: Rect2 = region.terrain.bounds
-			var base_texture: ImageTexture = terrain_relief_texture if show_terrain_overlay else terrain_texture
-			pen.draw_texture_rect(base_texture, Rect2(_world_to_screen(bounds.position), bounds.size * _map_scale() * view_zoom), false)
-			if show_slope_overlay and terrain_slope_texture != null:
-				pen.draw_texture_rect(terrain_slope_texture, Rect2(_world_to_screen(bounds.position), bounds.size * _map_scale() * view_zoom), false)
-			if show_contours and terrain_contour_texture != null:
-				pen.draw_texture_rect(terrain_contour_texture, Rect2(_world_to_screen(bounds.position), bounds.size * _map_scale() * view_zoom), false)
-			_draw_terrain_detail(pen)
-		_draw_terrain_water(pen)
-		_draw_polygon_border(pen, region.jurisdictions[0], Color("9eaca2"), 3.0)
-	if selected_jurisdiction_id >= 0:
-		var selected = region.jurisdictions[selected_jurisdiction_id]
-		if selected.kind in ["Region", "County", "City", "Neighborhood"]:
-			pen.draw_colored_polygon(_screen_polyline(selected.polygon_km), Color("e5d69a", 0.055))
-	_draw_neighborhood_boundaries(pen)
-	# Draw the smaller divisions first so the broader borders stay legible where they coincide.
-	for kind in ["City", "County", "Region"]:
-		if region.is_large_scale and view_zoom < 3.0 and kind == "City":
+## The current level's divisions (children and, in a Region, its counties), drawn
+## live over the baked map: dark lines on a light halo so they read on any terrain.
+func _draw_level_borders(pen) -> void:
+	for area_id in border_area_ids:
+		if area_id < 0 or area_id >= region.jurisdictions.size():
 			continue
-		for area in region.jurisdictions:
-			if area.kind != kind:
-				continue
-			if not _jurisdiction_screen_rect(area).intersects(view_rect()):
-				continue
-			var color: Color = _jurisdiction_color(kind)
-			color.a = {"City": 0.46, "County": 0.72, "Region": 0.92}[kind]
-			if map_mode != "Zoning":
-				color.a = 0.12
-			if region.is_large_scale and view_zoom < 2.0:
-				color.a = 0.11 if kind == "County" else 0.31
-			_draw_polygon_border(pen, area, color, {"City": 1.0, "County": 1.5, "Region": 2.0}[kind])
-	if selected_jurisdiction_id >= 0:
-		var selected = region.jurisdictions[selected_jurisdiction_id]
-		if selected.kind in ["Region", "County", "City", "Neighborhood"]:
-			_draw_polygon_border(pen, selected, Color("fff0b0", 0.95), 3.5)
+		var area = region.jurisdictions[area_id]
+		if area.polygon_km.size() < 3 or not _jurisdiction_screen_rect(area).intersects(Rect2(Vector2.ZERO, size)):
+			continue
+		var width: float = {"Region": 2.6, "County": 2.2, "City": 1.8}.get(area.kind, 1.4)
+		_draw_polygon_border(pen, area, Color(1, 1, 1, 0.6), width + 2.5)
+		_draw_polygon_border(pen, area, Color(_jurisdiction_border_color(area.kind), 0.9), width)
 
 
 func _needs_terrain_raster() -> bool:
@@ -2193,44 +2173,6 @@ func _draw_cached_terrain_level(pen, terrain, level: int, visible_world: Rect2, 
 				pen.draw_texture_rect(tile["contours"], screen_rect, false)
 
 
-func _draw_terrain_water(pen) -> void:
-	if region.terrain == null:
-		return
-	var terrain = region.terrain
-	for lake in terrain.lakes:
-		var center: Vector2 = lake["center"]
-		var radius: Vector2 = lake["radius"]
-		if minf(radius.x, radius.y) * _map_scale() * view_zoom < 1.0:
-			continue
-		if not _screen_visible(_world_to_screen(center), radius.length() * 1.25 * _map_scale() * view_zoom):
-			continue
-		var polygon := PackedVector2Array()
-		for point in lake["polygon"]:
-			polygon.append(_world_to_screen(point))
-		pen.draw_colored_polygon(polygon, Color("79cde2"))
-	for river in terrain.rivers:
-		if _map_scale() * view_zoom < 2.0 and float(river["width_km"]) < 0.12:
-			continue
-		var river_bounds: Rect2 = river["bounds"]
-		var visible_a: Vector2 = _world_to_screen(river_bounds.position)
-		var visible_b: Vector2 = _world_to_screen(river_bounds.end)
-		if not Rect2(visible_a, Vector2.ZERO).expand(visible_b).intersects(view_rect()):
-			continue
-		var line: PackedVector2Array = river["points"]
-		var widths: PackedFloat32Array = river.get("widths_km", PackedFloat32Array())
-		var water_color: Color = Color("6cc2dc")
-		for i in range(1, line.size()):
-			var a: Vector2 = _world_to_screen(line[i - 1])
-			var b: Vector2 = _world_to_screen(line[i])
-			if not Rect2(a, Vector2.ZERO).expand(b).grow(10.0).intersects(view_rect()):
-				continue
-			var width_km: float = (widths[i - 1] + widths[i]) * 0.5 if widths.size() == line.size() else float(river["width_km"])
-			var screen_width: float = maxf(1.0, width_km * _map_scale() * view_zoom)
-			pen.draw_line(a, b, water_color, screen_width, true)
-			if screen_width >= 3.0:
-				pen.draw_circle(b, screen_width * 0.5, water_color, true, -1.0, true)
-
-
 func _neighborhood_borders_visible(city) -> bool:
 	if region.is_large_scale and (view_zoom < 3.0 or _map_scale() * view_zoom * StateGeography.CELL_SIZE_KM < 12.0):
 		return false
@@ -2239,47 +2181,6 @@ func _neighborhood_borders_visible(city) -> bool:
 		return false
 	var parcel_extent: float = sqrt(bounds.get_area() / float(maxi(1, city.neighborhood_ids.size())))
 	return maxf(bounds.size.x, bounds.size.y) >= 55.0 and parcel_extent >= 16.0
-
-
-func _draw_neighborhood_boundaries(pen) -> void:
-	last_drawn_neighborhood_borders = 0
-	for city_id in region.city_jurisdiction_ids:
-		var city = region.jurisdictions[city_id]
-		if not _neighborhood_borders_visible(city):
-			continue
-		for neighborhood_id in city.neighborhood_ids:
-			var neighborhood = region.neighborhoods[neighborhood_id]
-			if neighborhood.street_layout == null:
-				continue
-			var district = region.jurisdictions[neighborhood.jurisdiction_id]
-			if not _jurisdiction_screen_rect(district).intersects(view_rect()):
-				continue
-			var inhabited: bool = neighborhood.population > 0 or neighborhood.jobs > 0
-			var color: Color = CITY_COLORS[neighborhood.city_id % CITY_COLORS.size()]
-			color.a = 0.18 if inhabited else 0.035 + float(neighborhood_id % 3) * 0.015
-			var layout_id: int = neighborhood.street_layout.get_instance_id()
-			if not district_fill_meshes.has(layout_id):
-				if district_fill_meshes.size() > 1024:
-					for old_id in district_fill_meshes.keys().slice(0, 128):
-						district_fill_meshes.erase(old_id)
-				var vertices := PackedVector2Array()
-				for vertex_id in StreetLayoutOps.triangulate(district.polygon_km):
-					vertices.append(district.polygon_km[vertex_id] - district.bounds_km.position)
-				var mesh: ArrayMesh
-				if not vertices.is_empty():
-					var arrays: Array = []
-					arrays.resize(Mesh.ARRAY_MAX)
-					arrays[Mesh.ARRAY_VERTEX] = vertices
-					mesh = ArrayMesh.new()
-					mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
-				district_fill_meshes[layout_id] = mesh
-			var cached_mesh: ArrayMesh = district_fill_meshes[layout_id]
-			if cached_mesh != null:
-				var world_scale: float = _map_scale() * view_zoom
-				var transform := Transform2D(Vector2(world_scale, 0.0), Vector2(0.0, world_scale), _world_to_screen(district.bounds_km.position))
-				pen.draw_mesh(cached_mesh, null, transform, color)
-			_draw_polygon_border(pen, district, Color("c1d0b3", 0.65 if inhabited else 0.34), 1.0)
-			last_drawn_neighborhood_borders += 1
 
 
 func _draw_polygon_border(pen, area, color: Color, width: float) -> void:
@@ -2293,6 +2194,19 @@ func _draw_polygon_border(pen, area, color: Color, width: float) -> void:
 func _jurisdiction_screen_rect(area) -> Rect2:
 	var upper_left: Vector2 = _world_to_screen(area.bounds_km.position)
 	return Rect2(upper_left, _world_to_screen(area.bounds_km.end) - upper_left)
+
+
+## Darker border tones that stay readable on the light map.
+func _jurisdiction_border_color(kind: String) -> Color:
+	match kind:
+		"Region":
+			return Color("1d5f78")
+		"County":
+			return Color("8a5a14")
+		"Neighborhood":
+			return Color("4f6640")
+		_:
+			return Color("4d3f9a")
 
 
 func _jurisdiction_color(kind: String) -> Color:
@@ -2346,6 +2260,10 @@ func _jurisdiction_label_visible(area) -> bool:
 func _jurisdiction_label_eligible(area) -> bool:
 	if area.kind not in ["Region", "County", "City"]:
 		return false
+	if not label_kinds.is_empty() and area.kind not in label_kinds:
+		return false
+	if not label_area_ids.is_empty() and area.id not in label_area_ids:
+		return false
 	if not _jurisdiction_screen_rect(area).intersects(Rect2(Vector2.ZERO, size)):
 		return false
 	if region.is_large_scale and area.id != selected_jurisdiction_id:
@@ -2365,7 +2283,7 @@ func _ensure_jurisdiction_labels() -> void:
 	# Cache world-space anchors within zoom bands and 256-pixel pan cells.
 	# Recompute when new areas enter view, not on every navigation frame.
 	var band := _zoom_band()
-	var key: String = "%d:%s:%d:%s:%d:%s:%d" % [region.generation_seed, size, band, detail_level, selected_jurisdiction_id, Vector2i(pan / 256.0), region.current_day_key]
+	var key: String = "%d:%s:%d:%s:%d:%s:%d:%s" % [region.generation_seed, size, band, detail_level, selected_jurisdiction_id, Vector2i(pan / 256.0), region.current_day_key, str(label_kinds) + str(hash(label_area_ids))]
 	if key == jurisdiction_layout_key:
 		return
 	jurisdiction_layout_key = key

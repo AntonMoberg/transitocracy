@@ -79,6 +79,44 @@ func can_enter(id: int) -> bool:
 	return region.jurisdictions[id].kind in LEVELS and is_developed(id)
 
 
+## Whether `id` is one level down from the current area and inside it.
+func is_child(id: int) -> bool:
+	return can_enter(id) and region.jurisdictions[id].kind == child_kind() and ancestor_of_kind(region.jurisdictions[id].parent_id, level()) == area_id
+
+
+## Levels are walked one step at a time: into a child, across to a sibling, or
+## back up to an area on the current path. Never straight past a level.
+func can_move_to(id: int) -> bool:
+	if not can_enter(id) or id == area_id:
+		return false
+	if is_child(id) or id in path():
+		return true
+	return region.jurisdictions[id].kind == level() and id in siblings(area_id)
+
+
+## Divisions drawn strongly at the current level: its children, plus the counties
+## of a Region (they set policy there even though they are not a level).
+func border_areas() -> Array:
+	var result: Array = []
+	for child_id in children(area_id):
+		result.append(child_id)
+	if level() == "Region":
+		for county_id in region.county_ids:
+			if ancestor_of_kind(region.jurisdictions[county_id].parent_id, "Region") == area_id:
+				result.append(county_id)
+	return result
+
+
+## Map labels worth showing (and clicking) at the current level.
+func label_kinds() -> Array:
+	match level():
+		"State":
+			return ["Region"]
+		"Region":
+			return ["County", "City"]
+	return ["City"]
+
+
 ## Navigation-level areas sharing the current area's parent level, sorted by name.
 func siblings(id: int) -> Array[int]:
 	var target = region.jurisdictions[id]
@@ -134,6 +172,7 @@ func area_at(point: Vector2) -> int:
 	return area_of_kind_at(point, level())
 
 
-## Fraction of the fitted zoom the player may zoom in before the next level takes over.
+## How far past the fitted view the wheel may zoom within a level. Going a level
+## deeper always takes a click (double-click, Enter or Open).
 func zoom_range() -> float:
-	return {"State": 3.0, "Region": 4.0, "City": 6.0, "Neighborhood": 1000.0}.get(level(), 4.0)
+	return {"State": 2.5, "Region": 3.0, "City": 4.0, "Neighborhood": 40.0}.get(level(), 3.0)
