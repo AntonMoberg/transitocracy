@@ -38,6 +38,9 @@ const HoverCard = preload("res://scripts/ui/hover_card.gd")
 const FocusMask = preload("res://scripts/ui/focus_mask.gd")
 const UndoStack = preload("res://scripts/game/undo_stack.gd")
 const UndoRebuild = preload("res://scripts/simulation/undo_rebuild.gd")
+const AreaSummaries = preload("res://scripts/game/area_summaries.gd")
+const SummaryPanel = preload("res://scripts/ui/summary_panel.gd")
+const ModeChoice = preload("res://scripts/simulation/mode_choice.gd")
 ## Toolbar sections and road/planning tool indices offered at each level.
 ## Tools: 1 Arterial, 2 Highway, 3 Growth corridor, 4 Rail corridor, 5 Station site,
 ## 6 Junction, 7 Interchange, 8 Widen, 9 Demolish.
@@ -50,7 +53,6 @@ const LEVEL_TOOLS = {
 const ZOOM_THROUGH_STEPS = 3
 ## Game speeds as (simulation mode, pace index). The mode is chosen for the player.
 const SPEED_PRESETS = [[MultiScaleTraffic.MINUTE, 1], [MultiScaleTraffic.HOUR, 0], [MultiScaleTraffic.DAY, 0]]
-const SPEED_LIMIT_REASON = "Faster speeds summarize traffic by region.\nSelect a region or the whole state to use them."
 const ANIMATED_MAP_REDRAW_INTERVAL_MS = 150
 
 
@@ -97,6 +99,9 @@ var map_view
 var hud
 var flow_timeline
 var levels
+var summaries
+var summary_panel
+var last_day_traffic_profile
 var breadcrumb
 var minimap
 var hover_card
@@ -280,6 +285,7 @@ func _process(delta: float) -> void:
 	var handoff_started: int = Time.get_ticks_usec()
 	_ensure_day_profiles()
 	last_handoff_us = Time.get_ticks_usec() - handoff_started
+	_record_area_summaries()
 	_ensure_compact_hour_worker()
 	if not playing or calendar_clock == null or traffic_state == null:
 		return
@@ -765,6 +771,11 @@ func _build_interface() -> void:
 	open_area_button.tooltip_text = "Open this area • Enter or double-click it on the map"
 	open_area_button.pressed.connect(func(): _navigate_to(selected_jurisdiction_id))
 	inspector_controls.add_child(open_area_button)
+	summaries = AreaSummaries.new()
+	summary_panel = SummaryPanel.new()
+	summary_panel.summaries = summaries
+	summary_panel.visible = false
+	inspector_controls.add_child(summary_panel)
 	inspector = RichTextLabel.new()
 	inspector.bbcode_enabled = true
 	inspector.selection_enabled = true
@@ -907,10 +918,8 @@ func _set_speed(level: int) -> void:
 	_apply_speed()
 
 
+## Every speed is available at every level; the simulation picks its own detail.
 func _speed_limit() -> int:
-	if region != null and selected_jurisdiction_id >= 0 and selected_jurisdiction_id < region.jurisdictions.size():
-		if region.jurisdictions[selected_jurisdiction_id].kind not in ["State", "Region"]:
-			return 0
 	return SPEED_PRESETS.size() - 1
 
 
@@ -932,7 +941,7 @@ func _show_speed_state() -> void:
 		for level in range(SPEED_PRESETS.size()):
 			if SPEED_PRESETS[level][0] == simulation_mode:
 				speed_level = level
-	speed_controls.show_state(playing, speed_level, _speed_limit(), SPEED_LIMIT_REASON)
+	speed_controls.show_state(playing, speed_level, _speed_limit())
 
 
 func _open_main_menu() -> void:
@@ -988,10 +997,6 @@ func _on_mode_selected(index: int) -> void:
 		return
 	if index < 0 or index > MultiScaleTraffic.DAY:
 		return
-	if index >= MultiScaleTraffic.HOUR and region != null and selected_jurisdiction_id >= 0:
-		if region.jurisdictions[selected_jurisdiction_id].kind not in ["State", "Region"]:
-			mode_selector.select(simulation_mode)
-			return
 	var old_mode: int = simulation_mode
 	if old_mode != index:
 		simulation_credit = 0.0
@@ -1009,7 +1014,7 @@ func _on_mode_selected(index: int) -> void:
 	if region != null and traffic_state != null:
 		if traffic_state.unix_seconds < (traffic_state.day_key + 1) * 86400:
 			MultiScaleTraffic.change_mode(region, flow_profile, traffic_state, old_mode, index)
-		map_view.set_detail_level("Neighborhood" if index <= MultiScaleTraffic.MINUTE else ("Region" if index == MultiScaleTraffic.HOUR else "State"))
+		map_view.set_detail_level(_map_detail_level())
 		map_view.queue_redraw()
 	_on_speed_selected(pace_index)
 	if simulation_mode == MultiScaleTraffic.DAY and traffic_state != null:
@@ -1085,10 +1090,7 @@ func _on_jurisdiction_selected(area_id: int, show_panel: bool = true) -> void:
 	open_area_button.visible = enterable
 	if enterable:
 		open_area_button.text = "Open %s  ›" % area.name
-	var local_scope: bool = area.kind not in ["State", "Region"]
-	mode_selector.set_item_disabled(MultiScaleTraffic.HOUR, local_scope)
-	mode_selector.set_item_disabled(MultiScaleTraffic.DAY, local_scope)
-	_apply_speed()
+	summary_panel.show_area(area_id)
 	_cancel_road_preview()
 	selected_road_link_id = -1
 	_refresh_toll_controls()
@@ -1404,7 +1406,7 @@ func _apply_generated_region(result: Dictionary) -> void:
 	map_view.set_region(region)
 	map_view.selected_local_street = Vector2i(-1, -1)
 	map_view.set_map_mode("Roads")
-	map_view.set_detail_level("Neighborhood" if simulation_mode <= MultiScaleTraffic.MINUTE else ("Region" if simulation_mode == MultiScaleTraffic.HOUR else "State"))
+	map_view.set_detail_level(_map_detail_level())
 	map_mode_selector.select(0)
 	road_tool_selector.select(0)
 	road_build_button.text = "Build"
@@ -1421,6 +1423,8 @@ func _apply_generated_region(result: Dictionary) -> void:
 	hud.hide_inspector()
 	levels.reset()
 	undo_stack.clear()
+	summaries.clear()
+	last_day_traffic_profile = null
 	_navigate_to(0, false)
 	_sync_clock_view()
 	playing = true
@@ -3084,6 +3088,8 @@ func _navigate_to(area_id: int, animate: bool = true) -> void:
 		map_view.pan_bounds = bounds.grow(maxf(bounds.size.x, bounds.size.y) * 0.15)
 		map_view.focus_bounds(bounds, animate)
 	_on_jurisdiction_selected(area_id, false)
+	if map_view.detail_level != _map_detail_level():
+		map_view.set_detail_level(_map_detail_level())
 	var tools: Array = LEVEL_TOOLS[levels.level()]
 	hud.set_sections(tools[0])
 	hud.set_tools(tools[1])
@@ -3168,8 +3174,12 @@ func _on_area_hovered(area_id: int, screen_position: Vector2) -> void:
 			kind_text = "City  •  %s" % region.jurisdictions[county].name
 		var relation: String = "Neighboring " if region.jurisdictions[area_id].kind == levels.level() else ""
 		var developed: bool = levels.is_developed(area_id)
+		var figures_text: String = "%s people  •  %s jobs" % [_compact_count(totals["population"]), _compact_count(totals["jobs"])] if developed else "Undeveloped municipality"
+		var figures: Dictionary = summaries.figures_for(area_id)
+		if developed and not figures.is_empty() and float(figures.commute_minutes) > 0.0:
+			figures_text += "\n%d%% car  •  %d%% transit  •  %d%% walk/bike\n%d min average commute" % [roundi(figures.car_share * 100.0), roundi(figures.transit_share * 100.0), roundi(figures.active_share * 100.0), roundi(figures.commute_minutes)]
 		hover_card.set_meta("content", [area.name, relation + kind_text,
-			"%s people  •  %s jobs" % [_compact_count(totals["population"]), _compact_count(totals["jobs"])] if developed else "Undeveloped municipality",
+			figures_text,
 			"Double-click to open" if levels.can_enter(area_id) else ""])
 	var content: Array = hover_card.get_meta("content")
 	hover_card.show_at(screen_position, content[0], content[1], content[2], content[3])
@@ -3248,3 +3258,27 @@ func _refresh_undo_button() -> void:
 	var busy: bool = road_rebuild_thread != null
 	hud.undo_button.disabled = not undo_stack.can_undo() or busy
 	hud.undo_button.tooltip_text = ("Undo: %s  •  Ctrl+Z\nAvailable until midnight" % undo_stack.peek_label()) if undo_stack.can_undo() else "Nothing to undo"
+
+
+# --- Area summaries -----------------------------------------------------------
+
+## Records each area's figures once per day. Road use comes from the day that just
+## finished (the new day's profile has no peak hours yet).
+func _record_area_summaries() -> void:
+	if region == null or traffic_state == null:
+		return
+	if traffic_state.day_key != summaries.last_day_key:
+		var finished_profile = last_day_traffic_profile if last_day_traffic_profile != null else traffic_profile
+		summaries.record(region, flow_profile, finished_profile, traffic_state.day_key)
+		if selected_jurisdiction_id >= 0:
+			summary_panel.show_area(selected_jurisdiction_id)
+		hover_card_area_id = -1
+	last_day_traffic_profile = traffic_profile
+
+
+## Map detail follows the level being viewed: local levels always draw individual
+## roads, while State and Region keep the overview that matches the game speed.
+func _map_detail_level() -> String:
+	if region != null and levels.level() in ["City", "Neighborhood"]:
+		return "Neighborhood"
+	return "Neighborhood" if simulation_mode <= MultiScaleTraffic.MINUTE else ("Region" if simulation_mode == MultiScaleTraffic.HOUR else "State")

@@ -55,7 +55,18 @@ func _run() -> void:
 	main._navigate_to(neighborhood_id)
 	await _settle()
 	_check(levels.level() == "Neighborhood" and levels.path().size() == 4, "a neighborhood is the deepest level")
-	_check(main.speed_level == 0, "local levels use the detailed speed")
+	_check(main.summary_panel.visible, "the inspector shows the area's key figures")
+	# Every speed works at a local level; the map keeps drawing individual roads.
+	main._set_speed(2)
+	_check(main.speed_level == 2 and main.map_view.detail_level == "Neighborhood", "very fast speed runs inside a neighborhood")
+	var start_day: int = main.traffic_state.day_key
+	var deadline: int = Time.get_ticks_msec() + 60000
+	while main.traffic_state.day_key == start_day and Time.get_ticks_msec() < deadline:
+		await process_frame
+	_check(main.traffic_state.day_key > start_day and main.summaries.last_day_key == main.traffic_state.day_key, "days pass at very fast speed and summaries record them")
+	_check(main.summaries.series_for(levels.area_id, "population").size() >= 2, "summaries keep a daily history")
+	main._set_speed(0)
+	main.playing = false
 	await _capture(main, "level_neighborhood")
 
 	# Zoom-through: repeated wheel steps past the limit change level.

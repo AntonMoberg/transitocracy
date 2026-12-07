@@ -1,6 +1,6 @@
 # Transitocracy: level-based views and UX overhaul
 
-Status: Phase 0 and Phase 1 implemented on the `levels` branch · Author: planning session, 2026-12-07
+Status: Phase 0, Phase 1 and Phase 2a (mode choice, area summaries, all speeds at every level) implemented on the `levels` branch; Phase 2b (gateway-linked layers, removing the four internal simulation modes) pending · Author: planning session, 2026-12-07
 
 ## 1. Goal
 

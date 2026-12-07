@@ -6,6 +6,7 @@ const RoadTrafficProfile = preload("res://scripts/simulation/road_traffic_profil
 const FiscalCalculator = preload("res://scripts/simulation/fiscal_calculator.gd")
 const CompactTrafficCalculator = preload("res://scripts/simulation/compact_traffic_calculator.gd")
 const LocalStreetTraffic = preload("res://scripts/simulation/local_street_traffic.gd")
+const ModeChoice = preload("res://scripts/simulation/mode_choice.gd")
 
 const SECOND = 0
 const MINUTE = 1
@@ -504,6 +505,7 @@ static func _build_hour_demand(region, flow_profile, hour: int) -> Dictionary:
 		row.resize(region_count)
 		planning_region.append(row)
 	var fiscal: Dictionary = {"shopping": {}, "city_parking": {}, "neighborhood_parking": {}}
+	var parking_fees: PackedFloat32Array = ModeChoice.parking_fees_by_neighborhood(region)
 	for origin in range(neighborhood_count):
 		var home = region.neighborhoods[origin]
 		for destination in range(neighborhood_count):
@@ -520,7 +522,7 @@ static func _build_hour_demand(region, flow_profile, hour: int) -> Dictionary:
 				continue
 			var destination_neighborhood = region.neighborhoods[destination]
 			var distance: float = home.position_km.distance_to(destination_neighborhood.position_km)
-			var share: float = clampf(0.20 + 0.035 * distance, 0.20, 0.90)
+			var share: float = ModeChoice.car_share(distance, parking_fees[destination])
 			var cars: float = share * (work / 1.2 + shop / 1.5 + social / 1.8)
 			var detailed_row: PackedFloat32Array = detailed[origin]
 			detailed_row[destination] = cars

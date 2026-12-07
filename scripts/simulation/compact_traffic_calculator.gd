@@ -4,6 +4,7 @@ const RoadGraph = preload("res://scripts/simulation/road_graph.gd")
 const FlowProfile = preload("res://scripts/simulation/flow_profile.gd")
 const FiscalCalculator = preload("res://scripts/simulation/fiscal_calculator.gd")
 const UrbanRouting = preload("res://scripts/simulation/urban_routing.gd")
+const ModeChoice = preload("res://scripts/simulation/mode_choice.gd")
 
 
 static func prepare_routes(region, state, previous_state = null) -> void:
@@ -67,6 +68,7 @@ static func build_hour(region, profile, state, mode: int, hour: int) -> void:
 	var social_back: float = 1.0 / 24.0 if hour == 24 else social_curves["back"][hour]
 	var centers := PackedVector2Array()
 	centers.resize(group_count)
+	var parking_fees: PackedFloat32Array = PackedFloat32Array() if region_mode else ModeChoice.parking_fees_by_city(region)
 	for _group_id in range(group_count):
 		var row := PackedFloat32Array()
 		row.resize(group_count)
@@ -86,7 +88,7 @@ static func build_hour(region, profile, state, mode: int, hour: int) -> void:
 			if work + shopping + social < 0.00001:
 				continue
 			var distance: float = centers[origin_group].distance_to(centers[destination_group])
-			var car_share: float = clampf(0.20 + 0.035 * distance, 0.20, 0.90)
+			var car_share: float = ModeChoice.car_share(distance, 0.0 if region_mode else parking_fees[destination_group])
 			grouped_origin[destination_group] = car_share * (work / 1.2 + shopping / 1.5 + social / 1.8)
 	_record_stage(state, "group_demand", stage_start)
 	stage_start = Time.get_ticks_usec()
