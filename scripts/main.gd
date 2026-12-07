@@ -31,6 +31,23 @@ const RoadTrafficSummary = preload("res://scripts/simulation/road_traffic_summar
 const RoadRouteBuilder = preload("res://scripts/simulation/road_route_builder.gd")
 const MainMenu = preload("res://scripts/ui/main_menu.gd")
 const SpeedControls = preload("res://scripts/ui/speed_controls.gd")
+const LevelStack = preload("res://scripts/levels/level_stack.gd")
+const Breadcrumb = preload("res://scripts/ui/breadcrumb.gd")
+const Minimap = preload("res://scripts/ui/minimap.gd")
+const HoverCard = preload("res://scripts/ui/hover_card.gd")
+const FocusMask = preload("res://scripts/ui/focus_mask.gd")
+const UndoStack = preload("res://scripts/game/undo_stack.gd")
+const UndoRebuild = preload("res://scripts/simulation/undo_rebuild.gd")
+## Toolbar sections and road/planning tool indices offered at each level.
+## Tools: 1 Arterial, 2 Highway, 3 Growth corridor, 4 Rail corridor, 5 Station site,
+## 6 Junction, 7 Interchange, 8 Widen, 9 Demolish.
+const LEVEL_TOOLS = {
+	"State": [["Map", "Statistics"], []],
+	"Region": [["Roads", "Planning", "Map", "Statistics"], [1, 2, 3, 4, 5, 6, 7, 8, 9]],
+	"City": [["Roads", "Zoning", "Planning", "Map", "Statistics"], [1, 3, 5, 6, 8, 9]],
+	"Neighborhood": [["Roads", "Zoning", "Map", "Statistics"], [6, 8, 9]],
+}
+const ZOOM_THROUGH_STEPS = 3
 ## Game speeds as (simulation mode, pace index). The mode is chosen for the player.
 const SPEED_PRESETS = [[MultiScaleTraffic.MINUTE, 1], [MultiScaleTraffic.HOUR, 0], [MultiScaleTraffic.DAY, 0]]
 const SPEED_LIMIT_REASON = "Faster speeds summarize traffic by region.\nSelect a region or the whole state to use them."
@@ -79,6 +96,20 @@ var measured_rate: float = 0.0
 var map_view
 var hud
 var flow_timeline
+var levels
+var breadcrumb
+var minimap
+var hover_card
+var focus_mask
+var undo_stack
+var open_area_button: Button
+var recording_undo := true
+var pending_undo_label := ""
+var zoom_limit_direction := ""
+var zoom_limit_count := 0
+var zoom_limit_last_msec := 0
+var navigation_cooldown_until_msec := 0
+var hover_card_area_id := -1
 var main_menu
 var speed_controls
 var world_info_label: Label
@@ -227,6 +258,7 @@ func _process(delta: float) -> void:
 	if pending_inspector_refresh:
 		pending_inspector_refresh = false
 		_refresh_inspector(false)
+	_refresh_undo_button()
 	if simulation_mode == MultiScaleTraffic.DAY and traffic_state != null:
 		_ensure_week_worker()
 		_poll_week_worker()
@@ -332,6 +364,12 @@ func _input(event: InputEvent) -> void:
 	if not event is InputEventKey:
 		return
 	var key_event := event as InputEventKey
+	if key_event.pressed and not key_event.echo and key_event.keycode == KEY_Z and (key_event.ctrl_pressed or key_event.meta_pressed):
+		var focus := get_viewport().gui_get_focus_owner()
+		if not (focus is LineEdit or focus is TextEdit):
+			_undo()
+			get_viewport().set_input_as_handled()
+		return
 	if not key_event.pressed or key_event.echo or key_event.ctrl_pressed or key_event.alt_pressed or key_event.meta_pressed:
 		return
 	var focused_control := get_viewport().gui_get_focus_owner()
@@ -348,6 +386,11 @@ func _input(event: InputEvent) -> void:
 			_set_speed(2)
 		KEY_ESCAPE:
 			_dismiss_hud()
+		KEY_BACKSPACE:
+			_navigate_up()
+		KEY_ENTER, KEY_KP_ENTER:
+			if region != null and selected_jurisdiction_id != levels.area_id and levels.can_enter(selected_jurisdiction_id):
+				_navigate_to(selected_jurisdiction_id)
 		_:
 			return
 	get_viewport().set_input_as_handled()
@@ -374,6 +417,27 @@ func _build_interface() -> void:
 	add_child(hud)
 	hud.section_selected.connect(_on_hud_section)
 	hud.safe_area_changed.connect(map_view.set_hud_insets)
+	levels = LevelStack.new()
+	levels.host = self
+	undo_stack = UndoStack.new()
+	breadcrumb = Breadcrumb.new()
+	breadcrumb.levels = levels
+	breadcrumb.area_chosen.connect(_navigate_to)
+	minimap = Minimap.new()
+	minimap.levels = levels
+	minimap.map = map_view
+	minimap.point_chosen.connect(_on_minimap_point)
+	hover_card = HoverCard.new()
+	hud.attach_navigation(breadcrumb, minimap, hover_card)
+	focus_mask = FocusMask.new()
+	focus_mask.map = map_view
+	map_view.add_child(focus_mask)
+	map_view.area_resolver = func(point: Vector2) -> int: return levels.area_at(point) if region != null else -1
+	map_view.jurisdiction_activated.connect(_on_area_activated)
+	map_view.area_hovered.connect(_on_area_hovered)
+	map_view.zoom_out_limit.connect(_on_zoom_limit.bind("out", Vector2.ZERO))
+	map_view.zoom_in_limit.connect(func(position: Vector2): _on_zoom_limit("in", position))
+	hud.undo_button.pressed.connect(_undo)
 	hud.funds_button.pressed.connect(func(): _on_jurisdiction_selected(selected_jurisdiction_id))
 	main_menu = MainMenu.new()
 	add_child(main_menu)
@@ -696,6 +760,11 @@ func _build_interface() -> void:
 	policy_input.value_changed.connect(_on_policy_changed)
 	jurisdiction_policy_controls.add_child(policy_input)
 	inspector_controls.add_child(HSeparator.new())
+	open_area_button = Button.new()
+	open_area_button.visible = false
+	open_area_button.tooltip_text = "Open this area • Enter or double-click it on the map"
+	open_area_button.pressed.connect(func(): _navigate_to(selected_jurisdiction_id))
+	inspector_controls.add_child(open_area_button)
 	inspector = RichTextLabel.new()
 	inspector.bbcode_enabled = true
 	inspector.selection_enabled = true
@@ -718,12 +787,12 @@ func _build_interface() -> void:
 func _build_hud_map_controls() -> void:
 	var navigation := HBoxContainer.new()
 	hud.slots.Map.add_child(navigation)
-	for title in ["−","+","Fit state"]:
+	for title in ["−","+","Fit view"]:
 		var button := Button.new()
 		button.text = title
 		button.focus_mode = Control.FOCUS_NONE
 		button.pressed.connect(func():
-			if title=="Fit state": map_view.reset_view()
+			if title=="Fit view": _navigate_to(levels.area_id)
 			else: map_view.zoom_by(1.6 if title=="+" else .625))
 		navigation.add_child(button)
 	var layers := HFlowContainer.new()
@@ -751,8 +820,12 @@ func _build_hud_map_controls() -> void:
 func _on_hud_section(value: String) -> void:
 	_on_map_mode_selected(2 if value=="Zoning" else 0)
 	_on_road_tool_selected(0)
-	if value=="Roads": _on_road_tool_selected(1)
-	elif value=="Planning": _on_road_tool_selected(3)
+	var available: Array = LEVEL_TOOLS.get(levels.level() if region != null else "State", [[], []])[1]
+	if value in ["Roads", "Planning"]:
+		for index in ([1, 2, 6, 7, 8, 9] if value == "Roads" else [3, 4, 5]):
+			if index in available or region == null:
+				_on_road_tool_selected(index)
+				break
 	elif value=="Statistics": hud.hide_inspector()
 
 
@@ -780,6 +853,8 @@ func _dismiss_hud() -> void:
 		hud.select_section("")
 	elif hud.inspector_panel.visible:
 		hud.hide_inspector()
+	elif region != null and levels.parent_area() >= 0:
+		_navigate_up()
 	else:
 		hud.select_section("Menu")
 
@@ -979,6 +1054,9 @@ func _on_tax_changed(value: float) -> void:
 	if _region_snapshot_busy():
 		deferred_region_edits.append(Callable(self, "_on_tax_changed").bind(value))
 		return
+	_record_setting_undo("State income tax", "policy:0:income_tax_rate", _pending_value(0, -1, "income_tax_rate"), func(old: float):
+		tax_input.set_value_no_signal(old * 100.0)
+		_on_tax_changed(old * 100.0))
 	_discard_pending_day()
 	FiscalCalculator.queue_policy(region, 0, "income_tax_rate", value / 100.0, calendar_clock.unix_seconds)
 	_invalidate_traffic_forecast()
@@ -987,7 +1065,11 @@ func _on_tax_changed(value: float) -> void:
 	_refresh_inspector(false)
 
 
-func _on_jurisdiction_selected(area_id: int) -> void:
+func _on_jurisdiction_selected(area_id: int, show_panel: bool = true) -> void:
+	if not show_panel:
+		_on_jurisdiction_selected(area_id)
+		hud.hide_inspector()
+		return
 	hud.show_inspector()
 	if region == null or area_id < 0 or area_id >= region.jurisdictions.size():
 		return
@@ -999,6 +1081,10 @@ func _on_jurisdiction_selected(area_id: int) -> void:
 	selected_jurisdiction_id = area_id
 	var area = region.jurisdictions[area_id]
 	_refresh_growth_policy_controls()
+	var enterable: bool = area_id != levels.area_id and levels.can_enter(area_id)
+	open_area_button.visible = enterable
+	if enterable:
+		open_area_button.text = "Open %s  ›" % area.name
 	var local_scope: bool = area.kind not in ["State", "Region"]
 	mode_selector.set_item_disabled(MultiScaleTraffic.HOUR, local_scope)
 	mode_selector.set_item_disabled(MultiScaleTraffic.DAY, local_scope)
@@ -1068,6 +1154,9 @@ func _on_policy_changed(value: float) -> void:
 
 
 func _apply_specific_policy(area_id: int, property_name: String, policy_value: float) -> void:
+	_record_setting_undo("%s %s" % [region.jurisdictions[area_id].name, property_name.replace("_", " ")], "policy:%d:%s" % [area_id, property_name], _pending_value(area_id, -1, property_name), func(old: float):
+		_apply_specific_policy(area_id, property_name, old)
+		if selected_jurisdiction_id == area_id: _on_policy_selected(policy_selector.selected))
 	_discard_pending_day()
 	FiscalCalculator.queue_policy(region, area_id, property_name, policy_value, calendar_clock.unix_seconds)
 	_invalidate_traffic_forecast()
@@ -1135,7 +1224,10 @@ func _on_inspector_meta_clicked(meta: Variant) -> void:
 		return
 	var id_text: String = link.trim_prefix("jurisdiction:")
 	if id_text.is_valid_int():
-		_on_jurisdiction_selected(int(id_text))
+		if levels.can_enter(int(id_text)):
+			_navigate_to(int(id_text))
+		else:
+			_on_jurisdiction_selected(int(id_text))
 
 
 func _show_jurisdiction_inspector(reset_scroll: bool = true) -> void:
@@ -1327,6 +1419,9 @@ func _apply_generated_region(result: Dictionary) -> void:
 	_on_jurisdiction_selected(0)
 	hud.select_section("",false)
 	hud.hide_inspector()
+	levels.reset()
+	undo_stack.clear()
+	_navigate_to(0, false)
 	_sync_clock_view()
 	playing = true
 	world_info_label.text = "%s  •  seed %d  •  %s" % [region.state_name, region.generation_seed, map_size_selector.get_item_text(map_size_selector.selected).get_slice(" · ", 0)]
@@ -2627,6 +2722,12 @@ func _poll_road_rebuild() -> void:
 		if result.edit_outcome.has("components_after"):
 			selected_road_link_id=-1
 			map_view.set_selected_road_link(-1)
+	var edit_kind: String = result.get("edit_kind","")
+	if edit_kind in ["road", "parks", "approval", "approvals"]:
+		undo_stack.push_region(_edit_label(result), old_data["region"], traffic_state.day_key)
+	if levels.area_id >= region.jurisdictions.size():
+		levels.reset()
+	_refresh_navigation()
 	if result.get("edit_kind","")=="approval": zoning_status_label.text="Development updated."
 	if result.get("edit_kind","")=="approvals":
 		zoning_tool_message="%d projects approved. %s"%[result.edit_outcome.approved,result.edit_outcome.reason]
@@ -2649,6 +2750,10 @@ func _poll_road_rebuild() -> void:
 		elif result.edit_outcome.has("project"):
 			var project=result.edit_outcome.project
 			road_status_label.text="%s funded. Opens in %d days."%[project.kind,project.days_remaining(_current_day_key())]
+	if edit_kind == "undo":
+		road_status_label.text = "Undid: %s" % pending_undo_label
+		zoning_status_label.text = road_status_label.text
+		pending_undo_label = ""
 	map_view.queue_redraw()
 	last_road_rebuild_publish_us=Time.get_ticks_usec()-publish_started
 
@@ -2767,6 +2872,9 @@ func _on_toll_changed(property_name: String, value: float) -> void:
 
 
 func _apply_specific_toll(link_id: int, property_name: String, value: float) -> void:
+	_record_setting_undo("Road toll", "toll:%d:%s" % [link_id, property_name], _pending_value(-1, link_id, property_name), func(old: float):
+		_apply_specific_toll(link_id, property_name, old)
+		_refresh_toll_controls())
 	_discard_pending_day()
 	FiscalCalculator.queue_toll(region, link_id, property_name, value, calendar_clock.unix_seconds)
 	_invalidate_traffic_forecast()
@@ -2945,3 +3053,198 @@ func _apply_park_packet(packet:Dictionary) -> void:
 		deferred_region_edits.append(_apply_park_packet.bind(packet))
 		return
 	_start_region_edit({"kind":"parks","preview":packet})
+
+
+# --- Level navigation -------------------------------------------------------
+
+func _navigate_to(area_id: int, animate: bool = true) -> void:
+	if region == null or area_id < 0 or area_id >= region.jurisdictions.size():
+		return
+	if area_id != 0 and not levels.can_enter(area_id):
+		return
+	levels.area_id = area_id
+	var area = region.jurisdictions[area_id]
+	hover_card.hide()
+	hover_card_area_id = -1
+	navigation_cooldown_until_msec = Time.get_ticks_msec() + 450
+	zoom_limit_count = 0
+	focus_mask.show_area(area)
+	var bounds: Rect2 = _focus_bounds(area)
+	if area.kind == "State":
+		# The whole-state view keeps the map's native framing (zoom 1), which its
+		# label layout and static bakes are tuned for.
+		map_view.zoom_min = 1.0
+		map_view.zoom_max = levels.zoom_range()
+		map_view.pan_bounds = bounds.grow(maxf(bounds.size.x, bounds.size.y) * 0.15)
+		map_view.focus_bounds(bounds, animate, 0.35, 1.0)
+	else:
+		var fit: float = map_view.fit_zoom(bounds)
+		map_view.zoom_min = maxf(1.0, fit * 0.85)
+		map_view.zoom_max = fit * levels.zoom_range()
+		map_view.pan_bounds = bounds.grow(maxf(bounds.size.x, bounds.size.y) * 0.15)
+		map_view.focus_bounds(bounds, animate)
+	_on_jurisdiction_selected(area_id, false)
+	var tools: Array = LEVEL_TOOLS[levels.level()]
+	hud.set_sections(tools[0])
+	hud.set_tools(tools[1])
+	if road_tool_selector.selected > 0 and road_tool_selector.selected not in tools[1]:
+		_on_road_tool_selected(0)
+		hud.mark_tool(0)
+	_refresh_navigation()
+
+
+## What a level frames: a city's built-up neighborhoods rather than its whole
+## (mostly rural) municipal territory; other levels frame their full area.
+func _focus_bounds(area) -> Rect2:
+	if area.kind != "City":
+		return area.bounds_km
+	var developed := Rect2()
+	for child_id in levels.children(area.id):
+		var child_bounds: Rect2 = region.jurisdictions[child_id].bounds_km
+		developed = child_bounds if not developed.has_area() else developed.merge(child_bounds)
+	if not developed.has_area():
+		return area.bounds_km
+	return developed.grow(maxf(1.5, maxf(developed.size.x, developed.size.y) * 0.25))
+
+
+func _navigate_up() -> void:
+	if region != null and levels.parent_area() >= 0:
+		_navigate_to(levels.parent_area())
+
+
+func _refresh_navigation() -> void:
+	breadcrumb.refresh()
+	minimap.refresh()
+	focus_mask.show_area(levels.area())
+
+
+func _on_area_activated(area_id: int) -> void:
+	if area_id != levels.area_id and levels.can_enter(area_id):
+		_navigate_to(area_id)
+
+
+## Wheel or pinch beyond a level's zoom range moves to the next level after a few
+## consecutive steps, so a single overshoot doesn't change level by accident.
+func _on_zoom_limit(direction: String, screen_position: Vector2) -> void:
+	var now := Time.get_ticks_msec()
+	if region == null or now < navigation_cooldown_until_msec:
+		return
+	if direction != zoom_limit_direction or now - zoom_limit_last_msec > 600:
+		zoom_limit_count = 0
+	zoom_limit_direction = direction
+	zoom_limit_last_msec = now
+	zoom_limit_count += 1
+	if zoom_limit_count < ZOOM_THROUGH_STEPS:
+		return
+	zoom_limit_count = 0
+	if direction == "out":
+		_navigate_up()
+		return
+	var target: int = levels.area_at(map_view._screen_to_world(screen_position))
+	if target >= 0 and target != levels.area_id and region.jurisdictions[target].kind == levels.child_kind() and levels.can_enter(target):
+		_navigate_to(target)
+
+
+func _on_minimap_point(world_point: Vector2) -> void:
+	var kind: String = "Region" if levels.level() == "State" else levels.level()
+	var target: int = levels.area_of_kind_at(world_point, kind)
+	if target >= 0 and levels.can_enter(target):
+		_navigate_to(target)
+
+
+func _on_area_hovered(area_id: int, screen_position: Vector2) -> void:
+	var drawing: bool = road_tool_selector.selected > 0 or not map_view.park_mode.is_empty()
+	if region == null or area_id < 0 or area_id == levels.area_id or drawing:
+		hover_card.hide()
+		hover_card_area_id = -1
+		return
+	var area = region.jurisdictions[area_id]
+	if area_id != hover_card_area_id:
+		hover_card_area_id = area_id
+		var totals: Dictionary = region.get_jurisdiction_totals(area_id)
+		var kind_text: String = area.kind
+		var county: int = levels.ancestor_of_kind(area.parent_id, "County")
+		if area.kind == "City" and county >= 0:
+			kind_text = "City  •  %s" % region.jurisdictions[county].name
+		var relation: String = "Neighboring " if region.jurisdictions[area_id].kind == levels.level() else ""
+		var developed: bool = levels.is_developed(area_id)
+		hover_card.set_meta("content", [area.name, relation + kind_text,
+			"%s people  •  %s jobs" % [_compact_count(totals["population"]), _compact_count(totals["jobs"])] if developed else "Undeveloped municipality",
+			"Double-click to open" if levels.can_enter(area_id) else ""])
+	var content: Array = hover_card.get_meta("content")
+	hover_card.show_at(screen_position, content[0], content[1], content[2], content[3])
+
+
+# --- Undo -------------------------------------------------------------------
+
+func _edit_label(result: Dictionary) -> String:
+	var outcome: Dictionary = result.get("edit_outcome", {})
+	match result.get("edit_kind", ""):
+		"road":
+			if outcome.has("components_after"):
+				return "Demolish road"
+			if outcome.has("project"):
+				return "Fund %s" % str(outcome.project.kind).to_lower()
+			return "Road change"
+		"parks":
+			return "Park changes"
+		"approvals":
+			return "Approve %d projects" % int(outcome.get("approved", 0))
+	return "Development change"
+
+
+## Value a policy or toll has after already-queued changes, i.e. what undo restores.
+func _pending_value(area_id: int, link_id: int, property_name: String) -> float:
+	for index in range(region.pending_policy_changes.size() - 1, -1, -1):
+		var pending: Dictionary = region.pending_policy_changes[index]
+		if pending["property"] == property_name and int(pending.get("jurisdiction_id", -1)) == area_id and int(pending.get("link_id", -1)) == link_id:
+			return float(pending["value"])
+	if link_id >= 0:
+		for link in region.road_links:
+			if link.id == link_id:
+				return float(link.get(property_name))
+		return 0.0
+	return float(region.jurisdictions[area_id].get(property_name))
+
+
+## Records an inverse for a setting change. Repeated nudges of the same setting
+## (spin box arrows) merge into one entry that restores the value before the first.
+func _record_setting_undo(label: String, key: String, old_value: float, restore: Callable) -> void:
+	if not recording_undo or traffic_state == null:
+		return
+	if undo_stack.can_undo() and undo_stack.entries.back().get("key", "") == key:
+		return
+	undo_stack.push_action(label, restore.bind(old_value), traffic_state.day_key)
+	undo_stack.entries.back()["key"] = key
+
+
+func _undo() -> void:
+	if region == null or not undo_stack.can_undo() or road_rebuild_thread != null or _region_snapshot_busy():
+		return
+	var entry: Dictionary = undo_stack.pop()
+	if entry.has("undo"):
+		recording_undo = false
+		entry.undo.call()
+		recording_undo = true
+		road_status_label.text = "Undid: %s" % entry.label
+		_refresh_inspector(false)
+		return
+	var worker := Thread.new()
+	if worker.start(Callable(UndoRebuild, "restore").bind(entry.region, traffic_state, calendar_clock.unix_seconds, flow_profile), Thread.PRIORITY_NORMAL) != OK:
+		undo_stack.entries.append(entry)
+		return
+	pending_undo_label = entry.label
+	road_rebuild_thread = worker
+	discard_road_rebuild = false
+	_discard_pending_day()
+	road_status_label.text = "Undoing %s…" % entry.label
+
+
+func _refresh_undo_button() -> void:
+	if undo_stack == null or hud == null:
+		return
+	if traffic_state != null:
+		undo_stack.expire(traffic_state.day_key)
+	var busy: bool = road_rebuild_thread != null
+	hud.undo_button.disabled = not undo_stack.can_undo() or busy
+	hud.undo_button.tooltip_text = ("Undo: %s  •  Ctrl+Z\nAvailable until midnight" % undo_stack.peek_label()) if undo_stack.can_undo() else "Nothing to undo"

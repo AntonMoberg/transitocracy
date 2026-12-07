@@ -25,6 +25,10 @@ var section_buttons: Dictionary = {}
 var tool_buttons: Dictionary = {}
 var map_buttons: Dictionary = {}
 var trips_toggle: CheckButton
+var undo_button: Button
+var breadcrumb: Control
+var minimap: Control
+var hover_card: Control
 
 
 class Glyph extends Control:
@@ -160,6 +164,12 @@ func _build_footer() -> void:
 	funds_button.clip_text = true
 	funds_button.focus_mode = Control.FOCUS_NONE
 	status_slot.add_child(funds_button)
+	undo_button = Button.new()
+	undo_button.text = "Undo"
+	undo_button.focus_mode = Control.FOCUS_NONE
+	undo_button.disabled = true
+	undo_button.tooltip_text = "Nothing to undo"
+	row.add_child(undo_button)
 	var menu := Button.new()
 	menu.text = "Menu"
 	menu.focus_mode = Control.FOCUS_NONE
@@ -221,6 +231,31 @@ func _heading(title: String, close: Callable) -> HBoxContainer:
 	return row
 
 
+## Places the level navigation widgets (breadcrumb, minimap, hover card) on the HUD.
+func attach_navigation(crumbs: Control, overview: Control, card: Control) -> void:
+	breadcrumb = crumbs
+	minimap = overview
+	hover_card = card
+	for widget in [crumbs, overview, card]:
+		add_child(widget)
+	crumbs.resized.connect(_layout)
+	_layout()
+
+
+## Shows only the toolbar sections that belong to the current level.
+func set_sections(available: Array) -> void:
+	for key in section_buttons:
+		if key != "Menu":
+			section_buttons[key].visible = key in available
+	if not section.is_empty() and section != "Menu" and section not in available:
+		select_section("")
+
+
+func set_tools(available: Array) -> void:
+	for key in tool_buttons:
+		tool_buttons[key].visible = key in available
+
+
 func add_tool(title: String, index: int, group: String, callback: Callable) -> void:
 	if not slots.has(group+"Tools"):
 		var flow := HFlowContainer.new()
@@ -276,4 +311,11 @@ func _layout() -> void:
 		drawers[key].size = Vector2(width,height)
 	var bottom: float = FOOTER_HEIGHT+12
 	if not section.is_empty() and section!="Menu": bottom += drawers[section].size.y+12
-	safe_area_changed.emit(Vector4(12,12,inspector_width+24 if inspector_panel.visible else 12.0,bottom))
+	var top := 12.0
+	if breadcrumb != null:
+		breadcrumb.position = Vector2(12, 12)
+		top += breadcrumb.size.y + 8
+	if minimap != null:
+		minimap.position = Vector2(12, size.y - FOOTER_HEIGHT - 12 - minimap.size.y)
+		minimap.visible = section.is_empty() or section == "Menu"
+	safe_area_changed.emit(Vector4(12,top,inspector_width+24 if inspector_panel.visible else 12.0,bottom))

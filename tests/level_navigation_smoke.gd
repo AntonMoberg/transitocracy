@@ -1,0 +1,148 @@
+extends SceneTree
+## Level navigation (State › Region › City › Neighborhood), zoom-through, hover cards and undo.
+## Run with a graphical renderer to also save screenshots of each level.
+
+const UiFixture = preload("res://tests/ui_fixture.gd")
+const RoadPlanner = preload("res://scripts/simulation/road_planner.gd")
+var failures := 0
+
+
+func _initialize() -> void:
+	call_deferred("_run")
+
+
+func _run() -> void:
+	root.size = Vector2i(1920, 1080)
+	var main = await UiFixture.attach_small(self)
+	main.playing = false
+	var levels = main.levels
+	var map = main.map_view
+	_check(levels.level() == "State" and levels.path() == [0], "a new state opens at the State level")
+	_check(not main.focus_mask.visible, "the State level has no outside-area fade")
+	_check(not main.hud.section_buttons.Roads.visible and main.hud.section_buttons.Map.visible, "State level offers map tools only")
+	await _capture(main, "level_state")
+
+	var regions: Array[int] = levels.children(0)
+	_check(not regions.is_empty(), "the state lists enterable regions")
+	var region_id: int = _populated(main, regions)
+	map.jurisdiction_activated.emit(region_id)
+	await _settle()
+	_check(levels.level() == "Region" and levels.area_id == region_id, "double-click opens a region")
+	_check(main.focus_mask.visible and map.zoom_max > map.zoom_min, "a region fades its surroundings and limits zoom")
+	_check(main.hud.section_buttons.Roads.visible and not main.hud.section_buttons.Zoning.visible, "Region level offers road tools but not zoning")
+	_check(main.hud.tool_buttons[2].visible, "highways are drawn at the Region level")
+	_check(main.breadcrumb.row.get_child_count() >= 3, "the breadcrumb shows State › Region")
+	var region_area = main.region.jurisdictions[region_id]
+	_check(map._screen_to_world(map.size * 0.5).distance_to(region_area.bounds_km.get_center()) < region_area.bounds_km.size.length(), "the camera frames the region")
+	await _capture(main, "level_region")
+
+	var cities: Array[int] = levels.children(region_id)
+	_check(not cities.is_empty(), "the region lists developed cities")
+	var city_id: int = _populated(main, cities)
+	main._on_jurisdiction_selected(city_id)
+	_check(main.open_area_button.visible, "selecting a child area offers Open")
+	main.open_area_button.pressed.emit()
+	await _settle()
+	_check(levels.level() == "City" and levels.area_id == city_id, "Open enters the city")
+	_check(main.hud.section_buttons.Zoning.visible and not main.hud.tool_buttons[2].visible, "City level offers zoning but not highways")
+	main._on_area_hovered(levels.children(city_id)[0], Vector2(500, 400))
+	_check(main.hover_card.visible and main.hover_card.hint.text.contains("Double-click"), "hovering a neighborhood shows a card")
+	main._on_area_hovered(city_id, Vector2(500, 400))
+	_check(not main.hover_card.visible, "the current area shows no hover card")
+	await _capture(main, "level_city")
+
+	var neighborhood_id: int = levels.children(city_id)[0]
+	main._navigate_to(neighborhood_id)
+	await _settle()
+	_check(levels.level() == "Neighborhood" and levels.path().size() == 4, "a neighborhood is the deepest level")
+	_check(main.speed_level == 0, "local levels use the detailed speed")
+	await _capture(main, "level_neighborhood")
+
+	# Zoom-through: repeated wheel steps past the limit change level.
+	main.navigation_cooldown_until_msec = 0
+	for step in range(3):
+		map.zoom_out_limit.emit()
+	await _settle()
+	_check(levels.level() == "City", "zooming out past the limit returns to the city")
+	main.navigation_cooldown_until_msec = 0
+	map.zoom_out_limit.emit()
+	await _settle()
+	_check(levels.level() == "City", "a single overshoot does not change level")
+	main.hud.select_section("")
+	main.hud.hide_inspector()
+	main._dismiss_hud()
+	await _settle()
+	_check(levels.level() == "Region", "Escape with nothing open goes up a level")
+	main._navigate_to(0)
+	await _settle()
+	main.navigation_cooldown_until_msec = 0
+	var target_screen: Vector2 = map._world_to_screen(main.region.jurisdictions[region_id].center_km)
+	if levels.area_at(main.region.jurisdictions[region_id].center_km) == region_id:
+		for step in range(3):
+			map.zoom_in_limit.emit(target_screen)
+		await _settle()
+		_check(levels.area_id == region_id, "zooming in past the limit opens the region under the pointer")
+
+	# Undo a setting change.
+	main._navigate_to(0, false)
+	var before_tax: float = main._pending_value(0, -1, "income_tax_rate")
+	main._on_tax_changed(before_tax * 100.0 + 5.0)
+	main._on_tax_changed(before_tax * 100.0 + 6.0)
+	_check(main.undo_stack.entries.size() == 1, "repeated nudges of one setting make one undo step")
+	main._undo()
+	_check(is_equal_approx(main._pending_value(0, -1, "income_tax_rate"), before_tax), "undo restores the previous tax")
+
+	# Undo a region edit (demolish) by republishing the pre-edit region.
+	var links_before: int = main.region.road_links.size()
+	var preview: Dictionary = {}
+	for link in main.region.road_links:
+		preview = RoadPlanner.demolish_preview(main.region, link.id)
+		if preview.get("ok", false):
+			break
+	_check(preview.get("ok", false), "found a road that can be demolished")
+	if preview.get("ok", false):
+		main._start_region_edit({"kind": "road", "preview": preview, "day_key": main._current_day_key()})
+		while main.road_rebuild_thread != null:
+			await process_frame
+		_check(main.region.road_links.size() == links_before - 1 and main.undo_stack.can_undo(), "demolition publishes with an undo step")
+		main._refresh_undo_button()
+		_check(not main.hud.undo_button.disabled and main.hud.undo_button.tooltip_text.contains("Demolish"), "the Undo button names the edit")
+		main._undo()
+		while main.road_rebuild_thread != null:
+			await process_frame
+		_check(main.region.road_links.size() == links_before, "undo restores the demolished road")
+		_check(main.road_status_label.text.begins_with("Undid"), "undo reports what it reverted")
+
+	if failures == 0:
+		print("Level navigation smoke checks passed.")
+	quit(1 if failures > 0 else 0)
+
+
+func _populated(main, ids: Array[int]) -> int:
+	var best: int = ids[0]
+	var best_population := -1
+	for id in ids:
+		var population: int = main.region.get_jurisdiction_totals(id)["population"]
+		if population > best_population:
+			best = id
+			best_population = population
+	return best
+
+
+func _settle() -> void:
+	for step in range(30):
+		await process_frame
+
+
+func _capture(main, name: String) -> void:
+	await _settle()
+	if DisplayServer.get_name() == "headless":
+		return
+	await UiFixture.settle_map(self, main.map_view, 8000)
+	root.get_texture().get_image().save_png("user://%s.png" % name)
+
+
+func _check(condition: bool, description: String) -> void:
+	if not condition:
+		failures += 1
+		push_error(description)

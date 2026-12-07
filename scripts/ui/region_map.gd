@@ -18,6 +18,13 @@ signal road_empty_double_clicked(world_position: Vector2)
 signal road_cancel_requested
 signal jurisdiction_selected(jurisdiction_id: int)
 signal overlay_changed(layer: String, enabled: bool)
+## Double-click on an area: the player wants to open it as a level.
+signal jurisdiction_activated(jurisdiction_id: int)
+## Hovered navigation area under the pointer (-1 when none).
+signal area_hovered(jurisdiction_id: int, screen_position: Vector2)
+## Wheel/pinch pushed past the current level's zoom limits.
+signal zoom_out_limit
+signal zoom_in_limit(screen_position: Vector2)
 
 const FlowProfile = preload("res://scripts/simulation/flow_profile.gd")
 const StateGeography = preload("res://scripts/simulation/state_geography.gd")
@@ -96,6 +103,15 @@ var selected_purpose: String = FlowProfile.ALL
 var selected_id: int = -1
 var selected_candidate_id: int = -1
 var selected_jurisdiction_id: int = -1
+## Level navigation: zoom limits, the world rectangle the view centre must stay near,
+## and an optional resolver mapping a world point to the area a click refers to.
+var zoom_min: float = 1.0
+var zoom_max: float = INF
+var pan_bounds := Rect2()
+var area_resolver: Callable
+var camera_tween: Tween
+var nav_hover_area_id: int = -1
+var last_hover_check_msec: int = 0
 var hovered_id: int = -1
 var aggregate_cache_region
 var aggregate_cache_level: String = ""
@@ -232,6 +248,9 @@ func _ready() -> void:
 	dynamic_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
 	add_child(dynamic_overlay)
 	move_child(dynamic_overlay, 3)
+	dynamic_overlay.mouse_exited.connect(func() -> void:
+		nav_hover_area_id = -1
+		area_hovered.emit(-1, Vector2.ZERO))
 	var navigation := HBoxContainer.new()
 	navigation.name = "MapNavigation"
 	navigation.z_index = 200
@@ -2981,7 +3000,13 @@ func _zoom_at(screen_position: Vector2, factor: float) -> void:
 	if not is_finite(factor) or factor <= 0.0:
 		return
 	var old_zoom: float = zoom
-	zoom = clampf(zoom * factor, 1.0, minf(MAX_ZOOM, MAX_PIXELS_PER_KM / maxf(_map_scale(), 0.001)))
+	var upper: float = minf(zoom_max, minf(MAX_ZOOM, MAX_PIXELS_PER_KM / maxf(_map_scale(), 0.001)))
+	if factor < 1.0 and zoom <= zoom_min * 1.001:
+		zoom_out_limit.emit()
+	elif factor > 1.0 and zoom >= upper * 0.999:
+		zoom_in_limit.emit(screen_position)
+	_stop_camera_animation()
+	zoom = clampf(zoom * factor, zoom_min, upper)
 	var ratio: float = zoom / old_zoom
 	pan = screen_position - size * 0.5 - (screen_position - size * 0.5 - pan) * ratio
 	if pointer_down:
@@ -3023,6 +3048,14 @@ func _gui_input(event: InputEvent) -> void:
 				pointer_start = mouse_button.position
 			else:
 				if pointer_down and not pointer_dragged:
+					if pointer_double_clicked and area_resolver.is_valid() and (map_mode != "Roads" or road_tool == "Inspect"):
+						var activated: int = area_resolver.call(_screen_to_world(mouse_button.position))
+						if activated >= 0:
+							jurisdiction_activated.emit(activated)
+							pointer_down = false
+							pointer_double_clicked = false
+							accept_event()
+							return
 					var clicked_label: int = _hit_jurisdiction_label(mouse_button.position)
 					if clicked_label >= 0:
 						jurisdiction_selected.emit(clicked_label)
@@ -3099,6 +3132,11 @@ func _gui_input(event: InputEvent) -> void:
 			var hovered_area_id: int = _hit_jurisdiction_label(motion.position)
 			if hovered_area_id < 0 and (map_mode == "Trips" or road_tool == "Inspect"):
 				hovered_area_id = _hit_jurisdiction_border(motion.position)
+			if area_resolver.is_valid() and Time.get_ticks_msec() - last_hover_check_msec >= 50:
+				last_hover_check_msec = Time.get_ticks_msec()
+				var area_under: int = area_resolver.call(_screen_to_world(motion.position))
+				nav_hover_area_id = area_under
+				area_hovered.emit(area_under, motion.position)
 			mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if hovered_area_id >= 0 or new_hover >= 0 or candidate_hover >= 0 else Control.CURSOR_ARROW
 			if new_hover != hovered_id:
 				hovered_id = new_hover
@@ -3234,6 +3272,8 @@ func _hit_jurisdiction_border(screen_position: Vector2) -> int:
 func _jurisdiction_at(screen_position: Vector2) -> int:
 	if region == null:
 		return -1
+	if area_resolver.is_valid():
+		return area_resolver.call(_screen_to_world(screen_position))
 	var world_position: Vector2 = _screen_to_world(screen_position)
 	for city_id in region.city_jurisdiction_ids:
 		var city = region.jurisdictions[city_id]
@@ -3326,8 +3366,57 @@ func refresh_dynamic() -> void:
 
 
 func _sync_view() -> void:
+	if pan_bounds.has_area() and (camera_tween == null or not camera_tween.is_running()):
+		var scale: float = _map_scale() * zoom
+		var center: Vector2 = _world_center() - pan / scale
+		var clamped := Vector2(clampf(center.x, pan_bounds.position.x, pan_bounds.end.x), clampf(center.y, pan_bounds.position.y, pan_bounds.end.y))
+		if clamped != center:
+			pan = (_world_center() - clamped) * scale
 	view_pan = pan
 	view_zoom = zoom
+
+
+## Zoom that fits a world rectangle inside the part of the view not covered by the HUD.
+func fit_zoom(bounds: Rect2) -> float:
+	var free := Vector2(size.x - hud_insets.x - hud_insets.z, size.y - hud_insets.y - hud_insets.w) - Vector2(80, 80)
+	free = free.max(Vector2(160, 120))
+	var pixels_per_km: float = minf(free.x / maxf(bounds.size.x, 0.001), free.y / maxf(bounds.size.y, 0.001))
+	return clampf(pixels_per_km / _map_scale(), 0.05, minf(MAX_ZOOM, MAX_PIXELS_PER_KM / maxf(_map_scale(), 0.001)))
+
+
+## Moves the camera to frame `bounds`, optionally with a short eased flight.
+## A positive `fixed_zoom` uses that zoom and centres `bounds` on the full view instead.
+func focus_bounds(bounds: Rect2, animate: bool = true, duration: float = 0.35, fixed_zoom: float = -1.0) -> void:
+	var target_zoom: float = fixed_zoom if fixed_zoom > 0.0 else fit_zoom(bounds)
+	var free_center := Vector2(hud_insets.x + (size.x - hud_insets.x - hud_insets.z) * 0.5, hud_insets.y + (size.y - hud_insets.y - hud_insets.w) * 0.5)
+	if fixed_zoom > 0.0:
+		free_center = size * 0.5
+	# World point to put at screen centre so that `bounds` sits centred in the free area.
+	var target_center: Vector2 = bounds.get_center() - (free_center - size * 0.5) / (_map_scale() * target_zoom)
+	_stop_camera_animation()
+	if not animate or not is_inside_tree():
+		_set_camera(target_center, target_zoom)
+		return
+	var start_zoom: float = zoom
+	var start_center: Vector2 = _world_center() - pan / (_map_scale() * zoom)
+	camera_tween = create_tween()
+	camera_tween.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
+	camera_tween.tween_method(func(t: float) -> void:
+		_set_camera(start_center.lerp(target_center, t), exp(lerpf(log(start_zoom), log(target_zoom), t)))
+	, 0.0, 1.0, duration)
+	camera_tween.finished.connect(func() -> void: _sync_view(); refresh_static())
+
+
+func _set_camera(world_center: Vector2, new_zoom: float) -> void:
+	zoom = new_zoom
+	pan = (_world_center() - world_center) * _map_scale() * zoom
+	_sync_view()
+	refresh_dynamic()
+
+
+func _stop_camera_animation() -> void:
+	if camera_tween != null and camera_tween.is_running():
+		camera_tween.kill()
 
 
 func _zoom_band() -> int:

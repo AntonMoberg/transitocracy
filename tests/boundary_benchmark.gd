@@ -10,6 +10,7 @@ func _initialize() -> void:
 func _run() -> void:
 	var main = load("res://scenes/main.tscn").instantiate()
 	root.add_child(main)
+	main.seed_generate_button.pressed.emit() # start from the main menu
 	var deadline: int = Time.get_ticks_msec() + 15000
 	while main.region == null and Time.get_ticks_msec() < deadline:
 		await process_frame

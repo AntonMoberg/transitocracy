@@ -1,6 +1,6 @@
 # Transitocracy: level-based views and UX overhaul
 
-Status: proposal · Author: planning session, 2026-12-07
+Status: Phase 0 and Phase 1 implemented on the `levels` branch · Author: planning session, 2026-12-07
 
 ## 1. Goal
 
