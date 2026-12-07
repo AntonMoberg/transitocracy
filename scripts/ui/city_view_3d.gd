@@ -1,0 +1,687 @@
+extends SubViewportContainer
+## The City level in 3D: a perspective camera at a fixed tilt that pans, rotates
+## and zooms from the whole city down to single streets. Draws ground and water,
+## city blocks and parks, every street as a ribbon, buildings extruded from their
+## footprints (height from floors), and transit lines with their stops.
+##
+## Geometry is built per neighborhood a few at a time per frame and rebuilt only
+## when that neighborhood's streets or buildings change. World kilometres map to
+## metres around the city's centre: (x, y) km -> (x, 0, y) m, so north stays up
+## when the camera faces its default heading, as on the 2D map.
+##
+## Controls: drag to pan, right- or middle-drag (or Q/E) to rotate, wheel to zoom
+## towards the pointer, WASD/arrows to pan, Home to face north.
+
+const Roads = preload("res://scripts/simulation/road_link_data.gd")
+const Section = preload("res://scripts/simulation/street_cross_section.gd")
+const MapStyle = preload("res://scripts/ui/map_style.gd")
+
+signal point_clicked(world_km: Vector2, double_click: bool)
+signal point_hovered(world_km: Vector2, screen_position: Vector2)
+
+const PITCH = deg_to_rad(55.0) # camera angle below the horizon, fixed
+const FOV = 40.0
+const MIN_DISTANCE = 120.0 # metres from the camera to the point it looks at
+const FLOOR_HEIGHT = 3.3
+const BUILD_BUDGET_MSEC = 8
+const ZONE_COLORS = {
+	"Residential": Color("efe0c8"), "Commercial": Color("cfe0f0"), "Office": Color("bccbe0"),
+	"Mixed": Color("e8d5e4"), "Industry": Color("d9d3c3"),
+}
+const ROAD_COLORS = {
+	Roads.LOCAL: Color("d0d7de"), Roads.COLLECTOR: Color("bfc9d3"),
+	Roads.ARTERIAL: Color("aab7c5"), Roads.HIGHWAY: Color("93a5b8"),
+}
+const ROAD_LIFT = {Roads.LOCAL: 0.10, Roads.COLLECTOR: 0.14, Roads.ARTERIAL: 0.18, Roads.HIGHWAY: 0.22}
+
+## main.gd supplies the region; the 2D map supplies transit drawing state.
+var host
+var map
+var city_id := -1
+var origin_km := Vector2.ZERO
+var city_bounds := Rect2()
+
+var viewport: SubViewport
+var world: Node3D
+var camera: Camera3D
+var sun: DirectionalLight3D
+var environment: Environment
+var target := Vector2.ZERO # metres, the ground point the camera looks at
+var yaw := 0.0
+var distance := 3000.0
+var max_distance := 30000.0
+
+var materials: Dictionary = {}
+var chunks: Dictionary = {} # neighborhood id -> {key, node}
+var pending: Array = [] # neighborhood ids waiting to be (re)built
+var static_key := 0
+var static_node: Node3D
+var roads_key := 0
+var roads_node: Node3D
+var transit_key := 0
+var transit_node: Node3D
+var draft_key := 0
+var draft_node: Node3D
+var check_timer := 0.0
+var built_buildings := 0
+var timings: Dictionary = {}
+## Transit ribbons widen as the camera pulls back so lines stay readable; they
+## are rebuilt when the zoom moves to another doubling of distance.
+var line_scale_step := 0
+
+var dragging := false
+var rotating := false
+var pressed_at := Vector2.ZERO
+var moved := false
+
+
+func _ready() -> void:
+	stretch = true
+	mouse_filter = Control.MOUSE_FILTER_STOP
+	focus_mode = Control.FOCUS_CLICK
+	viewport = SubViewport.new()
+	viewport.msaa_3d = Viewport.MSAA_4X
+	viewport.positional_shadow_atlas_size = 0
+	viewport.handle_input_locally = false
+	add_child(viewport)
+	world = Node3D.new()
+	viewport.add_child(world)
+	camera = Camera3D.new()
+	camera.fov = FOV
+	world.add_child(camera)
+	sun = DirectionalLight3D.new()
+	sun.rotation = Vector3(deg_to_rad(-52.0), deg_to_rad(-35.0), 0.0)
+	sun.light_energy = 0.85
+	sun.shadow_enabled = true
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+	sun.shadow_blur = 1.5
+	world.add_child(sun)
+	environment = Environment.new()
+	environment.background_mode = Environment.BG_COLOR
+	environment.background_color = Color("dce8ea")
+	environment.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	environment.ambient_light_color = Color("f4f6f7")
+	environment.ambient_light_energy = 0.42
+	environment.tonemap_mode = Environment.TONE_MAPPER_LINEAR
+	environment.fog_enabled = true
+	environment.fog_light_color = Color("dce8ea")
+	environment.fog_sky_affect = 0.0
+	var world_environment := WorldEnvironment.new()
+	world_environment.environment = environment
+	world.add_child(world_environment)
+	for key in ["static", "roads", "buildings", "transit"]:
+		var material := StandardMaterial3D.new()
+		material.vertex_color_use_as_albedo = true
+		material.vertex_color_is_srgb = true
+		material.cull_mode = BaseMaterial3D.CULL_DISABLED
+		material.roughness = 0.95
+		if key == "transit":
+			material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		if key in ["static", "roads"]:
+			material.disable_receive_shadows = false
+		materials[key] = material
+	visible = false
+	set_process(false)
+
+
+## Show a city, looking at `center_km` from far enough to see `view_width_km`.
+func show_city(new_city_id: int, center_km: Vector2, view_width_km: float) -> void:
+	var region = host.region
+	if new_city_id != city_id:
+		clear()
+		city_id = new_city_id
+		origin_km = region.cities[city_id]["center_km"]
+		city_bounds = Rect2()
+		for neighborhood_id in region.cities[city_id]["neighborhood_ids"]:
+			var neighborhood = region.neighborhoods[neighborhood_id]
+			if neighborhood.street_layout != null:
+				city_bounds = neighborhood.street_layout.bounds if not city_bounds.has_area() else city_bounds.merge(neighborhood.street_layout.bounds)
+		if not city_bounds.has_area():
+			city_bounds = region.jurisdictions[region.city_jurisdiction_ids[city_id]].bounds_km
+	max_distance = maxf(4000.0, maxf(city_bounds.size.x, city_bounds.size.y) * 1000.0 * 2.2)
+	target = _to_metres(center_km)
+	# A tilted view loses detail towards the horizon, so open a little closer than
+	# the map's width would suggest.
+	distance = clampf(0.75 * view_width_km * 1000.0 / (2.0 * tan(deg_to_rad(FOV) * 0.5) * _aspect()), MIN_DISTANCE, max_distance)
+	visible = true
+	set_process(true)
+	_refresh_content(true)
+	_update_camera()
+
+
+func hide_view() -> void:
+	visible = false
+	set_process(false)
+
+
+## The ground point at the centre of the view and the width of ground shown
+## there, for handing the camera back to the 2D map.
+func view_center_km() -> Vector2:
+	return _to_km(target)
+
+
+func view_width_km() -> float:
+	return 2.0 * distance * tan(deg_to_rad(FOV) * 0.5) * _aspect() / 1000.0
+
+
+func clear() -> void:
+	for chunk in chunks.values():
+		chunk.node.queue_free()
+	chunks.clear()
+	pending.clear()
+	for node in [static_node, roads_node, transit_node, draft_node]:
+		if node != null:
+			node.queue_free()
+	static_node = null
+	roads_node = null
+	transit_node = null
+	draft_node = null
+	static_key = 0
+	roads_key = 0
+	transit_key = 0
+	draft_key = 0
+	built_buildings = 0
+
+
+func is_ready() -> bool:
+	return pending.is_empty() and static_node != null and roads_node != null
+
+
+func _aspect() -> float:
+	return maxf(0.5, size.x / maxf(1.0, size.y))
+
+
+func _to_metres(point_km: Vector2) -> Vector2:
+	return (point_km - origin_km) * 1000.0
+
+
+func _to_km(point_m: Vector2) -> Vector2:
+	return origin_km + point_m / 1000.0
+
+
+func _v3(point_km: Vector2, height: float) -> Vector3:
+	var metres: Vector2 = _to_metres(point_km)
+	return Vector3(metres.x, height, metres.y)
+
+
+# --- Camera -------------------------------------------------------------------
+
+func _update_camera() -> void:
+	var offset := Vector3(0.0, sin(PITCH), cos(PITCH)) * distance
+	offset = offset.rotated(Vector3.UP, yaw)
+	var look := Vector3(target.x, 0.0, target.y)
+	camera.position = look + offset
+	camera.look_at(look, Vector3.UP)
+	camera.near = clampf(distance * 0.02, 1.0, 50.0)
+	camera.far = distance * 6.0 + 5000.0
+	environment.fog_density = 0.35 / (distance * 5.0)
+	sun.directional_shadow_max_distance = clampf(distance * 2.5, 600.0, 12000.0)
+	sun.shadow_enabled = distance < 9000.0
+
+
+func _ground_at(screen_position: Vector2) -> Vector2:
+	var local: Vector2 = screen_position * Vector2(viewport.size) / size.max(Vector2.ONE)
+	var from: Vector3 = camera.project_ray_origin(local)
+	var direction: Vector3 = camera.project_ray_normal(local)
+	if direction.y > -0.0001:
+		direction.y = -0.0001
+	var t: float = -from.y / direction.y
+	var hit: Vector3 = from + direction * t
+	return Vector2(hit.x, hit.z)
+
+
+## Ground position in km under a point of this control.
+func world_at(screen_position: Vector2) -> Vector2:
+	return _to_km(_ground_at(screen_position))
+
+
+## Where a ground point appears on this control (for tests and hover cards).
+func screen_of(point_km: Vector2) -> Vector2:
+	var at: Vector2 = camera.unproject_position(_v3(point_km, 0.0))
+	return at * size / Vector2(viewport.size).max(Vector2.ONE)
+
+
+func zoom_at(screen_position: Vector2, factor: float) -> void:
+	var before: Vector2 = _ground_at(screen_position)
+	distance = clampf(distance / factor, MIN_DISTANCE, max_distance)
+	_update_camera()
+	var after: Vector2 = _ground_at(screen_position)
+	target += before - after
+	_clamp_target()
+	_update_camera()
+
+
+func rotate_by(radians: float) -> void:
+	yaw = wrapf(yaw + radians, -PI, PI)
+	_update_camera()
+
+
+func _clamp_target() -> void:
+	var limits: Rect2 = Rect2(_to_metres(city_bounds.position), city_bounds.size * 1000.0).grow(3000.0)
+	target = target.clamp(limits.position, limits.end)
+
+
+func _gui_input(event: InputEvent) -> void:
+	if event is InputEventMouseButton:
+		var button := event as InputEventMouseButton
+		match button.button_index:
+			MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN:
+				if button.pressed:
+					zoom_at(button.position, 1.18 if button.button_index == MOUSE_BUTTON_WHEEL_UP else 1.0 / 1.18)
+				accept_event()
+			MOUSE_BUTTON_LEFT:
+				if button.pressed:
+					dragging = true
+					moved = false
+					pressed_at = button.position
+					if button.double_click:
+						point_clicked.emit(world_at(button.position), true)
+						dragging = false
+						moved = true
+				else:
+					if dragging and not moved:
+						point_clicked.emit(world_at(button.position), false)
+					dragging = false
+				accept_event()
+			MOUSE_BUTTON_RIGHT, MOUSE_BUTTON_MIDDLE:
+				rotating = button.pressed
+				accept_event()
+	elif event is InputEventMouseMotion:
+		var motion := event as InputEventMouseMotion
+		if rotating:
+			rotate_by(-motion.relative.x * 0.006)
+		elif dragging:
+			if moved or motion.position.distance_to(pressed_at) > 4.0:
+				moved = true
+				var before: Vector2 = _ground_at(motion.position - motion.relative)
+				var after: Vector2 = _ground_at(motion.position)
+				target += before - after
+				_clamp_target()
+				_update_camera()
+		else:
+			point_hovered.emit(world_at(motion.position), motion.position)
+	elif event is InputEventPanGesture:
+		var pan_gesture := event as InputEventPanGesture
+		target += Vector2(pan_gesture.delta.x, pan_gesture.delta.y).rotated(-yaw) * distance * 0.01
+		_clamp_target()
+		_update_camera()
+	elif event is InputEventMagnifyGesture:
+		zoom_at((event as InputEventMagnifyGesture).position, (event as InputEventMagnifyGesture).factor)
+
+
+func _keyboard_motion(delta: float) -> void:
+	var focus: Control = get_viewport().gui_get_focus_owner()
+	if focus is LineEdit or focus is TextEdit or focus is SpinBox:
+		return
+	var step := Vector2.ZERO
+	if Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP):
+		step.y -= 1.0
+	if Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN):
+		step.y += 1.0
+	if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT):
+		step.x -= 1.0
+	if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT):
+		step.x += 1.0
+	var turn := 0.0
+	if Input.is_key_pressed(KEY_Q):
+		turn += 1.0
+	if Input.is_key_pressed(KEY_E):
+		turn -= 1.0
+	if Input.is_key_pressed(KEY_HOME):
+		yaw = 0.0
+		_update_camera()
+	if step != Vector2.ZERO:
+		target += step.normalized().rotated(-yaw) * distance * 0.9 * delta
+		_clamp_target()
+		_update_camera()
+	if turn != 0.0:
+		rotate_by(turn * 1.6 * delta)
+
+
+# --- Content ------------------------------------------------------------------
+
+func _process(delta: float) -> void:
+	if not visible or host == null or host.region == null or city_id < 0:
+		return
+	if get_viewport().gui_get_focus_owner() == self or get_global_rect().has_point(get_viewport().get_mouse_position()):
+		_keyboard_motion(delta)
+	check_timer -= delta
+	if check_timer <= 0.0:
+		check_timer = 0.5
+		_refresh_content(false)
+	var step: int = roundi(log(distance / 2000.0) / log(2.0))
+	var key: int = hash([host.region.transit_revision, host.region.transit_lines.size(), city_id, step])
+	if key != transit_key:
+		line_scale_step = step
+		transit_key = key
+		draft_key = 0
+		_replace("transit_node", _build_transit(host.region))
+	_sync_draft()
+	var started: int = Time.get_ticks_msec()
+	while not pending.is_empty() and Time.get_ticks_msec() - started < BUILD_BUDGET_MSEC:
+		_build_neighborhood(pending.pop_front())
+
+
+## Queue whatever changed: ground and water, main roads, transit lines, and each
+## neighborhood whose streets or buildings changed.
+func _refresh_content(force: bool) -> void:
+	var region = host.region
+	var key: int = hash([city_id, region.terrain != null, region.generation_seed])
+	if force or key != static_key or static_node == null:
+		static_key = key
+		var started: int = Time.get_ticks_msec()
+		_replace("static_node", _build_static(region))
+		timings["ground"] = Time.get_ticks_msec() - started
+	key = hash([city_id, region.road_geometry_revision, region.road_links.size()])
+	if key != roads_key or roads_node == null:
+		roads_key = key
+		var started: int = Time.get_ticks_msec()
+		_replace("roads_node", _build_main_roads(region))
+		timings["main_roads"] = Time.get_ticks_msec() - started
+	for neighborhood_id in region.cities[city_id]["neighborhood_ids"]:
+		var chunk_key: int = _neighborhood_key(region.neighborhoods[neighborhood_id])
+		var chunk: Dictionary = chunks.get(neighborhood_id, {})
+		if chunk.get("key", -1) != chunk_key and not pending.has(neighborhood_id):
+			pending.append(neighborhood_id)
+	# Nearest neighborhoods first, so what the camera looks at fills in first.
+	var look_km: Vector2 = view_center_km()
+	pending.sort_custom(func(a, b): return region.neighborhoods[a].position_km.distance_squared_to(look_km) < region.neighborhoods[b].position_km.distance_squared_to(look_km))
+
+
+func _replace(field: String, node: Node3D) -> void:
+	var old: Node3D = get(field)
+	if old != null:
+		old.queue_free()
+	set(field, node)
+	if node != null:
+		world.add_child(node)
+
+
+func _neighborhood_key(neighborhood) -> int:
+	if neighborhood.street_layout == null or neighborhood.development_plan == null:
+		return 0
+	var complete := 0
+	var building := 0
+	for record in neighborhood.buildings:
+		if record.state == "Complete":
+			complete += 1
+		elif record.state == "Constructing":
+			building += 1
+	return hash([neighborhood.building_geometry_revision, neighborhood.development_plan.completed_phase,
+		neighborhood.street_layout.closed_edges.size(), neighborhood.buildings.size(), complete, building, neighborhood.street_layout.blocks.size()])
+
+
+func _build_neighborhood(neighborhood_id: int) -> void:
+	var region = host.region
+	var neighborhood = region.neighborhoods[neighborhood_id]
+	var old: Dictionary = chunks.get(neighborhood_id, {})
+	if not old.is_empty():
+		old.node.queue_free()
+		built_buildings -= int(old.buildings)
+	var node := Node3D.new()
+	node.name = "Neighborhood%d" % neighborhood_id
+	var count := 0
+	if neighborhood.street_layout != null and neighborhood.development_plan != null:
+		var ground := Batch.new()
+		for block in neighborhood.street_layout.blocks:
+			var polygon: PackedVector2Array = block["polygon"]
+			_flat_polygon(ground, polygon, 0.05, MapStyle.PARK if block.get("park", false) else MapStyle.URBAN)
+		_add_mesh(node, ground, "static")
+		var streets := Batch.new()
+		var layout = neighborhood.street_layout
+		for edge_id in range(layout.edges.size()):
+			if layout.classes[edge_id] != Roads.LOCAL or layout.phases[edge_id] > neighborhood.development_plan.completed_phase or layout.closed_edges.has(edge_id):
+				continue
+			var path: PackedVector2Array
+			if layout.edge_paths.has(edge_id):
+				path = layout.edge_paths[edge_id]
+			else:
+				var edge: Vector2 = layout.edges[edge_id]
+				path = PackedVector2Array([layout.nodes[int(edge.x)], layout.nodes[int(edge.y)]])
+			_ribbon(streets, path, Section.carriageway(Roads.LOCAL) + 2.0 * Section.sidewalk(Roads.LOCAL), ROAD_LIFT[Roads.LOCAL], ROAD_COLORS[Roads.LOCAL])
+		_add_mesh(node, streets, "roads")
+		var buildings := Batch.new()
+		for record in neighborhood.buildings:
+			var full: bool = record.state == "Complete"
+			if not full and record.state != "Constructing":
+				continue
+			var color: Color = ZONE_COLORS.get(record.zone, ZONE_COLORS.Residential)
+			var height: float = maxf(4.0, float(record.floors) * FLOOR_HEIGHT)
+			if not full:
+				color = color.lerp(Color("f6f4ee"), 0.6)
+				height *= 0.35
+			# Small per-building variation keeps blocks from looking stamped.
+			var shade: float = 0.94 + 0.06 * float(posmod(hash(record.id), 100)) / 100.0
+			for footprint in record.footprints:
+				_prism(buildings, footprint, height, Color(color.r * shade, color.g * shade, color.b * shade))
+			count += 1
+		_add_mesh(node, buildings, "buildings", true)
+	world.add_child(node)
+	built_buildings += count
+	chunks[neighborhood_id] = {"key": _neighborhood_key(neighborhood), "node": node, "buildings": count}
+
+
+func _build_static(region) -> Node3D:
+	var node := Node3D.new()
+	node.name = "Ground"
+	var span: Rect2 = city_bounds.grow(maxf(40.0, maxf(city_bounds.size.x, city_bounds.size.y) * 4.0))
+	var ground := Batch.new()
+	var land: PackedVector2Array = region.terrain.land_polygon if region.terrain != null else PackedVector2Array()
+	if land.size() >= 3:
+		# Sea everywhere, land on top (only the part near the city matters).
+		_flat_polygon(ground, _rect_polygon(span), -0.6, MapStyle.WATER)
+		var clipped: Array = Geometry2D.intersect_polygons(land, _rect_polygon(span))
+		for piece in clipped:
+			_flat_polygon(ground, piece, -0.4, MapStyle.LAND)
+	else:
+		_flat_polygon(ground, _rect_polygon(span), -0.4, MapStyle.LAND)
+	var water := Batch.new()
+	if region.terrain != null:
+		for lake in region.terrain.lakes:
+			var polygon: PackedVector2Array = lake["polygon"]
+			if polygon.size() >= 3 and span.intersects(_bounds(polygon)):
+				_flat_polygon(water, polygon, -0.2, MapStyle.WATER)
+		for river in region.terrain.rivers:
+			var points: PackedVector2Array = river["points"]
+			if points.size() >= 2 and span.intersects(_bounds(points)):
+				var widths: PackedFloat32Array = river["widths_km"]
+				_ribbon(water, points, float(river["width_km"]) * 1000.0, -0.15, MapStyle.WATER, widths)
+	_add_mesh(node, ground, "static")
+	_add_mesh(node, water, "static")
+	return node
+
+
+func _build_main_roads(region) -> Node3D:
+	var node := Node3D.new()
+	node.name = "MainRoads"
+	var reach: Rect2 = city_bounds.grow(6.0)
+	var batch := Batch.new()
+	for link in region.road_links:
+		if link.points.size() < 2 or not reach.intersects(_bounds(link.points)):
+			continue
+		var width: float = Section.carriageway(link.road_class, link.lanes_per_direction) + 2.0 * Section.sidewalk(link.road_class)
+		_ribbon(batch, link.points, width, ROAD_LIFT.get(link.road_class, 0.12), ROAD_COLORS.get(link.road_class, ROAD_COLORS[Roads.COLLECTOR]))
+	_add_mesh(node, batch, "roads")
+	return node
+
+
+func _build_transit(region) -> Node3D:
+	var node := Node3D.new()
+	node.name = "Transit"
+	for line in region.transit_lines:
+		if int(line.city_id) != city_id:
+			continue
+		_add_line(node, line, Color(String(line.color)), 1.2)
+	return node
+
+
+func _add_line(node: Node3D, line: Dictionary, color: Color, lift: float) -> void:
+	var ribbon := Batch.new()
+	var path: PackedVector2Array = line.path_points
+	if bool(line.get("loop", false)) and path.size() > 1:
+		path = path.duplicate()
+		path.append(path[0])
+	var scale: float = _line_scale()
+	_ribbon(ribbon, path, 7.0 * scale, lift * scale, color)
+	for stop in line.stop_points:
+		_disc(ribbon, stop, 9.0 * scale, (lift + 0.3) * scale, Color.WHITE)
+		_disc(ribbon, stop, 6.0 * scale, (lift + 0.4) * scale, color)
+	_add_mesh(node, ribbon, "transit")
+
+
+## The line being drawn, its clicked stops and where the next stop would go.
+func _sync_draft() -> void:
+	if map == null:
+		return
+	var hover: Vector2 = map.transit_hover_point
+	var key: int = hash([map.transit_drawing, map.transit_draft_points, map.transit_draft_line.get("length_km", 0.0), map.transit_draft_line.get("path_points", PackedVector2Array()).size(), hover])
+	if key == draft_key:
+		return
+	draft_key = key
+	var node := Node3D.new()
+	node.name = "Draft"
+	if map.transit_drawing:
+		if not map.transit_draft_line.is_empty():
+			_add_line(node, map.transit_draft_line, Color("26363c"), 1.6)
+		var marks := Batch.new()
+		var scale: float = _line_scale()
+		for point in map.transit_draft_points:
+			_disc(marks, point, 10.0 * scale, 2.0 * scale, Color("26363c"))
+			_disc(marks, point, 6.5 * scale, 2.1 * scale, Color.WHITE)
+		if not is_nan(hover.x):
+			_disc(marks, hover, 10.0 * scale, 2.2 * scale, Color("287b88"))
+			_disc(marks, hover, 6.0 * scale, 2.3 * scale, Color.WHITE)
+		_add_mesh(node, marks, "transit")
+	_replace("draft_node", node)
+
+
+## 1 up close; doubles with each doubling of camera distance past 2 km.
+func _line_scale() -> float:
+	return pow(2.0, maxf(0.0, float(line_scale_step)))
+
+
+# --- Geometry -----------------------------------------------------------------
+
+## Triangles with per-vertex colors and normals, turned into one mesh surface.
+class Batch:
+	var vertices := PackedVector3Array()
+	var normals := PackedVector3Array()
+	var colors := PackedColorArray()
+
+	## Winds the triangle so its front face points along `normal` (Godot treats
+	## clockwise triangles as front-facing), so lighting never sees an underside.
+	func triangle(a: Vector3, b: Vector3, c: Vector3, normal: Vector3, color: Color) -> void:
+		if (b - a).cross(c - a).dot(normal) > 0.0:
+			var swap: Vector3 = b
+			b = c
+			c = swap
+		vertices.append_array([a, b, c])
+		normals.append_array([normal, normal, normal])
+		colors.append_array([color, color, color])
+
+	func quad(a: Vector3, b: Vector3, c: Vector3, d: Vector3, normal: Vector3, color: Color) -> void:
+		triangle(a, b, c, normal, color)
+		triangle(a, c, d, normal, color)
+
+
+func _add_mesh(node: Node3D, batch: Batch, material_key: String, casts_shadow: bool = false) -> void:
+	if batch.vertices.is_empty():
+		return
+	var arrays: Array = []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = batch.vertices
+	arrays[Mesh.ARRAY_NORMAL] = batch.normals
+	arrays[Mesh.ARRAY_COLOR] = batch.colors
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	mesh.surface_set_material(0, materials[material_key])
+	var instance := MeshInstance3D.new()
+	instance.mesh = mesh
+	instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if casts_shadow else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	node.add_child(instance)
+
+
+func _flat_polygon(batch: Batch, polygon: PackedVector2Array, height: float, color: Color) -> void:
+	polygon = _clean(polygon)
+	if polygon.size() < 3:
+		return
+	var indices: PackedInt32Array = Geometry2D.triangulate_polygon(polygon)
+	if indices.is_empty():
+		# Footprints with touching or nearly collinear corners defeat ear
+		# clipping: keep the Delaunay triangles that lie inside the outline.
+		var all: PackedInt32Array = Geometry2D.triangulate_delaunay(polygon)
+		for index in range(0, all.size(), 3):
+			var middle: Vector2 = (polygon[all[index]] + polygon[all[index + 1]] + polygon[all[index + 2]]) / 3.0
+			if Geometry2D.is_point_in_polygon(middle, polygon):
+				indices.append_array([all[index], all[index + 1], all[index + 2]])
+	for index in range(0, indices.size(), 3):
+		batch.triangle(_v3(polygon[indices[index]], height), _v3(polygon[indices[index + 1]], height), _v3(polygon[indices[index + 2]], height), Vector3.UP, color)
+
+
+## A building: walls around the footprint and a flat roof.
+func _prism(batch: Batch, footprint: PackedVector2Array, height: float, color: Color) -> void:
+	footprint = _clean(footprint)
+	var count: int = footprint.size()
+	if count < 3:
+		return
+	var clockwise: bool = Geometry2D.is_polygon_clockwise(footprint)
+	var wall: Color = color.darkened(0.06)
+	for index in range(count):
+		var a: Vector2 = footprint[index]
+		var b: Vector2 = footprint[(index + 1) % count]
+		var along: Vector2 = (b - a).normalized()
+		var outward := Vector2(along.y, -along.x) if not clockwise else Vector2(-along.y, along.x)
+		var normal := Vector3(outward.x, 0.0, outward.y)
+		batch.quad(_v3(a, 0.0), _v3(b, 0.0), _v3(b, height), _v3(a, height), normal, wall)
+	_flat_polygon(batch, footprint, height, color.lightened(0.08))
+
+
+## A flat strip of the given width (metres) along a polyline, with square ends
+## pushed out by half a width so consecutive strips overlap at bends.
+func _ribbon(batch: Batch, path: PackedVector2Array, width_m: float, height: float, color: Color, widths_km: PackedFloat32Array = PackedFloat32Array()) -> void:
+	for index in range(1, path.size()):
+		var a: Vector2 = _to_metres(path[index - 1])
+		var b: Vector2 = _to_metres(path[index])
+		var length: float = a.distance_to(b)
+		if length < 0.01:
+			continue
+		var w: float = width_m
+		if widths_km.size() == path.size():
+			w = maxf(4.0, (widths_km[index - 1] + widths_km[index]) * 500.0)
+		var along: Vector2 = (b - a) / length
+		var side := Vector2(-along.y, along.x) * w * 0.5
+		var start: Vector2 = a - along * w * 0.5
+		var end: Vector2 = b + along * w * 0.5
+		batch.quad(Vector3(start.x + side.x, height, start.y + side.y), Vector3(end.x + side.x, height, end.y + side.y),
+			Vector3(end.x - side.x, height, end.y - side.y), Vector3(start.x - side.x, height, start.y - side.y), Vector3.UP, color)
+
+
+func _disc(batch: Batch, point_km: Vector2, radius_m: float, height: float, color: Color) -> void:
+	var center: Vector3 = _v3(point_km, height)
+	var segments := 16
+	for index in range(segments):
+		var a: float = TAU * float(index) / float(segments)
+		var b: float = TAU * float(index + 1) / float(segments)
+		batch.triangle(center, center + Vector3(cos(a), 0.0, sin(a)) * radius_m, center + Vector3(cos(b), 0.0, sin(b)) * radius_m, Vector3.UP, color)
+
+
+## Drop repeated points (including a closing copy of the first point).
+static func _clean(polygon: PackedVector2Array) -> PackedVector2Array:
+	var result := PackedVector2Array()
+	for point in polygon:
+		if result.is_empty() or result[result.size() - 1].distance_squared_to(point) > 1e-12:
+			result.append(point)
+	while result.size() > 1 and result[0].distance_squared_to(result[result.size() - 1]) <= 1e-12:
+		result.remove_at(result.size() - 1)
+	return result
+
+
+static func _rect_polygon(rect: Rect2) -> PackedVector2Array:
+	return PackedVector2Array([rect.position, Vector2(rect.end.x, rect.position.y), rect.end, Vector2(rect.position.x, rect.end.y)])
+
+
+static func _bounds(points: PackedVector2Array) -> Rect2:
+	var rect := Rect2(points[0], Vector2.ZERO)
+	for point in points:
+		rect = rect.expand(point)
+	return rect

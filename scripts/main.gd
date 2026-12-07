@@ -42,6 +42,7 @@ const AreaSummaries = preload("res://scripts/game/area_summaries.gd")
 const SummaryPanel = preload("res://scripts/ui/summary_panel.gd")
 const ModeChoice = preload("res://scripts/simulation/mode_choice.gd")
 const TransitTool = preload("res://scripts/game/transit_tool.gd")
+const CityView3D = preload("res://scripts/ui/city_view_3d.gd")
 const TransitNetwork = preload("res://scripts/simulation/transit_network.gd")
 ## Toolbar sections and road/planning tool indices offered at each level.
 ## Tools: 1 Arterial, 2 Highway, 3 Growth corridor, 4 Rail corridor, 5 Station site,
@@ -101,6 +102,8 @@ var flow_timeline
 var levels
 var summaries
 var transit_tool
+var city_view
+var view_toggle: Button
 var smoothed_day_rate := 0.0
 var summary_panel
 var last_day_traffic_profile
@@ -399,6 +402,9 @@ func _input(event: InputEvent) -> void:
 			_set_speed(1)
 		KEY_3, KEY_KP_3:
 			_set_speed(2)
+		KEY_V:
+			if levels.level() == "City" and region != null:
+				set_3d_view(not city_view.visible)
 		KEY_ESCAPE:
 			_dismiss_hud()
 		KEY_BACKSPACE:
@@ -428,6 +434,12 @@ func _build_interface() -> void:
 	add_child(map_view)
 	map_view.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
+	city_view = CityView3D.new()
+	city_view.host = self
+	city_view.map = map_view
+	add_child(city_view)
+	city_view.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
 	hud = GameHUD.new()
 	add_child(hud)
 	hud.section_selected.connect(_on_hud_section)
@@ -455,6 +467,21 @@ func _build_interface() -> void:
 	hud.slots.Transit.add_child(transit_tool)
 	map_view.transit_point_added.connect(transit_tool.add_point)
 	map_view.transit_hovered.connect(transit_tool.hover)
+	city_view.point_clicked.connect(_on_city_view_clicked)
+	city_view.point_hovered.connect(_on_city_view_hovered)
+	view_toggle = Button.new()
+	view_toggle.toggle_mode = true
+	view_toggle.focus_mode = Control.FOCUS_NONE
+	view_toggle.text = "3D view"
+	view_toggle.tooltip_text = "Switch between the map and the 3D city (V)"
+	view_toggle.toggled.connect(set_3d_view)
+	hud.add_child(view_toggle)
+	view_toggle.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP)
+	view_toggle.offset_top = 12
+	view_toggle.offset_bottom = 48
+	view_toggle.offset_left = -60
+	view_toggle.offset_right = 60
+	view_toggle.visible = false
 	map_view.transit_finish_requested.connect(func() -> void: transit_tool.build())
 	hud.undo_button.pressed.connect(_undo)
 	hud.funds_button.pressed.connect(func(): _on_jurisdiction_selected(selected_jurisdiction_id))
@@ -842,6 +869,8 @@ func _build_hud_map_controls() -> void:
 
 
 func _on_hud_section(value: String) -> void:
+	if value in ["Roads", "Zoning", "Planning"] and city_view.visible:
+		set_3d_view(false)
 	if value != "Transit" and transit_tool.drawing:
 		transit_tool.cancel()
 	_on_map_mode_selected(2 if value=="Zoning" else 0)
@@ -1389,6 +1418,9 @@ func _dismiss_generation_failure() -> void:
 func _apply_generated_region(result: Dictionary) -> void:
 	_discard_pending_day()
 	transit_tool.cancel()
+	set_3d_view(false)
+	city_view.clear()
+	city_view.city_id = -1
 	deferred_region_edits.clear()
 	deferred_mode_index = -1
 	region = result["region"]
@@ -3113,6 +3145,12 @@ func _navigate_to(area_id: int, animate: bool = true) -> void:
 	_on_jurisdiction_selected(area_id, false)
 	if map_view.detail_level != _map_detail_level():
 		map_view.set_detail_level(_map_detail_level())
+	view_toggle.visible = levels.level() == "City"
+	if city_view.visible:
+		if levels.level() == "City":
+			city_view.show_city(region.city_jurisdiction_ids.find(area_id), bounds.get_center(), maxf(bounds.size.x, bounds.size.y))
+		else:
+			set_3d_view(false)
 	var tools: Array = LEVEL_TOOLS[levels.level()]
 	hud.set_sections(tools[0])
 	hud.set_tools(tools[1])
@@ -3328,3 +3366,63 @@ func _on_transit_changed() -> void:
 	transit_tool.refresh_lines()
 	_refresh_fiscal_controls()
 	map_view.queue_redraw()
+
+
+# --- 3D city view -------------------------------------------------------------
+
+## Switch the City level between the 2D map and the 3D view, keeping the same
+## place and scale in view.
+func set_3d_view(on: bool) -> void:
+	if view_toggle != null:
+		view_toggle.set_pressed_no_signal(on)
+	if region == null or (on and levels.level() != "City"):
+		on = false
+		if view_toggle != null:
+			view_toggle.set_pressed_no_signal(false)
+	if on == city_view.visible:
+		return
+	if on:
+		if hud.section in ["Roads", "Zoning", "Planning"]:
+			hud.select_section("")
+		var center: Vector2 = map_view._screen_to_world(map_view.size * 0.5)
+		var width_km: float = map_view.size.x / maxf(0.001, map_view._map_scale() * map_view.zoom)
+		city_view.show_city(region.city_jurisdiction_ids.find(levels.area_id), center, width_km)
+		map_view.visible = false
+		view_toggle.text = "Map view"
+	else:
+		var center: Vector2 = city_view.view_center_km()
+		var width_km: float = city_view.view_width_km()
+		city_view.hide_view()
+		map_view.visible = true
+		view_toggle.text = "3D view"
+		if width_km > 0.0:
+			var wanted: float = map_view.size.x / maxf(0.001, width_km * map_view._map_scale())
+			map_view._set_camera(center, clampf(wanted, map_view.zoom_min, map_view.zoom_max))
+			map_view.refresh_static()
+	hover_card.hide()
+	hover_card_area_id = -1
+
+
+func _on_city_view_clicked(world: Vector2, double_click: bool) -> void:
+	if region == null:
+		return
+	if transit_tool.drawing:
+		if double_click:
+			transit_tool.build()
+		else:
+			transit_tool.add_point(world)
+		return
+	var area_id: int = levels.area_at(world)
+	if double_click:
+		_on_area_activated(area_id)
+	elif area_id >= 0:
+		_on_jurisdiction_selected(area_id)
+
+
+func _on_city_view_hovered(world: Vector2, screen_position: Vector2) -> void:
+	if region == null:
+		return
+	if transit_tool.drawing:
+		transit_tool.hover(world)
+		return
+	_on_area_hovered(levels.area_at(world), screen_position)
