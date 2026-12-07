@@ -29,6 +29,11 @@ const DevelopmentBudget = preload("res://scripts/simulation/development_budget.g
 const DevelopmentControls = preload("res://scripts/ui/development_controls.gd")
 const RoadTrafficSummary = preload("res://scripts/simulation/road_traffic_summary.gd")
 const RoadRouteBuilder = preload("res://scripts/simulation/road_route_builder.gd")
+const MainMenu = preload("res://scripts/ui/main_menu.gd")
+const SpeedControls = preload("res://scripts/ui/speed_controls.gd")
+## Game speeds as (simulation mode, pace index). The mode is chosen for the player.
+const SPEED_PRESETS = [[MultiScaleTraffic.MINUTE, 1], [MultiScaleTraffic.HOUR, 0], [MultiScaleTraffic.DAY, 0]]
+const SPEED_LIMIT_REASON = "Faster speeds summarize traffic by region.\nSelect a region or the whole state to use them."
 const ANIMATED_MAP_REDRAW_INTERVAL_MS = 150
 
 
@@ -64,7 +69,9 @@ var calendar_clock
 var playing: bool = true
 var speed_multiplier: float = 60.0 / 3600.0
 var simulation_mode: int = MultiScaleTraffic.MINUTE
-var pace_index: int = 0
+var pace_index: int = 1
+var speed_level: int = 0
+var preferred_speed_level: int = 0
 var simulation_credit: float = 0.0
 var real_rate_seconds: float = 0.0
 var game_rate_seconds: float = 0.0
@@ -72,6 +79,10 @@ var measured_rate: float = 0.0
 var map_view
 var hud
 var flow_timeline
+var main_menu
+var speed_controls
+var world_info_label: Label
+var menu_resume_playing := false
 var seed_input: SpinBox
 var seed_generate_button: Button
 var generation_rng := RandomNumberGenerator.new()
@@ -116,7 +127,6 @@ var calendar_label: Label
 var hourly_trip_label: Label
 var flow_detail_label: Label
 var flow_detail_separator: HSeparator
-var play_button: Button
 var dev_mode_button: Button
 var dev_mode_enabled: bool = false
 var speed_selector: OptionButton
@@ -183,7 +193,7 @@ func _ready() -> void:
 	get_window().min_size = Vector2i(1024, 700)
 	generation_rng.randomize()
 	_build_interface()
-	_on_generate_pressed()
+	main_menu.open(false)
 
 
 func _exit_tree() -> void:
@@ -318,6 +328,7 @@ func _process(delta: float) -> void:
 
 func _input(event: InputEvent) -> void:
 	if is_instance_valid(generation_overlay) or generation_start_pending or generation_thread!=null or generation_render_pending: return
+	if main_menu.visible: return
 	if not event is InputEventKey:
 		return
 	var key_event := event as InputEventKey
@@ -330,19 +341,11 @@ func _input(event: InputEvent) -> void:
 		KEY_SPACE:
 			_on_play_pressed()
 		KEY_1, KEY_KP_1:
-			_on_mode_selected(0)
+			_set_speed(0)
 		KEY_2, KEY_KP_2:
-			_on_mode_selected(1)
+			_set_speed(1)
 		KEY_3, KEY_KP_3:
-			_on_mode_selected(2)
-		KEY_4, KEY_KP_4:
-			_on_mode_selected(3)
-		KEY_Q:
-			_on_speed_selected(0)
-		KEY_W:
-			_on_speed_selected(1)
-		KEY_E:
-			_on_speed_selected(2)
+			_set_speed(2)
 		KEY_ESCAPE:
 			_dismiss_hud()
 		_:
@@ -372,46 +375,33 @@ func _build_interface() -> void:
 	hud.section_selected.connect(_on_hud_section)
 	hud.safe_area_changed.connect(map_view.set_hud_insets)
 	hud.funds_button.pressed.connect(func(): _on_jurisdiction_selected(selected_jurisdiction_id))
+	main_menu = MainMenu.new()
+	add_child(main_menu)
+	main_menu.hide()
+	main_menu.start_requested.connect(_generate_region)
+	main_menu.continue_requested.connect(_close_main_menu)
+	main_menu.quit_requested.connect(_on_quit_pressed)
+	seed_input = main_menu.seed_input
+	map_size_selector = main_menu.map_size_selector
+	generate_button = main_menu.reroll_button
+	seed_generate_button = main_menu.start_button
 	var header: VBoxContainer = hud.slots.Menu
-	var seed_label := Label.new()
-	seed_label.text = "Seed"
-	seed_label.add_theme_color_override("font_color", Color("667d83"))
-	header.add_child(seed_label)
-	seed_input = SpinBox.new()
-	seed_input.min_value = 1
-	seed_input.max_value = 9999999
-	seed_input.step = 1
-	seed_input.rounded = true
-	seed_input.value = 1
-	seed_input.tooltip_text = "Reuse this seed with From seed to recreate a map"
-	seed_input.custom_minimum_size = Vector2(116, 0)
-	header.add_child(seed_input)
-	var map_size_label := Label.new()
-	map_size_label.text = "Detail"
-	map_size_label.add_theme_color_override("font_color", Color("667d83"))
-	header.add_child(map_size_label)
-	map_size_selector = OptionButton.new()
-	map_size_selector.add_item("32 cities", 32)
-	map_size_selector.add_item("256 cities", 256)
-	map_size_selector.add_item("768 cities", 768)
-	map_size_selector.select(1)
-	map_size_selector.tooltip_text = "City detail within the same California-sized state"
-	header.add_child(map_size_selector)
-	generate_button = Button.new()
-	generate_button.text = "New map"
-	generate_button.tooltip_text = "Generate a new random state"
-	generate_button.pressed.connect(_on_generate_pressed)
-	header.add_child(generate_button)
-	seed_generate_button = Button.new()
-	seed_generate_button.text = "From seed"
-	seed_generate_button.tooltip_text = "Generate the state described by the displayed seed"
-	seed_generate_button.pressed.connect(func() -> void: _generate_region(int(seed_input.value)))
-	header.add_child(seed_generate_button)
-	var quit_button := Button.new()
-	quit_button.text = "Quit"
-	quit_button.tooltip_text = "Close Transitocracy"
-	quit_button.pressed.connect(_on_quit_pressed)
-	header.add_child(quit_button)
+	world_info_label = Label.new()
+	world_info_label.add_theme_color_override("font_color", Color("667d83"))
+	world_info_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	header.add_child(world_info_label)
+	for entry in [["Resume", "Close this menu • Escape", func(): hud.select_section("")], ["Main menu", "Start a new state or quit", _open_main_menu], ["Quit to desktop", "Close Transitocracy", _on_quit_pressed]]:
+		var menu_button := Button.new()
+		menu_button.text = entry[0]
+		menu_button.tooltip_text = entry[1]
+		menu_button.pressed.connect(entry[2])
+		header.add_child(menu_button)
+	header.add_child(HSeparator.new())
+	var developer_label := Label.new()
+	developer_label.text = "DEVELOPER"
+	developer_label.add_theme_font_size_override("font_size", 12)
+	developer_label.add_theme_color_override("font_color", Color("287b88"))
+	header.add_child(developer_label)
 
 	summary_label = Label.new()
 	summary_label.add_theme_font_size_override("font_size", 14)
@@ -423,14 +413,10 @@ func _build_interface() -> void:
 	hud.slots.Statistics.add_child(dynamics_label)
 	dynamics_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 
-	var clock_controls := HBoxContainer.new()
-	clock_controls.add_theme_constant_override("separation", 4)
-	hud.clock_slot.add_child(clock_controls)
-	play_button = Button.new()
-	play_button.text = "Pause"
-	play_button.tooltip_text = "Space: play or pause"
-	play_button.pressed.connect(_on_play_pressed)
-	clock_controls.add_child(play_button)
+	speed_controls = SpeedControls.new()
+	hud.clock_slot.add_child(speed_controls)
+	speed_controls.pause_toggled.connect(_on_play_pressed)
+	speed_controls.speed_chosen.connect(_set_speed)
 	dev_mode_button = Button.new()
 	dev_mode_button.text = "Dev Mode: Off"
 	dev_mode_button.toggle_mode = true
@@ -441,20 +427,20 @@ func _build_interface() -> void:
 	for label in ["Second", "Minute", "Hour", "Day"]:
 		mode_selector.add_item(label)
 	mode_selector.selected = MultiScaleTraffic.MINUTE
-	mode_selector.tooltip_text = "1 / 2 / 3 / 4: choose simulation detail and base clock rate"
+	mode_selector.tooltip_text = "Simulation detail. Normally chosen by the game speed."
 	mode_selector.item_selected.connect(_on_mode_selected)
-	clock_controls.add_child(mode_selector)
+	header.add_child(mode_selector)
 	speed_selector = OptionButton.new()
 	for label in ["1×", "2×", "4×"]:
 		speed_selector.add_item(label)
-	speed_selector.selected = 0
-	speed_selector.tooltip_text = "Q / W / E: choose playback pace"
+	speed_selector.selected = pace_index
+	speed_selector.tooltip_text = "Clock multiplier within the simulation detail"
 	speed_selector.item_selected.connect(_on_speed_selected)
-	clock_controls.add_child(speed_selector)
+	header.add_child(speed_selector)
 	rate_label = Label.new()
 	rate_label.text = "Actual --"
 	rate_label.custom_minimum_size.x = 120
-	hud.slots.Statistics.add_child(rate_label)
+	header.add_child(rate_label)
 	purpose_selector = OptionButton.new()
 	purpose_selector.add_item("All")
 	purpose_selector.add_item("Work")
@@ -836,7 +822,59 @@ func _on_play_pressed() -> void:
 	elif map_view != null and map_view.map_mode in ["Roads", "Trips"]:
 		map_view.queue_redraw()
 		trip_redraw_pending = false
-	play_button.text = "Pause" if playing else "Play"
+	_show_speed_state()
+
+
+func _set_speed(level: int) -> void:
+	preferred_speed_level = clampi(level, 0, SPEED_PRESETS.size() - 1)
+	if not playing:
+		_on_play_pressed()
+	_apply_speed()
+
+
+func _speed_limit() -> int:
+	if region != null and selected_jurisdiction_id >= 0 and selected_jurisdiction_id < region.jurisdictions.size():
+		if region.jurisdictions[selected_jurisdiction_id].kind not in ["State", "Region"]:
+			return 0
+	return SPEED_PRESETS.size() - 1
+
+
+## Applies the preferred speed, capped by what the current inspection scope allows.
+func _apply_speed() -> void:
+	speed_level = mini(preferred_speed_level, _speed_limit())
+	var preset: Array = SPEED_PRESETS[speed_level]
+	_on_speed_selected(preset[1])
+	if simulation_mode != preset[0]:
+		_on_mode_selected(preset[0])
+	_show_speed_state()
+
+
+func _show_speed_state() -> void:
+	if speed_controls == null:
+		return
+	# A developer mode choice can bypass the presets; reflect it unless a preset change is still deferred.
+	if deferred_mode_index < 0:
+		for level in range(SPEED_PRESETS.size()):
+			if SPEED_PRESETS[level][0] == simulation_mode:
+				speed_level = level
+	speed_controls.show_state(playing, speed_level, _speed_limit(), SPEED_LIMIT_REASON)
+
+
+func _open_main_menu() -> void:
+	if not main_menu.visible:
+		menu_resume_playing = playing
+	playing = false
+	hud.select_section("")
+	_show_speed_state()
+	main_menu.open(region != null)
+
+
+func _close_main_menu() -> void:
+	if region == null:
+		return
+	main_menu.hide()
+	playing = menu_resume_playing
+	_show_speed_state()
 
 
 func _on_dev_mode_toggled(enabled: bool) -> void:
@@ -907,6 +945,7 @@ func _on_mode_selected(index: int) -> void:
 			pending_day_source_mode = old_mode
 	if calendar_clock != null:
 		_sync_clock_view()
+	_show_speed_state()
 
 
 func _format_sim_duration(seconds: float) -> String:
@@ -930,7 +969,7 @@ func _on_time_selected(hour: int, minute: int) -> void:
 	inspected_hour = hour
 	inspected_minute = minute
 	playing = false
-	play_button.text = "Play"
+	_show_speed_state()
 	_sync_clock_view()
 
 
@@ -963,8 +1002,7 @@ func _on_jurisdiction_selected(area_id: int) -> void:
 	var local_scope: bool = area.kind not in ["State", "Region"]
 	mode_selector.set_item_disabled(MultiScaleTraffic.HOUR, local_scope)
 	mode_selector.set_item_disabled(MultiScaleTraffic.DAY, local_scope)
-	if simulation_mode >= MultiScaleTraffic.HOUR and local_scope:
-		_on_mode_selected(MultiScaleTraffic.MINUTE)
+	_apply_speed()
 	_cancel_road_preview()
 	selected_road_link_id = -1
 	_refresh_toll_controls()
@@ -1173,11 +1211,9 @@ func _generate_region(seed_value: int) -> void:
 	development_waiting_approval.clear()
 	approving_keys.clear()
 	seed_input.set_value_no_signal(seed_value)
-	seed_input.editable = false
+	main_menu.set_busy(true)
+	main_menu.hide()
 	var city_count: int = map_size_selector.get_selected_id()
-	generate_button.disabled = true
-	seed_generate_button.disabled = true
-	map_size_selector.disabled = true
 	summary_label.text = "Generating %s…" % map_size_selector.get_item_text(map_size_selector.selected)
 	# Show the loading interface before starting CPU work. Drain old workers
 	# asynchronously so generation cannot race their shared routing helpers.
@@ -1189,10 +1225,7 @@ func _generate_region(seed_value: int) -> void:
 	var worker := Thread.new()
 	var task := Callable(RegionSetup, "build").bind(seed_value, city_count, tax_input.value / 100.0,generation_progress)
 	if worker.start(task, Thread.PRIORITY_NORMAL) != OK:
-		generate_button.disabled = false
-		seed_generate_button.disabled = false
-		seed_input.editable = true
-		map_size_selector.disabled = false
+		main_menu.set_busy(false)
 		push_error("Could not start region generation worker.")
 		_generation_failed("Could not start generation. Please retry.")
 		return
@@ -1207,14 +1240,12 @@ func _poll_generation() -> void:
 		map_view.chunk_renderer.preparing_world=false
 		generation_overlay.queue_free()
 		playing=true
+		_show_speed_state()
 	if generation_thread == null or generation_thread.is_alive():
 		return
 	var result: Dictionary = generation_thread.wait_to_finish()
 	generation_thread = null
-	generate_button.disabled = false
-	seed_generate_button.disabled = false
-	seed_input.editable = true
-	map_size_selector.disabled = false
+	main_menu.set_busy(false)
 	if result.is_empty():
 		push_error("Region generation returned no data.")
 		_generation_failed("Generation returned no data. Please retry.")
@@ -1243,6 +1274,7 @@ func _dismiss_generation_failure() -> void:
 	if is_instance_valid(generation_overlay): generation_overlay.queue_free()
 	playing=generation_previous_playing
 	if region!=null: _refresh_region_summary()
+	else: main_menu.open(false)
 
 
 func _apply_generated_region(result: Dictionary) -> void:
@@ -1297,7 +1329,8 @@ func _apply_generated_region(result: Dictionary) -> void:
 	hud.hide_inspector()
 	_sync_clock_view()
 	playing = true
-	play_button.text = "Pause"
+	world_info_label.text = "%s  •  seed %d  •  %s" % [region.state_name, region.generation_seed, map_size_selector.get_item_text(map_size_selector.selected).get_slice(" · ", 0)]
+	_show_speed_state()
 	simulation_credit = 0.0
 
 
