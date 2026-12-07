@@ -287,6 +287,7 @@ func _process(delta: float) -> void:
 	last_handoff_us = Time.get_ticks_usec() - handoff_started
 	_record_area_summaries()
 	_ensure_compact_hour_worker()
+	_sync_traffic_focus()
 	if not playing or calendar_clock == null or traffic_state == null:
 		return
 	var target_rate: float = [1.0, 60.0, 3600.0, 86400.0][simulation_mode] * [1.0, 2.0, 4.0][pace_index]
@@ -311,7 +312,7 @@ func _process(delta: float) -> void:
 			break
 		if compact_hour and simulation_credit < float(mini(day_end, (traffic_state.unix_seconds / 3600 + 1) * 3600) - traffic_state.unix_seconds):
 			break
-		var quantum: int = 1 if simulation_mode == MultiScaleTraffic.SECOND else (60 if simulation_mode == MultiScaleTraffic.MINUTE else (86400 if compact_day else 3600))
+		var quantum: int = 60 if simulation_mode == MultiScaleTraffic.MINUTE else (86400 if compact_day else 3600)
 		var duration: int = mini(floori(simulation_credit), mini(quantum, day_end - traffic_state.unix_seconds))
 		if duration <= 0:
 			break
@@ -334,7 +335,7 @@ func _process(delta: float) -> void:
 		# Carry any fractional-day credit into the prepared day in this frame.
 		# Waiting for the next frame would visibly jump past midnight.
 		_ensure_day_profiles()
-	calendar_clock.fractional_second = minf(0.999, simulation_credit) if simulation_mode == MultiScaleTraffic.SECOND else 0.0
+	calendar_clock.fractional_second = 0.0
 	if compact_hour or compact_day:
 		var seconds_until_day_end: float = float((traffic_state.day_key + 1) * 86400 - traffic_state.unix_seconds)
 		var display_window: float = seconds_until_day_end
@@ -494,11 +495,11 @@ func _build_interface() -> void:
 	dev_mode_button.toggled.connect(_on_dev_mode_toggled)
 	header.add_child(dev_mode_button)
 	mode_selector = OptionButton.new()
-	for label in ["Second", "Minute", "Hour", "Day"]:
+	for label in ["Minute steps", "Hour steps", "Day steps"]:
 		mode_selector.add_item(label)
-	mode_selector.selected = MultiScaleTraffic.MINUTE
-	mode_selector.tooltip_text = "Simulation detail. Normally chosen by the game speed."
-	mode_selector.item_selected.connect(_on_mode_selected)
+	mode_selector.selected = 0
+	mode_selector.tooltip_text = "Simulation time step. Normally chosen by the game speed."
+	mode_selector.item_selected.connect(func(item: int) -> void: _on_mode_selected(item + MultiScaleTraffic.MINUTE))
 	header.add_child(mode_selector)
 	speed_selector = OptionButton.new()
 	for label in ["1×", "2×", "4×"]:
@@ -993,9 +994,9 @@ func _on_mode_selected(index: int) -> void:
 	# matching demand and traffic profiles arrive from the rebuild worker.
 	if region != null and _region_snapshot_busy():
 		deferred_mode_index = index
-		mode_selector.select(simulation_mode)
+		mode_selector.select(simulation_mode - MultiScaleTraffic.MINUTE)
 		return
-	if index < 0 or index > MultiScaleTraffic.DAY:
+	if index < MultiScaleTraffic.MINUTE or index > MultiScaleTraffic.DAY:
 		return
 	var old_mode: int = simulation_mode
 	if old_mode != index:
@@ -1007,7 +1008,7 @@ func _on_mode_selected(index: int) -> void:
 	elif old_mode == MultiScaleTraffic.HOUR and index != MultiScaleTraffic.HOUR:
 		_discard_compact_hour_precompute()
 	simulation_mode = index
-	mode_selector.select(index)
+	mode_selector.select(index - MultiScaleTraffic.MINUTE)
 	if old_mode != index:
 		week_timeline_history.clear()
 		week_timeline_start_key = traffic_state.day_key if index == MultiScaleTraffic.DAY and traffic_state != null else -1
@@ -1725,7 +1726,7 @@ func _sync_clock_view() -> void:
 	var traffic_display_time: Vector2 = _display_traffic_time(hour, fraction)
 	var inspection_status: String = ("uncalculated forecast" if forecast else "scheduled demand") if not traffic_ready else ("forecast" if forecast else "history")
 	var next_day_pending: bool = traffic_state.unix_seconds >= (traffic_state.day_key + 1) * 86400 and pending_day_result_key != traffic_state.day_key + 1
-	calendar_label.text = calendar_clock.get_display_text(simulation_mode == MultiScaleTraffic.SECOND)
+	calendar_label.text = calendar_clock.get_display_text(false)
 	if simulation_mode >= MultiScaleTraffic.HOUR:
 		calendar_label.text += "  •  estimated traffic"
 	if inspected_hour >= 0:
@@ -3282,3 +3283,16 @@ func _map_detail_level() -> String:
 	if region != null and levels.level() in ["City", "Neighborhood"]:
 		return "Neighborhood"
 	return "Neighborhood" if simulation_mode <= MultiScaleTraffic.MINUTE else ("Region" if simulation_mode == MultiScaleTraffic.HOUR else "State")
+
+
+## The city being viewed routes every neighborhood pair; the rest of the state
+## goes through city gateways (SimLayers). Large worlds already route city streets
+## per neighborhood for every city, so they keep the gateway layer everywhere.
+func _sync_traffic_focus() -> void:
+	if region == null or traffic_state == null or region.is_large_scale:
+		return
+	var city_id: int = -1
+	var city_area_id: int = levels.ancestor_of_kind(levels.area_id, "City") if levels.level() in ["City", "Neighborhood"] else -1
+	if city_area_id >= 0:
+		city_id = region.city_jurisdiction_ids.find(city_area_id)
+	MultiScaleTraffic.set_focus(traffic_state, city_id)

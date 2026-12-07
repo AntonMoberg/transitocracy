@@ -31,13 +31,13 @@ func _run() -> void:
 	if metrics.get("label", "") != "LIVE TRAFFIC" or metrics["served"].distance_to(main.traffic_state.last_served[0]) > 0.001:
 		_fail("Road inspector did not match the live road colors")
 		return
-	main._on_mode_selected(MultiScaleTraffic.SECOND)
+	main._on_mode_selected(MultiScaleTraffic.MINUTE)
 	main.playing = true
 	main._process(1.0)
 	main.playing = false
 	live = main.map_view._road_sample(0, link)
 	if main.map_view.road_traffic_mode != RegionMap.ROAD_LIVE or Vector2(live.x, live.y).distance_to(main.traffic_state.last_served[0]) > 0.001:
-		_fail("Second mode did not color roads from live hourly rates")
+		_fail("Minute steps did not keep live road colors after playing")
 		return
 	main._on_mode_selected(MultiScaleTraffic.HOUR)
 	main.playing = true
@@ -133,7 +133,7 @@ func _run() -> void:
 	main.map_size_selector.select(0)
 	main._generate_region(1729)
 	deadline = Time.get_ticks_msec() + 300000
-	while main.generation_thread != null and Time.get_ticks_msec() < deadline:
+	while (main.generation_start_pending or main.generation_thread != null or main.generation_render_pending) and Time.get_ticks_msec() < deadline:
 		await process_frame
 	if main.generation_thread != null or main.region.is_large_scale:
 		_fail("Small region generation timed out")

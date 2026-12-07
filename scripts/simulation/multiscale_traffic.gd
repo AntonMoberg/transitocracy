@@ -8,7 +8,10 @@ const CompactTrafficCalculator = preload("res://scripts/simulation/compact_traff
 const LocalStreetTraffic = preload("res://scripts/simulation/local_street_traffic.gd")
 const ModeChoice = preload("res://scripts/simulation/mode_choice.gd")
 
-const SECOND = 0
+const SimLayers = preload("res://scripts/simulation/sim_layers.gd")
+
+## Time steps. The game speed picks one; it changes how far each update jumps,
+## never where cars go. Spatial detail comes from SimLayers and the focus city.
 const MINUTE = 1
 const HOUR = 2
 const DAY = 3
@@ -19,6 +22,8 @@ static func new_day(region, flow_profile, unix_seconds: int, previous_state = nu
 	var state = State.new()
 	state.unix_seconds = unix_seconds
 	state.day_key = floori(float(unix_seconds) / float(SECONDS_PER_DAY))
+	if previous_state != null:
+		state.focus_city_id = previous_state.focus_city_id
 	var links: int = region.road_links.size()
 	state.queues.resize(links)
 	state.last_arrivals.resize(links)
@@ -126,6 +131,9 @@ static func fork_for_day(state):
 	var fork = State.new()
 	fork.local_districts = LocalStreetTraffic.copy_districts(state.local_districts)
 	fork.local_clock = state.local_clock
+	fork.focus_city_id = state.focus_city_id
+	fork.layers = state.layers
+	fork.layer_demand = state.layer_demand.duplicate()
 	fork.link_ids = state.link_ids.duplicate()
 	fork.queues = state.queues.duplicate()
 	fork.free_pair_times = state.free_pair_times
@@ -146,6 +154,9 @@ static func fork_for_week(state):
 	var fork = State.new()
 	fork.local_districts = LocalStreetTraffic.copy_districts(state.local_districts)
 	fork.local_clock = state.local_clock
+	fork.focus_city_id = state.focus_city_id
+	fork.layers = state.layers
+	fork.layer_demand = state.layer_demand.duplicate()
 	fork.unix_seconds = state.unix_seconds
 	fork.day_key = state.day_key
 	fork.next_bin = state.next_bin
@@ -208,34 +219,28 @@ static func invalidate(state) -> void:
 	state.compact_trees_by_mode.clear()
 
 
-static func change_mode(region, flow_profile, state, old_mode: int, new_mode: int) -> void:
+## Route the given city's neighborhoods individually (SimLayers.NO_FOCUS for none).
+static func set_focus(state, city_id: int) -> void:
+	if state.focus_city_id == city_id:
+		return
+	state.focus_city_id = city_id
+	state.layers = {}
+	state.layer_demand = {}
+	state.cached_hour = -1
+
+
+static func layers_for(region, state) -> Dictionary:
+	if state.layers.is_empty() or state.layers.group_of.size() != region.neighborhoods.size():
+		state.layers = SimLayers.build(region, state.focus_city_id)
+		state.layer_demand = {}
+	return state.layers
+
+
+## A new time step keeps every queue where it is; only the cached hour is rebuilt.
+static func change_mode(_region, _flow_profile, state, _old_step: int, new_step: int) -> void:
 	state.cached_hour = -1
 	state.cached_mode = -1
-	if old_mode >= HOUR and new_mode <= MINUTE:
-		# Retain the number of queued cars while distributing them over the
-		# currently likely local roads. This seeds detailed flow after a macro run.
-		var total := 0.0
-		for queue in state.queues:
-			total += queue.x + queue.y
-		_build_hour(region, flow_profile, state, new_mode, (state.unix_seconds % SECONDS_PER_DAY) / 3600)
-		var weights := PackedVector2Array()
-		weights.resize(state.queues.size())
-		var weight_total := 0.0
-		for index in range(weights.size()):
-			var link = region.road_links[index]
-			var capacity: float = RoadGraph.capacity_per_lane(link.road_class) * link.lanes_per_direction
-			var volume: Vector2 = state.cached_links[index]
-			var weight := Vector2(maxf(0.001, volume.x / capacity), maxf(0.001, volume.y / capacity))
-			weights[index] = weight
-			weight_total += weight.x + weight.y
-		for index in range(weights.size()):
-			state.queues[index] = weights[index] * (total / maxf(0.001, weight_total))
-		state.profile.end_queues = state.queues.duplicate()
-		var current_bin: int = clampi((state.unix_seconds % SECONDS_PER_DAY) / 900, 0, 95)
-		state.profile.quarter_hour_queues[current_bin] = state.queues.duplicate()
-	state.estimated = new_mode >= HOUR
-
-
+	state.estimated = new_step >= HOUR
 static func advance(region, flow_profile, state, target_seconds: int, mode: int) -> void:
 	var day_end: int = (state.day_key + 1) * SECONDS_PER_DAY
 	if region.is_large_scale and mode == DAY and target_seconds >= day_end:
@@ -254,7 +259,7 @@ static func advance(region, flow_profile, state, target_seconds: int, mode: int)
 		var hour_end: int = state.day_key * SECONDS_PER_DAY + (hour + 1) * 3600
 		var coarse_hour: bool = region.is_large_scale and mode >= HOUR and state.unix_seconds % 3600 == 0 and target_seconds - state.unix_seconds >= 3600
 		var bin_end: int = hour_end if coarse_hour else ((state.unix_seconds / 900) + 1) * 900
-		var quantum: int = 3600 if coarse_hour else (1 if mode == SECOND else (60 if mode == MINUTE else 900))
+		var quantum: int = 3600 if coarse_hour else (60 if mode == MINUTE else 900)
 		var step_end: int = mini(target_seconds, mini(day_end, mini(hour_end, mini(bin_end, state.unix_seconds + quantum))))
 		if step_end <= state.unix_seconds:
 			break
@@ -407,38 +412,28 @@ static func _finish_hour(region, state, hour: int) -> void:
 	state.profile.hourly_link_times[hour] = time_sum
 	if region.is_large_scale:
 		return
-	var mode: int = state.cached_mode
-	var group_count: int = region.neighborhoods.size() if mode <= MINUTE else (region.cities.size() if mode == HOUR else region.region_ids.size())
-	var representatives: Array[int] = []
-	if mode <= MINUTE:
-		for index in range(group_count):
-			representatives.append(index)
-	elif mode == HOUR:
-		for city in region.cities:
-			representatives.append(city["neighborhood_ids"][0])
-	else:
-		for area_id in region.region_ids:
-			representatives.append(region.jurisdictions[area_id].neighborhood_ids[0])
+	var layers: Dictionary = layers_for(region, state)
+	var group_count: int = layers.gateways.size()
+	var representatives: PackedInt32Array = layers.gateways
 	var paths: Array = state.paths_by_mode.get(0, [])
 	var internal_ratio := PackedFloat32Array()
 	var internal_length := PackedFloat32Array()
 	internal_ratio.resize(group_count)
 	internal_length.resize(group_count)
-	if mode >= HOUR:
-		for index in range(region.road_links.size()):
-			var link = region.road_links[index]
-			var from_group: int = _group_for_node(region, link.from_node_id, mode)
-			if from_group != _group_for_node(region, link.to_node_id, mode):
-				continue
-			var free_minutes: float = link.length_km * 60.0 / RoadGraph.free_speed_kmh(link.road_class)
-			internal_ratio[from_group] += link.length_km * 0.5 * (time_sum[index].x + time_sum[index].y) / maxf(0.01, free_minutes)
-			internal_length[from_group] += link.length_km
+	for index in range(region.road_links.size()):
+		var link = region.road_links[index]
+		var group: int = SimLayers.coarse_group_for_link(region, layers, link.from_node_id, link.to_node_id)
+		if group < 0:
+			continue
+		var free_minutes: float = link.length_km * 60.0 / RoadGraph.free_speed_kmh(link.road_class)
+		internal_ratio[group] += link.length_km * 0.5 * (time_sum[index].x + time_sum[index].y) / maxf(0.01, free_minutes)
+		internal_length[group] += link.length_km
 	var factors: Array[PackedFloat32Array] = []
 	for source_group in range(group_count):
 		var factor_row := PackedFloat32Array()
 		factor_row.resize(group_count)
 		for target_group in range(group_count):
-			if mode >= HOUR and source_group == target_group and internal_length[source_group] > 0.0:
+			if source_group == target_group and internal_length[source_group] > 0.0:
 				factor_row[target_group] = clampf(internal_ratio[source_group] / internal_length[source_group], 1.0, 4.0)
 				continue
 			var source_id: int = representatives[source_group]
@@ -452,11 +447,11 @@ static func _finish_hour(region, state, hour: int) -> void:
 		factors.append(factor_row)
 	var pair_times: Array = []
 	for origin in range(region.neighborhoods.size()):
-		var origin_group: int = origin if mode <= MINUTE else (region.neighborhoods[origin].city_id if mode == HOUR else region.neighborhoods[origin].region_id)
+		var origin_group: int = layers.group_of[origin]
 		var adjusted := PackedFloat32Array()
 		adjusted.resize(region.neighborhoods.size())
 		for destination in range(region.neighborhoods.size()):
-			var destination_group: int = destination if mode <= MINUTE else (region.neighborhoods[destination].city_id if mode == HOUR else region.neighborhoods[destination].region_id)
+			var destination_group: int = layers.group_of[destination]
 			adjusted[destination] = state.free_pair_times[origin][destination] * factors[origin_group][destination_group]
 		pair_times.append(adjusted)
 	state.profile.hourly_pair_times[hour] = pair_times
@@ -475,35 +470,19 @@ static func _precompute_demand(region, flow_profile, state) -> void:
 	else:
 		for hour_index in range(24):
 			results[hour_index] = _build_hour_demand(region, flow_profile, hour_index)
-	state.hourly_demand[MINUTE] = []
-	state.hourly_demand[HOUR] = []
-	state.hourly_demand[DAY] = []
+	state.hourly_demand = []
 	for result in results:
-		state.hourly_demand[MINUTE].append(result["detailed"])
-		state.hourly_demand[HOUR].append(result["city"])
-		state.hourly_demand[DAY].append(result["region"])
+		state.hourly_demand.append(result["detailed"])
 		state.hourly_fiscal_base.append(result["fiscal"])
 
 
 static func _build_hour_demand(region, flow_profile, hour: int) -> Dictionary:
 	var neighborhood_count: int = region.neighborhoods.size()
-	var city_count: int = region.cities.size()
-	var region_count: int = region.region_ids.size()
 	var detailed: Array[PackedFloat32Array] = []
-	var city: Array[PackedFloat32Array] = []
-	var planning_region: Array[PackedFloat32Array] = []
 	for _index in range(neighborhood_count):
 		var row := PackedFloat32Array()
 		row.resize(neighborhood_count)
 		detailed.append(row)
-	for _index in range(city_count):
-		var row := PackedFloat32Array()
-		row.resize(city_count)
-		city.append(row)
-	for _index in range(region_count):
-		var row := PackedFloat32Array()
-		row.resize(region_count)
-		planning_region.append(row)
 	var fiscal: Dictionary = {"shopping": {}, "city_parking": {}, "neighborhood_parking": {}}
 	var parking_fees: PackedFloat32Array = ModeChoice.parking_fees_by_neighborhood(region)
 	for origin in range(neighborhood_count):
@@ -527,12 +506,6 @@ static func _build_hour_demand(region, flow_profile, hour: int) -> Dictionary:
 			var detailed_row: PackedFloat32Array = detailed[origin]
 			detailed_row[destination] = cars
 			detailed[origin] = detailed_row
-			var city_row: PackedFloat32Array = city[home.city_id]
-			city_row[destination_neighborhood.city_id] += cars
-			city[home.city_id] = city_row
-			var region_row: PackedFloat32Array = planning_region[home.region_id]
-			region_row[destination_neighborhood.region_id] += cars
-			planning_region[home.region_id] = region_row
 			var outbound_shop: float = flow_profile.hourly_shopping_outbound_od[hour][origin][destination]
 			var county_id: int = region.jurisdiction_for_neighborhood(destination, "County").id
 			fiscal["shopping"][county_id] = float(fiscal["shopping"].get(county_id, 0.0)) + outbound_shop * FiscalCalculator.shopping_spend(region, origin)
@@ -541,7 +514,7 @@ static func _build_hour_demand(region, flow_profile, hour: int) -> Dictionary:
 			var neighborhood_id: int = destination_neighborhood.jurisdiction_id
 			fiscal["city_parking"][city_id] = float(fiscal["city_parking"].get(city_id, 0.0)) + outbound
 			fiscal["neighborhood_parking"][neighborhood_id] = float(fiscal["neighborhood_parking"].get(neighborhood_id, 0.0)) + outbound
-	return {"detailed": detailed, "city": city, "region": planning_region, "fiscal": fiscal}
+	return {"detailed": detailed, "fiscal": fiscal}
 
 
 static func _build_hour(region, flow_profile, state, mode: int, hour: int) -> void:
@@ -550,19 +523,12 @@ static func _build_hour(region, flow_profile, state, mode: int, hour: int) -> vo
 		return
 	state.cached_hour = hour
 	state.cached_mode = mode
-	var group_mode: int = MINUTE if mode <= MINUTE else mode
-	var grouped: Array = state.hourly_demand[group_mode][hour]
+	var layers: Dictionary = layers_for(region, state)
+	if not state.layer_demand.has(hour):
+		state.layer_demand[hour] = SimLayers.aggregate(layers, state.hourly_demand[hour])
+	var grouped: Array = state.layer_demand[hour]
 	var group_count: int = grouped.size()
-	var representatives: Array[int] = []
-	if group_mode == MINUTE:
-		for index in range(group_count):
-			representatives.append(index)
-	elif group_mode == HOUR:
-		for city in region.cities:
-			representatives.append(city["neighborhood_ids"][0])
-	else:
-		for area_id in region.region_ids:
-			representatives.append(region.jurisdictions[area_id].neighborhood_ids[0])
+	var representatives: PackedInt32Array = layers.gateways
 	var fiscal_base: Dictionary = state.hourly_fiscal_base[hour]
 	var fiscal: Dictionary = {}
 	for area_id in fiscal_base["shopping"]:
@@ -595,16 +561,15 @@ static func _build_hour(region, flow_profile, state, mode: int, hour: int) -> vo
 				else:
 					value.y += cars
 				volume[edge.x] = value
-	if group_mode >= HOUR:
-		_add_internal_group_load(region, group_mode, grouped, volume)
+	_add_internal_group_load(region, layers, grouped, volume)
 	state.cached_links = volume
 	state.profile.hourly_volumes[hour] = volume.duplicate()
 
 
-static func _add_internal_group_load(region, mode: int, grouped: Array, volume: PackedVector2Array) -> void:
-	# The aggregate OD matrix keeps same-city or same-region trips on its diagonal.
-	# Estimate their road use with two city hops or four regional hops per trip.
-	# This keeps local traffic in the capacity calculation without routing each OD.
+static func _add_internal_group_load(region, layers: Dictionary, grouped: Array, volume: PackedVector2Array) -> void:
+	# A coarse city keeps its internal trips on the matrix diagonal. Estimate their
+	# road use as two hops per trip spread by capacity over the city's own roads,
+	# so local traffic counts against capacity without routing each pair.
 	var count: int = grouped.size()
 	var internal_capacity := PackedFloat32Array()
 	internal_capacity.resize(count)
@@ -612,12 +577,9 @@ static func _add_internal_group_load(region, mode: int, grouped: Array, volume: 
 	link_groups.resize(region.road_links.size())
 	for index in range(region.road_links.size()):
 		var link = region.road_links[index]
-		var from_group: int = _group_for_node(region, link.from_node_id, mode)
-		var to_group: int = _group_for_node(region, link.to_node_id, mode)
-		link_groups[index] = from_group if from_group == to_group else -1
+		link_groups[index] = SimLayers.coarse_group_for_link(region, layers, link.from_node_id, link.to_node_id)
 		if link_groups[index] >= 0:
 			internal_capacity[link_groups[index]] += RoadGraph.capacity_per_lane(link.road_class) * link.lanes_per_direction
-	var estimated_hops: float = 2.0 if mode == HOUR else 4.0
 	for index in range(region.road_links.size()):
 		var group_id: int = link_groups[index]
 		if group_id < 0 or internal_capacity[group_id] <= 0.0:
@@ -627,7 +589,7 @@ static func _add_internal_group_load(region, mode: int, grouped: Array, volume: 
 			continue
 		var link = region.road_links[index]
 		var capacity: float = RoadGraph.capacity_per_lane(link.road_class) * link.lanes_per_direction
-		var direction_load: float = 0.5 * internal_cars * estimated_hops * capacity / internal_capacity[group_id]
+		var direction_load: float = internal_cars * capacity / internal_capacity[group_id]
 		volume[index] += Vector2(direction_load, direction_load)
 
 
@@ -637,11 +599,6 @@ static func _credit(fiscal: Dictionary, area_id: int, kind: String, amount: floa
 	if not fiscal.has(area_id):
 		fiscal[area_id] = {"sales": 0.0, "fee": 0.0}
 	fiscal[area_id][kind] += amount
-
-
-static func _group_for_node(region, node_id: int, mode: int) -> int:
-	var city_id: int = _node_city(region, node_id)
-	return city_id if mode == HOUR else region.cities[city_id]["region_id"]
 
 
 static func _node_city(region, node_id: int) -> int:

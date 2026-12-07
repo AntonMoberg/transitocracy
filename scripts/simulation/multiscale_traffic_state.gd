@@ -24,7 +24,13 @@ var link_to_nodes: PackedInt32Array = PackedInt32Array()
 var free_link_costs: PackedVector2Array = PackedVector2Array()
 var free_pair_times: Array = []
 var junction_capacity_hr: PackedFloat32Array = PackedFloat32Array()
-var hourly_demand: Dictionary = {}
+## Car trips per hour between neighborhoods (24 matrices).
+var hourly_demand: Array = []
+## City routed per neighborhood (SimLayers); -1 routes every city through its gateway.
+var focus_city_id: int = -1
+var layers: Dictionary = {}
+## hour -> demand aggregated into the current layers
+var layer_demand: Dictionary = {}
 var hourly_fiscal_base: Array[Dictionary] = []
 var departed_trips: float = 0.0
 var served_cars: float = 0.0
