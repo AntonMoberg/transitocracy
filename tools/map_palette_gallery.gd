@@ -5,7 +5,7 @@ func _initialize() -> void: call_deferred("_run")
 func _run() -> void:
 	root.size = Vector2i(1920,1080)
 	root.content_scale_size = root.size
-	var region = Setup.build(1729,256,0.1).region
+	var region = Setup.build(1729, 0.1).region
 	var map := RegionMap.new()
 	root.add_child(map)
 	map.size = Vector2(1920,1080)

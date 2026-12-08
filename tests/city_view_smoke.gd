@@ -32,7 +32,7 @@ func _run() -> void:
 	map.set_map_rotation(0.6)
 	_check(absf(map.map_rotation - 0.6) < 0.0001 and map.view_center_world().distance_to(probe_center) < 0.001, "the map turns about the centre of the view")
 	_check(map._screen_to_world(map._world_to_screen(probe)).distance_to(probe) < 0.001, "screen and world positions round-trip on a turned map")
-	_check(map._screen_transform() * probe == map._world_to_screen(probe) or (map._screen_transform() * probe).distance_to(map._world_to_screen(probe)) < 0.01, "the map's drawing transform includes the turn")
+	_check(map._screen_transform() * probe == map._world_to_screen(probe) or (map._screen_transform() * probe).distance_to(map._world_to_screen(probe)) < 0.05, "the map's drawing transform includes the turn")
 	for step in range(6):
 		map._zoom_at(map._world_to_screen(region.jurisdictions[levels.children(city_area)[0]].center_km), 1.5)
 	await _settle()

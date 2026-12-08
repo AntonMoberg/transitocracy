@@ -11,7 +11,6 @@ const RoadRebuild = preload("res://scripts/simulation/road_rebuild.gd")
 const Roads = preload("res://scripts/simulation/road_link_data.gd")
 
 const SEED = 8752568
-const CITY = 4
 const TOLERANCE_KM = 0.03
 
 
@@ -20,7 +19,7 @@ func _initialize() -> void:
 
 
 func _run() -> void:
-	var built: Dictionary = Setup.build(SEED, 32, 0.1)
+	var built: Dictionary = Setup.build(SEED, 0.1)
 	var region = built["region"]
 	region.dev_mode = true
 	var edge: int = _east_edge_node(region)
@@ -87,7 +86,7 @@ static func _east_edge_node(region) -> int:
 			continue
 		for id in [link.from_node_id, link.to_node_id]:
 			var node = region.road_nodes[id]
-			if node.city_id != CITY or node.is_urban_street:
+			if node.city_id != region.start_city_id or node.is_urban_street:
 				continue
 			if best < 0 or node.position_km.x > region.road_nodes[best].position_km.x:
 				best = id

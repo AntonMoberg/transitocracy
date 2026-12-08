@@ -21,10 +21,10 @@ func _initialize() -> void:
 			var region
 			if OS.get_cmdline_user_args().has("--roads-only"):
 				var generator=preload("res://scripts/simulation/region_generator.gd")
-				region=generator.generate_region(seed_value) if cities==32 else generator.generate_large_region(seed_value,cities)
+				region=generator.generate_region(seed_value)
 				Network.generate(region)
 				preload("res://scripts/simulation/accessibility_calculator.gd").recalculate(region)
-			else: region=Setup.build(seed_value,cities,0.10).region
+			else: region=Setup.build(seed_value, 0.10).region
 			_check(region.validation_errors().is_empty(),"region validation failed: %s" % region.validation_errors())
 			var totals := {}
 			var topology:=Topology.audit(region,true)

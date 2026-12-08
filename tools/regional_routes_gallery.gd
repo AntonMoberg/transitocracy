@@ -21,7 +21,7 @@ func _run() -> void:
 	root.grab_focus()
 	DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
 	await process_frame
-	var payload:Dictionary=Setup.build(seed_value,cities,.1)
+	var payload:Dictionary=Setup.build(seed_value, .1)
 	errors.append_array(payload.errors)
 	if not errors.is_empty(): push_error(str(errors)); quit(1); return
 	var region=payload.region

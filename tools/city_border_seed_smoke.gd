@@ -1,4 +1,7 @@
 extends SceneTree
+## Not in the suite: towns in a new province world start 14+ km apart, so no
+## proposed district reaches a town border. Needs a scenario where two towns
+## have grown together (or a closer start) before it can return to tests/.
 
 const RegionGenerator = preload("res://scripts/simulation/region_generator.gd")
 const RoadNetworkGenerator = preload("res://scripts/simulation/road_network_generator.gd")
@@ -15,7 +18,7 @@ func _run() -> void:
 	var region = null
 	var first_id := -1
 	for seed_value in [1729, 7113721, 8752568, 5424046, 42, 925731]:
-		region = RegionGenerator.generate_large_region(seed_value, 256)
+		region = RegionGenerator.generate_region(seed_value)
 		RoadNetworkGenerator.generate(region)
 		DevelopmentPlanner.refresh_candidates(region)
 		for candidate in region.development_candidates:

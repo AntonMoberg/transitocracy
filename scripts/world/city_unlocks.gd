@@ -25,7 +25,7 @@ const NEIGHBOURS_REVEALED := 3
 const REVEAL_MARGIN_KM := 25.0
 ## Placeholder milestone until Phase 8: joined residents per joined town
 ## before another town can join.
-const RESIDENTS_PER_JOINED_TOWN := 8000
+const RESIDENTS_PER_JOINED_TOWN := 20000
 
 
 static func status(region, city_id: int) -> String:
@@ -56,7 +56,7 @@ static func assign_start(region) -> void:
 	region.city_status.fill(HIDDEN)
 	if region.inhabited_city_ids.is_empty():
 		return
-	var start: int = choose_start(region)
+	var start: int = region.start_city_id if region.inhabited_city_ids.has(region.start_city_id) else choose_start(region)
 	region.start_city_id = start
 	region.city_status[start] = JOINED
 	var revealed: Array[int] = [start]

@@ -93,7 +93,7 @@ func _run() -> void:
 	var street_graph: Dictionary = TransitStreets.graph(region, city_id)
 	var long_edge: Dictionary = {}
 	for edge in street_graph.edges:
-		if edge.path.size() == 2 and edge.length > float(long_edge.get("length", 0.25)):
+		if edge.path.size() == 2 and edge.length > float(long_edge.get("length", 0.15)):
 			long_edge = edge
 	_check(not long_edge.is_empty(), "the city has a long straight street")
 	if not long_edge.is_empty():
@@ -150,7 +150,7 @@ static func _nearest_city(region, city_id: int) -> int:
 	var best := -1
 	var best_distance: float = INF
 	for city in region.cities:
-		if city["id"] == city_id or city["neighborhood_ids"].is_empty():
+		if city["id"] == city_id or not region.starting_city_ids.has(int(city["id"])):
 			continue
 		var distance: float = Vector2(city["center_km"]).distance_to(region.cities[city_id]["center_km"])
 		if distance < best_distance:

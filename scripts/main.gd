@@ -132,8 +132,10 @@ var world_info_label: Label
 var menu_resume_playing := false
 var seed_input: SpinBox
 var seed_generate_button: Button
+## The game simulates flows between towns compactly (scales to many towns);
+## tests may switch to the detailed simulation.
+var large_scale_simulation := true
 var generation_rng := RandomNumberGenerator.new()
-var map_size_selector: OptionButton
 var generate_button: Button
 var generation_progress
 var generation_overlay
@@ -529,7 +531,6 @@ func _build_interface() -> void:
 	main_menu.continue_requested.connect(_close_main_menu)
 	main_menu.quit_requested.connect(_on_quit_pressed)
 	seed_input = main_menu.seed_input
-	map_size_selector = main_menu.map_size_selector
 	generate_button = main_menu.reroll_button
 	seed_generate_button = main_menu.start_button
 	var header: VBoxContainer = hud.slots.Menu
@@ -1408,8 +1409,7 @@ func _generate_region(seed_value: int) -> void:
 	seed_input.set_value_no_signal(seed_value)
 	main_menu.set_busy(true)
 	main_menu.hide()
-	var city_count: int = map_size_selector.get_selected_id()
-	summary_label.text = "Generating %s…" % map_size_selector.get_item_text(map_size_selector.selected)
+	summary_label.text = "Generating a new world…"
 	# Show the loading interface before starting CPU work. Drain old workers
 	# asynchronously so generation cannot race their shared routing helpers.
 	await get_tree().process_frame
@@ -1418,7 +1418,7 @@ func _generate_region(seed_value: int) -> void:
 		await get_tree().process_frame
 	generation_start_pending=false
 	var worker := Thread.new()
-	var task := Callable(RegionSetup, "build").bind(seed_value, city_count, tax_input.value / 100.0,generation_progress)
+	var task := Callable(RegionSetup, "build").bind(seed_value, tax_input.value / 100.0, generation_progress, large_scale_simulation)
 	if worker.start(task, Thread.PRIORITY_NORMAL) != OK:
 		main_menu.set_busy(false)
 		push_error("Could not start region generation worker.")
@@ -1529,7 +1529,7 @@ func _apply_generated_region(result: Dictionary) -> void:
 	_navigate_to(levels.home_area(), false)
 	_sync_clock_view()
 	playing = true
-	world_info_label.text = "%s  •  seed %d  •  %s" % [region.state_name, region.generation_seed, map_size_selector.get_item_text(map_size_selector.selected).get_slice(" · ", 0)]
+	world_info_label.text = "%s  •  seed %d" % [region.state_name, region.generation_seed]
 	_show_speed_state()
 	simulation_credit = 0.0
 

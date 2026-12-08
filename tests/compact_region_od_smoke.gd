@@ -9,7 +9,7 @@ func _initialize() -> void:
 
 
 func _run() -> void:
-	var setup: Dictionary = Setup.build(1729, 256, 0.1)
+	var setup: Dictionary = Setup.build(1729, 0.1, null, true)
 	var region = setup["region"]
 	var profile = setup["flow"]
 	for purpose in [FlowProfile.WORK, FlowProfile.COMMERCIAL, FlowProfile.SOCIAL]:

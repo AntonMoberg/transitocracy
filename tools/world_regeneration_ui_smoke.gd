@@ -14,14 +14,13 @@ func _run() -> void:
 	root.content_scale_mode=Window.CONTENT_SCALE_MODE_VIEWPORT
 	root.grab_focus()
 	DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
-	var main=await Fixture.attach(self,1,8353461)
+	var main=await Fixture.attach(self,8353461,true)
 	main.playing=false
 	if main.region==null: errors.append("Initial world generation failed"); _finish(); return
 	await Fixture.settle_map(self,main.map_view,30000)
 	var old_terrain=main.region.terrain
 	var old_nodes:Array=[]
 	for chunk in main.map_view.chunk_renderer.chunks.values(): old_nodes.append_array(chunk.nodes)
-	main.map_size_selector.select(2)
 	main._generate_region(4254893)
 	var deadline:=Time.get_ticks_msec()+300000
 	while main.generation_start_pending or main.generation_thread!=null or main.generation_render_pending:

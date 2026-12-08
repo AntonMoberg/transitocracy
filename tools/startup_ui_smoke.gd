@@ -4,7 +4,6 @@ func _initialize() -> void:
 	call_deferred("_run")
 func _run() -> void:
 	var main=preload("res://tests/ui_fixture.gd").FixtureMain.new()
-	main.fixture_size=1
 	root.add_child(main)
 	await process_frame
 	if not is_instance_valid(main.generation_overlay) or not main.generation_overlay.visible:

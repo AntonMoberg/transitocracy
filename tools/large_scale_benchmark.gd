@@ -16,7 +16,7 @@ func _run() -> void:
 		if argument.begins_with("--cities="):
 			city_count = int(argument.trim_prefix("--cities="))
 	var start_us: int = Time.get_ticks_usec()
-	var result: Dictionary = RegionSetup.build(1729, city_count, 0.1)
+	var result: Dictionary = RegionSetup.build(1729, 0.1)
 	print("Initial build: %.1f ms" % (float(Time.get_ticks_usec() - start_us) / 1000.0))
 	var region = result["region"]
 	var flow = result["flow"]

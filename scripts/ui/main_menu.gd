@@ -7,16 +7,10 @@ signal quit_requested
 
 const GameHUD = preload("res://scripts/ui/game_hud.gd")
 const MAX_SEED = 9999999
-const DETAIL_OPTIONS = [
-	["Light · 32 municipalities", 32],
-	["Standard · 256 municipalities", 256],
-	["Rich · 768 municipalities", 768],
-]
 ## Mini-map-style line colors for the decorative backdrop.
 const LINE_COLORS = [Color("e0644f"), Color("287b88"), Color("e3a33b"), Color("6c8f3f"), Color("8a6bb8")]
 
 var seed_input: SpinBox
-var map_size_selector: OptionButton
 var reroll_button: Button
 var start_button: Button
 var continue_button: Button
@@ -64,13 +58,6 @@ func _ready() -> void:
 	column.add_child(continue_button)
 
 	column.add_child(_section("NEW STATE"))
-	column.add_child(_caption("World detail"))
-	map_size_selector = OptionButton.new()
-	for option in DETAIL_OPTIONS:
-		map_size_selector.add_item(option[0], option[1])
-	map_size_selector.select(1)
-	map_size_selector.tooltip_text = "How many municipalities the state is divided into. The land area stays the same."
-	column.add_child(map_size_selector)
 	column.add_child(_caption("Seed"))
 	var seed_row := HBoxContainer.new()
 	seed_row.add_theme_constant_override("separation", 6)
@@ -82,7 +69,7 @@ func _ready() -> void:
 	seed_input.rounded = true
 	seed_input.value = rng.randi_range(1, MAX_SEED)
 	seed_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	seed_input.tooltip_text = "The same seed and detail always create the same state"
+	seed_input.tooltip_text = "The same seed always creates the same world"
 	seed_row.add_child(seed_input)
 	reroll_button = Button.new()
 	reroll_button.text = "Random"
@@ -121,7 +108,6 @@ func set_can_continue(value: bool) -> void:
 
 func set_busy(busy: bool) -> void:
 	seed_input.editable = not busy
-	map_size_selector.disabled = busy
 	reroll_button.disabled = busy
 	start_button.disabled = busy
 

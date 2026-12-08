@@ -72,6 +72,9 @@ var start_city_id := -1
 var inhabited_city_ids: Array[int] = []
 ## The part of the world generated in detail; country roads stay inside it.
 var revealed_bounds := Rect2()
+## Province world (scripts/world/province_world.gd): generated provinces,
+## Vector2i grid -> {"county_id", "region_id"} (indices, -1 for sea).
+var provinces: Dictionary = {}
 var growth_paused: bool = false
 var urban_route_cache: Dictionary = {}
 var urban_route_revision: int = -1

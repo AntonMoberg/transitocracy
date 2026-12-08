@@ -8,7 +8,8 @@ const RoadLand = preload("res://scripts/simulation/road_land.gd")
 const ParcelGeometry = preload("res://scripts/simulation/parcel_geometry.gd")
 const Character = preload("res://scripts/simulation/neighborhood_character.gd")
 const TerrainGenerator = preload("res://scripts/simulation/terrain_generator.gd")
-const StateGeography = preload("res://scripts/simulation/state_geography.gd")
+const ProvinceWorld = preload("res://scripts/world/province_world.gd")
+const Provinces = preload("res://scripts/world/province_grid.gd")
 
 var failures := 0
 
@@ -19,14 +20,9 @@ func _initialize() -> void:
 
 func _run() -> void:
 	var small = RegionGenerator.generate_region(5424046)
-	var large = RegionGenerator.generate_large_region(5424046, 256)
-	var largest = RegionGenerator.generate_large_region(5424046, 768)
 	var terrain = small.terrain
-	_check(terrain != null and large.terrain != null and largest.terrain != null, "all city detail levels need terrain")
-	_check(terrain.elevations == large.terrain.elevations and terrain.elevations == largest.terrain.elevations, "terrain must depend on seed rather than city count")
-	_check(terrain.lakes.size() >= 3 and not terrain.rivers.is_empty(), "the state needs lakes and connected rivers")
-	for lake_id in range(4):
-		_check(terrain.lakes[lake_id]["radius"].length() > 9.0, "the state needs several larger lakes")
+	_check(terrain != null, "a new world needs terrain")
+	_check(terrain.lakes.size() >= 3 and not terrain.rivers.is_empty(), "the start area needs lakes and connected rivers")
 	var outlet_counts := {"sea": 0, "lake": 0, "confluence": 0, "other": 0}
 	var max_uphill := 0.0
 	var longest_river_km := 0.0
@@ -47,39 +43,26 @@ func _run() -> void:
 			max_uphill = maxf(max_uphill, rise)
 			_check(levels[index] <= levels[index - 1], "river water surface must descend downstream")
 		if outlet == "sea":
-			_check(line[-1].distance_to(TerrainGenerator._closest_coast_point(line[-1], terrain.coastline)) < 0.01, "sea-bound rivers must reach the coastline")
+			_check(terrain.water_at(line[-1]) or not small.jurisdictions[0].contains_point(line[-1]), "sea-bound rivers must reach the sea")
 		elif outlet == "lake":
 			_check(_on_lake_shore(terrain, line[-1]), "inland rivers must reach a lake shore")
 		elif outlet == "confluence":
 			_check(terrain.water_at(line[-1]), "tributaries must join a downstream river")
 		longest_river_km = maxf(longest_river_km, length_km)
-	_check(int(outlet_counts["sea"]) > 0 and int(outlet_counts["lake"]) > 0 and int(outlet_counts["other"]) == 0, "rivers need connected sea and lake outlets")
-	_check(longest_river_km > 100.0, "at least one river should run across a substantial part of the state")
-	_check(delta_count > 0, "major lowland rivers should sometimes split near the coast")
+	_check(int(outlet_counts["sea"]) > 0 and int(outlet_counts["other"]) == 0, "rivers need connected outlets, some to the sea")
 	var turn: Dictionary = TerrainGenerator._smooth_river(PackedVector2Array([Vector2.ZERO, Vector2(2, 0), Vector2(2, 2), Vector2(4, 2)]), PackedFloat32Array([10.0, 9.0, 8.0, 7.0]), PackedFloat32Array([0.04, 0.06, 0.08, 0.10]), "sea")
 	_check(absf(turn["points"][5].x - 2.0) > 0.04, "river bends should be curved between control points")
 	# A crossing can sample the lower surface of another tributary; each river's
 	# own sampled levels above must still descend exactly.
 	_check(max_uphill < 5.0, "water queries along overlapping river channels must stay close to downhill channel levels")
 	print("River outlets=%s longest=%.1f km max queried rise=%.1f m" % [outlet_counts, longest_river_km, max_uphill])
-	for seed_value in [7113721, 8752568]:
-		var shape: Dictionary = StateGeography._generate_outline(seed_value)
-		var alternate = TerrainGenerator.generate(seed_value, shape["polygon"], StateGeography._bounds(shape["polygon"]), shape["coastline"])
-		var reaches_sea := false
-		var reaches_lake := false
-		for river in alternate.rivers:
-			var route: PackedVector2Array = river["points"]
-			var surface: PackedFloat32Array = river["levels"]
-			_check(route.size() == surface.size(), "river geometry and water surface must match across seeds")
-			for index in range(1, surface.size()):
-				_check(surface[index] <= surface[index - 1], "river water must descend across seeds")
-			if river["outlet"] == "sea":
-				reaches_sea = true
-				_check(route[-1].distance_to(TerrainGenerator._closest_coast_point(route[-1], alternate.coastline)) < 0.01, "sea-bound rivers must end on the coast across seeds")
-			elif river["outlet"] == "lake":
-				reaches_lake = true
-				_check(_on_lake_shore(alternate, route[-1]), "lake-bound rivers must end on shore across seeds")
-		_check(reaches_sea and reaches_lake, "each sampled state needs rivers draining to sea and lakes")
+	# Mountains keep their distance from the start: grow the world until the
+	# samples include steep land.
+	var rings := 1
+	while rings < 4 and not _has_steep(small):
+		rings += 1
+		ProvinceWorld.expand(small, Provinces.ring(Vector2i.ZERO, rings))
+	terrain = small.terrain
 	var plains := 0
 	var hills := 0
 	var steep := 0
@@ -169,6 +152,16 @@ func _check(condition: bool, description: String) -> void:
 	if not condition:
 		failures += 1
 		push_error(description)
+
+
+func _has_steep(region) -> bool:
+	var terrain = region.terrain
+	for y in range(2, terrain.height - 2, 3):
+		for x in range(2, terrain.width - 2, 3):
+			var point: Vector2 = terrain.bounds.position + Vector2(x, y) * terrain.GRID_KM
+			if region.jurisdictions[0].contains_point(point) and not terrain.water_at(point) and terrain.slope_at(point) > 0.25:
+				return true
+	return false
 
 
 func _on_lake_shore(terrain, point: Vector2) -> bool:

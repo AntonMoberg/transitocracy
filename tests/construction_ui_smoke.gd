@@ -26,7 +26,7 @@ func _wait_edit(main,label:String) -> void:
 	if maximum>=100.0: errors.append("%s stalled a frame for %.2f ms"%[label,maximum])
 
 func _run() -> void:
-	var main=await Fixture.attach(self,2 if OS.get_cmdline_user_args().has("--large") else 0)
+	var main=await Fixture.attach(self)
 	main.playing=false
 	main.dev_mode_enabled=true
 	main.region.dev_mode=true

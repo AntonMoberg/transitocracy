@@ -15,7 +15,7 @@ func _initialize() -> void:
 
 func _run() -> void:
 	var start: int = Time.get_ticks_msec()
-	var setup: Dictionary = preload("res://scripts/simulation/region_setup.gd").build(1729,256,.1)
+	var setup: Dictionary = preload("res://scripts/simulation/region_setup.gd").build(1729, 0.1, null, true)
 	if not setup.errors.is_empty(): push_error(str(setup.errors)); quit(1); return
 	var region = setup.region
 	var clock = setup.clock

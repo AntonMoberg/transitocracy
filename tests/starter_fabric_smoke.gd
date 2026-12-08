@@ -8,7 +8,7 @@ func _initialize() -> void:
 	var seed_value:=1730
 	for argument in OS.get_cmdline_user_args():
 		if argument.begins_with("seed="): seed_value=int(argument.trim_prefix("seed="))
-	var region=Generator.generate_large_region(seed_value,256)
+	var region=Generator.generate_region(seed_value)
 	Network._build_city_streets(region)
 	_check(region.generation_errors.is_empty(),str(region.generation_errors))
 	var topology=preload("res://scripts/simulation/road_topology.gd")

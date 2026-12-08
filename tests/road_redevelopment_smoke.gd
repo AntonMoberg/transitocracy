@@ -12,7 +12,7 @@ func _initialize() -> void:
 
 
 func _run() -> void:
-	var region = Setup.build(42, 32, 0.1)["region"]
+	var region = Setup.build(42, 0.1)["region"]
 	var errors := PackedStringArray()
 	for neighborhood in region.neighborhoods:
 		var layout = neighborhood.street_layout

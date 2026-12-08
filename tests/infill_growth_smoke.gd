@@ -13,7 +13,6 @@ const DayCalculator = preload("res://scripts/simulation/multiscale_day_calculato
 const Snapshot = preload("res://scripts/simulation/region_snapshot.gd")
 
 const SEED = 8752568
-const CITY = 4
 
 
 func _initialize() -> void:
@@ -21,21 +20,26 @@ func _initialize() -> void:
 
 
 func _run() -> void:
-	var built: Dictionary = Setup.build(SEED, 32, 0.1)
+	var built: Dictionary = Setup.build(SEED, 0.1)
 	var region = built["region"]
 	if not built["errors"].is_empty():
 		return _fail("Starting region is invalid: %s" % built["errors"])
 	for candidate in region.development_candidates:
 		if candidate.has("urban_sector"):
 			return _fail("Old sector proposals are still generated")
-	var town: Rect2 = _built_bounds(region, CITY)
-	var frame := Rect2(Vector2(town.end.x + 0.15, town.get_center().y - 0.7), Vector2(1.4, 1.4))
+	var city: int = region.start_city_id
+	var town: Rect2 = _built_bounds(region, city)
+	var frame := Rect2()
+	for side in range(4):
+		frame = _side_frame(town, side, 1.4)
+		if _dry(region, frame):
+			break
 	_draw_loop(region, frame)
 	var started_ms: int = Time.get_ticks_msec()
 	Planner.refresh_candidates(region)
 	print("Refreshing suggestions for every city took %d ms" % (Time.get_ticks_msec() - started_ms))
 	var area_found := false
-	for area in Areas.compute(region, CITY):
+	for area in Areas.compute(region, city):
 		if area["qualifies"] and frame.grow(0.1).encloses(Rect2(area["polygon"][0], Vector2.ZERO)):
 			area_found = true
 			print("Enclosed area: %.2f km², %.0f%% enclosed" % [area["area_km2"], area["enclosure"] * 100.0])
@@ -53,7 +57,7 @@ func _run() -> void:
 		return _fail("A new suggestion must wait %d days: %s" % [Infill.COUNTDOWN_DAYS, entry])
 	print("Suggested inside the frame: %d piece(s); first: %s" % [inside.size(), Infill.describe(region, inside[0])])
 	# Make room for demand and money, so only the countdown decides.
-	_fill_city(region, CITY)
+	_fill_city(region, city)
 	var world = region
 	region = Snapshot.copy_region(world)
 	region.dev_mode = true
@@ -87,7 +91,7 @@ func _run() -> void:
 	var district = region.neighborhoods[before]
 	if not district.development_approved or district.development_plan == null or not frame.grow(0.1).has_point(district.position_km):
 		return _fail("The started district is not an approved project inside the frame")
-	if Infill._active_projects(region, CITY) > Infill.MAX_ACTIVE_PER_CITY:
+	if Infill._active_projects(region, city) > Infill.MAX_ACTIVE_PER_CITY:
 		return _fail("More districts under construction than allowed")
 	print("Started %d district(s) inside the frame" % (region.neighborhoods.size() - before))
 	# The daily simulation step starts due districts by itself.
@@ -122,16 +126,35 @@ static func _built_bounds(region, city_id: int) -> Rect2:
 ## 0..3: east, west, south, north) with arterials and refreshes suggestions.
 static func frame_open_land(region, city_id: int, side: int = 0, size_km: float = 2.2) -> Rect2:
 	var town: Rect2 = _built_bounds(region, city_id)
+	var frame: Rect2 = _side_frame(town, side, size_km)
+	# The start town is often on the coast: prefer a side on dry land.
+	for offset in range(4):
+		var candidate: Rect2 = _side_frame(town, (side + offset) % 4, size_km)
+		if _dry(region, candidate):
+			frame = candidate
+			break
+	_draw_loop(region, frame)
+	load("res://scripts/simulation/development_planner.gd").refresh_candidates(region)
+	return frame
+
+
+static func _side_frame(town: Rect2, side: int, size_km: float) -> Rect2:
 	var corner: Vector2 = [
 		Vector2(town.end.x + 0.15, town.get_center().y - size_km * 0.5),
 		Vector2(town.position.x - 0.15 - size_km, town.get_center().y - size_km * 0.5),
 		Vector2(town.get_center().x - size_km * 0.5, town.end.y + 0.15),
 		Vector2(town.get_center().x - size_km * 0.5, town.position.y - 0.15 - size_km),
 	][side]
-	var frame := Rect2(corner, Vector2(size_km, size_km))
-	_draw_loop(region, frame)
-	load("res://scripts/simulation/development_planner.gd").refresh_candidates(region)
-	return frame
+	return Rect2(corner, Vector2(size_km, size_km))
+
+
+static func _dry(region, frame: Rect2) -> bool:
+	for y in range(5):
+		for x in range(5):
+			var point: Vector2 = frame.position + frame.size * Vector2(x, y) / 4.0
+			if region.terrain.water_at(point) or not region.jurisdictions[0].contains_point(point):
+				return false
+	return true
 
 
 ## Four arterials around the frame, joined to the town's nearest junction.

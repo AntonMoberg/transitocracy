@@ -9,7 +9,7 @@ func _run() -> void:
 	root.content_scale_size=Vector2i(1600,1000)
 	root.always_on_top=true
 	DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
-	var main=await Fixture.attach(self,0,1730)
+	var main=await Fixture.attach(self,1730)
 	main.playing=false
 	main._discard_pending_day()
 	main.dev_mode_enabled=true; main.region.dev_mode=true

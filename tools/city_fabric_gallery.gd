@@ -14,7 +14,7 @@ func _run() -> void:
 	var seed_value:=1730
 	for argument in OS.get_cmdline_user_args():
 		if argument.begins_with("seed="): seed_value=int(argument.trim_prefix("seed="))
-	var region=Generator.generate_large_region(seed_value,256)
+	var region=Generator.generate_region(seed_value)
 	if OS.get_cmdline_user_args().has("--regional"): Network.generate(region)
 	else: Network._build_city_streets(region)
 	if not region.generation_errors.is_empty(): push_error(str(region.generation_errors)); quit(1); return

@@ -29,7 +29,9 @@ func _run() -> void:
 		courtyard_buildings += parcel["buildings"].size()
 	_check(courtyard_buildings > courtyard.size(), "courtyard parcels must form several wings around open space")
 	_check(ParcelGeometry.parcels(block, "Residential", 1, Character.COURTYARD) == courtyard, "parcel geometry must be deterministic")
-	var region = Setup.build(42, 32, 0.1)["region"]
+	var region = Setup.build(42, 0.1)["region"]
+	# A new world has little free frontage; frame some beside the start town.
+	preload("res://tests/infill_growth_smoke.gd").frame_open_land(region, region.start_city_id)
 	var candidate_id := -1
 	for candidate in region.development_candidates:
 		if int(candidate["neighborhood_id"]) < 0 and int(candidate["frontage_link_id"]) >= 0:

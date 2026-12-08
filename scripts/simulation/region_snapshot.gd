@@ -67,6 +67,7 @@ static func _copy_region(source):
 	copy.start_city_id = source.start_city_id
 	copy.inhabited_city_ids = source.inhabited_city_ids.duplicate()
 	copy.revealed_bounds = source.revealed_bounds
+	copy.provinces = source.provinces.duplicate(true)
 	copy.road_reservations = source.road_reservations.duplicate(true)
 	copy.urban_sector_claims = source.urban_sector_claims.duplicate(true)
 	copy.urban_block_claims = source.urban_block_claims.duplicate(true)

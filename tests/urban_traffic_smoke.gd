@@ -12,7 +12,7 @@ func _initialize() -> void:
 
 
 func _run() -> void:
-	var setup: Dictionary = Setup.build(1729, 256, 0.1)
+	var setup: Dictionary = Setup.build(1729, 0.1)
 	var region = setup["region"]
 	var state = setup["traffic_state"]
 	var profile = setup["flow"]

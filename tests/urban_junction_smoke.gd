@@ -15,7 +15,7 @@ func _initialize() -> void:
 
 
 func _run() -> void:
-	var result: Dictionary = Setup.build(1729, 256, 0.1)
+	var result: Dictionary = Setup.build(1729, 0.1)
 	var region = result["region"]
 	for road_class in ["Collector", "Highway"]:
 		var original = null

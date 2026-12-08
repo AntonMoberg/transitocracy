@@ -23,7 +23,7 @@ func _initialize() -> void:
 
 func _run() -> void:
 	var started: int = Time.get_ticks_msec()
-	var built: Dictionary = Setup.build(SEED, 32, 0.1)
+	var built: Dictionary = Setup.build(SEED, 0.1)
 	var generation_ms: int = Time.get_ticks_msec() - started
 	region = built["region"]
 	if not built["errors"].is_empty():

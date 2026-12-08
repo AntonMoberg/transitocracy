@@ -10,7 +10,7 @@ func _initialize() -> void:
 
 
 func _run() -> void:
-	var region = Setup.build(1729, 256, 0.1)["region"]
+	var region = Setup.build(1729, 0.1)["region"]
 	region.dev_mode = true
 	var copy = RegionSnapshot.copy_region(region)
 	for property in region.get_property_list():

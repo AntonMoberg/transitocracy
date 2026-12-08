@@ -12,9 +12,12 @@ const MultiScaleTraffic = preload("res://scripts/simulation/multiscale_traffic.g
 const CalendarClock = preload("res://scripts/simulation/calendar_clock.gd")
 
 
-static func build(seed_value: int, city_count: int, state_tax_rate: float, progress=null) -> Dictionary:
+## `large_scale` simulates with compact flows between towns (scales to many
+## towns); a new game uses the detailed simulation.
+static func build(seed_value: int, state_tax_rate: float, progress=null, large_scale: bool = false) -> Dictionary:
 	if progress!=null: progress.report("Shaping terrain and placing cities")
-	var region = RegionGenerator.generate_region(seed_value,progress) if city_count == 32 else RegionGenerator.generate_large_region(seed_value, city_count,progress)
+	var region = RegionGenerator.generate_region(seed_value,progress)
+	region.is_large_scale = large_scale
 	if not region.generation_errors.is_empty():
 		return {"region":region,"flow":null,"traffic_state":null,"clock":CalendarClock.new(),"errors":PackedStringArray(region.generation_errors)}
 	var measured_start:=Time.get_ticks_usec()

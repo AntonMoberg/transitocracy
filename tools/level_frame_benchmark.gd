@@ -25,10 +25,6 @@ func _initialize() -> void:
 
 
 func _run() -> void:
-	var size_index := 0
-	for argument in OS.get_cmdline_user_args():
-		if argument.begins_with("--size="):
-			size_index = int(argument.trim_prefix("--size="))
 	if DisplayServer.get_name() == "headless":
 		print("Frame benchmark needs a graphical renderer.")
 		quit(0)
@@ -36,7 +32,7 @@ func _run() -> void:
 	DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
 	root.mode = Window.MODE_WINDOWED
 	root.size = Vector2i(1920, 1080)
-	var main = await UiFixture.attach(self, size_index)
+	var main = await UiFixture.attach(self)
 	# --playing keeps the clock running (at the default pace), as in play.
 	main.playing = "--playing" in OS.get_cmdline_user_args()
 	RenderingServer.viewport_set_measure_render_time(root.get_viewport_rid(), true)

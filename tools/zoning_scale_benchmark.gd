@@ -30,7 +30,7 @@ func _run() -> void:
 		if argument == "--map-index":
 			map_index = true
 	var started: int = Time.get_ticks_usec()
-	var region = RegionGenerator.generate_large_region(1729, 256)
+	var region = RegionGenerator.generate_region(1729)
 	var per_city: int = ceili(float(target) / 256.0)
 	for city in region.cities:
 		var city_id: int = city["id"]

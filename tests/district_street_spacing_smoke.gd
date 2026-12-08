@@ -17,7 +17,7 @@ func _run() -> void:
 	var checked := 0
 	var widest_gap := 0.0
 	for seed_value in [1729, 8752568]:
-		var region = Setup.build(seed_value, 256, 0.1)["region"]
+		var region = Setup.build(seed_value, 0.1)["region"]
 		for side in range(4): # enclosed land on every side of the start town
 			InfillSmoke.frame_open_land(region, region.start_city_id, side, 2.6)
 		for candidate in region.development_candidates:

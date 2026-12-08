@@ -10,7 +10,7 @@ func _run() -> void:
 		return
 	root.size = Vector2i(1280,800)
 	root.content_scale_size = root.size
-	var region = Setup.build(1729,256,.1).region
+	var region = Setup.build(1729, .1).region
 	var proposal := -1
 	for candidate in region.development_candidates:
 		if candidate.neighborhood_id<0 and candidate.frontage_link_id>=0:

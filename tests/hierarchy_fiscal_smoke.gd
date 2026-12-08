@@ -18,7 +18,7 @@ func _initialize() -> void:
 	NeighborhoodDynamics.initialize(region)
 	var expected_total: int=region.cities.size()-region.starting_city_ids.size()
 	for city_id in region.starting_city_ids: expected_total+=int(region.cities[city_id].initial_neighborhood_count)
-	_check(region.region_ids.size() == 4 and region.county_ids.size() == 8 and region.cities.size() == 32 and region.neighborhoods.size() == expected_total, "state hierarchy must have the requested counts")
+	_check(region.region_ids.size() >= 1 and region.county_ids.size() >= 3 and region.cities.size() >= 8 and region.neighborhoods.size() == expected_total, "state hierarchy must have the requested counts")
 	for neighborhood in region.neighborhoods:
 		var city_area = region.jurisdiction_for_neighborhood(neighborhood.id, "City")
 		var county_area = region.jurisdiction_for_neighborhood(neighborhood.id, "County")

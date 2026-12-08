@@ -16,7 +16,7 @@ func _run() -> void:
 	var cities := 32
 	for argument in OS.get_cmdline_user_args():
 		if argument.begins_with("cities="): cities = int(argument.substr(7))
-	var setup: Dictionary = Setup.build(8752568, cities, .1)
+	var setup: Dictionary = Setup.build(8752568, .1)
 	var region = setup.region
 	region.dev_mode = true
 	for side in range(4): # enclosed land to approve, on every side of the start town

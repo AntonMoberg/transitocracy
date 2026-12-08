@@ -465,6 +465,8 @@ Phases 5 and 6 do not depend on each other. Phase 6 changes how the game feels t
 
 **7b steps:** (1) province grid, continentalness and pure elevation, with a seam test; (2) growable terrain and drainage with obligations, with a test over many seeds and growth orders; (3) provinces as counties, sites and city polygons, replacing the fixed state in `RegionGenerator`; (4) growth on join, renderer refresh; (5) save and load.
 
+**7b step 3 result:** a new game is the province world (`scripts/world/province_world.gd`). The start province and its ring are generated; each province with enough land is a County with up to 6 town sites (scored by `scripts/world/town_sites.gd`; the first two must fit a founding core inside the county); counties join Regions of up to 6 provinces. The start town (8 founding districts) is the best harbour or river town in the centre province, or a neighbour's if the centre has none. Generation then runs one ring past the revealed towns. 60 of 60 seeds generate, in about 5 s. The fixed state (mainland shape, state partition, settlement history, fixed terrain) and the World detail menu are gone; the game keeps the compact simulation (`large_scale`), tests the detailed one. Open: joining does not grow the world yet (step 4); the city-border seam test is parked in `tools/` until towns can meet; the join placeholder is 20,000 residents per joined town.
+
 ### Phase 8: Progression and the upper levels
 - Unlock conditions and milestones; tool unlocks (§8.6).
 - Region view appears with the first joined neighbour, State view with the second region: bounded 2D bakes in a minimal style, county overlay and inspector (moved from Phase 4).

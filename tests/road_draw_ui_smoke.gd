@@ -14,7 +14,7 @@ func _initialize() -> void:
 
 
 func _run() -> void:
-	var main = await Fixture.attach(self, 0)
+	var main = await Fixture.attach(self)
 	main.playing = false
 	main.dev_mode_enabled = true
 	main.region.dev_mode = true

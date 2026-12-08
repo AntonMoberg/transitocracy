@@ -29,7 +29,7 @@ func _run() -> void:
 	root.content_scale_size = Vector2i(2560,1440)
 	root.content_scale_mode = Window.CONTENT_SCALE_MODE_VIEWPORT
 	await process_frame
-	var payload: Dictionary = Setup.build(seed_value, cities, 0.1)
+	var payload: Dictionary = Setup.build(seed_value, 0.1)
 	var map := RegionMap.new()
 	root.add_child(map)
 	map.size = Vector2(2400,1250)

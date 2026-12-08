@@ -19,7 +19,6 @@ func _run() -> void:
 		DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
 	Engine.max_fps=60
 	var main=preload("res://tests/ui_fixture.gd").FixtureMain.new()
-	main.fixture_size=[32,256,768].find(cities)
 	main.fixture_seed=seed_value
 	var started:=Time.get_ticks_msec()
 	root.add_child(main)

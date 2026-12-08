@@ -103,6 +103,17 @@ static func grow(terrain, field, add_generated: Array[Vector2i], add_revealed: A
 	return stages
 
 
+## Freezes river widths in newly revealed provinces and rebuilds rivers.
+static func reveal(terrain, provinces: Array[Vector2i]) -> void:
+	for grid in provinces:
+		terrain.world.revealed[grid] = true
+	_accumulate(terrain)
+	_record_valleys(terrain)
+	_trace_rivers(terrain)
+	terrain.index_rivers()
+	terrain.water_exclusions = load("res://scripts/simulation/water_exclusions.gd").new(terrain)
+
+
 # --- Grid ---------------------------------------------------------------------
 
 static func _reallocate(terrain, field, generated: Array[Vector2i]) -> void:
