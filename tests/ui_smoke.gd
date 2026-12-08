@@ -66,7 +66,12 @@ func _run_checks() -> void:
 	_check(main.map_view._hit_jurisdiction_label(county_label.get_center()) == county_id, "county labels must be clickable")
 	main.policy_input.value = 8.0
 	_check(main.region.pending_policy_changes.any(func(change: Dictionary) -> bool: return int(change.get("jurisdiction_id", -1)) == county_id and change["property"] == "income_tax_rate"), "county policy control must queue an independent tax")
+	# A city of the county just opened: a Region view labels only its own cities.
 	var city_id: int = main.region.city_jurisdiction_ids[0]
+	for candidate in main.region.city_jurisdiction_ids:
+		if main.region.jurisdictions[candidate].parent_id == county_id:
+			city_id = candidate
+			break
 	main.inspector.meta_clicked.emit("jurisdiction:%d" % city_id)
 	_check(main.selected_jurisdiction_id == city_id and main.map_view.detail_level == "Neighborhood" and main.inspector.text.contains("NEIGHBORHOODS"), "clicking a city must reveal its neighborhoods without filtering the map")
 	var city_label: Rect2 = main.map_view._jurisdiction_label_rect(main.region.jurisdictions[city_id])
