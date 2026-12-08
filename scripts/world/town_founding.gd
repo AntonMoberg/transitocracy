@@ -64,7 +64,7 @@ static func found(region, city_id: int) -> Array:
 			# around what was built.
 			if _overlaps(proposal.layout.polygon, created):
 				continue
-			created.append(_build_district(region, city_id, proposal.layout, created.is_empty()))
+			created.append(_build_district(region, city_id, _design(region, city_id, proposal, frame), created.is_empty()))
 			built_this_round += 1
 		if built_this_round == 0:
 			break
@@ -87,11 +87,12 @@ static func found(region, city_id: int) -> Array:
 static func _choose_frame(region, city_id: int, count: int) -> Dictionary:
 	var center: Vector2 = region.cities[city_id].center_km
 	var side: float = clampf(sqrt(float(count) * KM2_PER_DISTRICT) * 1.15, MIN_SIDE_KM, MAX_SIDE_KM)
+	var jitter: Dictionary = _jitter(region, city_id)
 	var best: Dictionary = {}
 	for scale in [1.0, 0.85, 0.7]:
 		for step in range(12):
 			var axis: Vector2 = Vector2.from_angle(float(step) * PI / 24.0)
-			var frame: Dictionary = {"axis": axis, "half": side * scale * 0.5}
+			var frame: Dictionary = {"axis": axis, "half": side * scale * 0.5, "jitter": jitter}
 			var bad := 0
 			var total := 0
 			for segment in _segments(center, frame):
@@ -109,6 +110,36 @@ static func _choose_frame(region, city_id: int, count: int) -> Dictionary:
 	return best if not best.is_empty() and best.bad < 0.6 else {}
 
 
+## The old core keeps the fine grid; districts farther out get one of the
+## longer block designs, chosen per district, so a town is not one pattern.
+static func _design(region, city_id: int, proposal: Dictionary, frame: Dictionary):
+	var center: Vector2 = region.cities[city_id].center_km
+	var middle: Vector2 = StateGeography._bounds(proposal.layout.polygon).get_center()
+	if middle.distance_to(center) < float(frame.half) * 0.75:
+		return proposal.layout
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash("%d:district-design:%s" % [region.generation_seed, proposal.layout.key])
+	var variant: int = rng.randi_range(0, 2)
+	if variant == 0:
+		return proposal.layout
+	var generated: Dictionary = AreaGrowth.make_layout(region, city_id, proposal.piece, variant)
+	if int(generated.frontage_id) < 0 or generated.layout.core_paths.is_empty() or generated.layout.blocks.size() < AreaGrowth.MIN_DEVELOPABLE_BLOCKS:
+		return proposal.layout
+	return generated.layout
+
+
+## Per town, fixed: how far each edge midpoint (x, along its main street) and
+## corner (x, y as shares of the half side) moves from the square.
+static func _jitter(region, city_id: int) -> Dictionary:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash("%d:town-frame:%d" % [region.generation_seed, city_id])
+	var result: Dictionary = {}
+	for side in range(4):
+		result["e%d" % side] = Vector2(rng.randf_range(-0.12, 0.12), 0.0)
+		result["k%d" % side] = Vector2(rng.randf_range(-0.22, 0.12), rng.randf_range(-0.22, 0.12))
+	return result
+
+
 static func _dry(region, city_id: int, point: Vector2) -> bool:
 	return region.city_id_at_point(point) == city_id and not region.terrain.water_at(point) and region.terrain.slope_at(point) <= MAX_SLOPE
 
@@ -119,12 +150,17 @@ static func _dry(region, city_id: int, point: Vector2) -> bool:
 static func _segments(center: Vector2, frame: Dictionary) -> Array:
 	var axis: Vector2 = frame.axis
 	var half: float = frame.half
+	var jitter: Dictionary = frame.get("jitter", {})
 	var points: Dictionary = {"c": center}
 	for side in range(4):
 		var out: Vector2 = axis.rotated(float(side) * PI * 0.5)
-		points["e%d" % side] = center + out * half
-		points["a%d" % side] = center + out * (half + ARM_KM)
-		points["k%d" % side] = center + (out + out.orthogonal()) * half
+		# The main streets (centre to edge) stay on the town grid; the ring
+		# around them bends, so outer districts turn their streets to it.
+		var reach: float = half * (1.0 + float(jitter.get("e%d" % side, Vector2.ZERO).x))
+		points["e%d" % side] = center + out * reach
+		points["a%d" % side] = center + out * (reach + ARM_KM)
+		var corner: Vector2 = jitter.get("k%d" % side, Vector2.ZERO)
+		points["k%d" % side] = center + (out * (1.0 + corner.x) + out.orthogonal() * (1.0 + corner.y)) * half
 	var result: Array = []
 	for side in range(4):
 		var edge := "e%d" % side

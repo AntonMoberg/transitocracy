@@ -52,8 +52,8 @@ func _initialize() -> void:
 		return
 	var lit: Dictionary = {}
 	for area in tool.enclosed:
-		if frame.grow(0.1).has_point(_middle(area.polygon)):
-			lit = area
+		if frame.grow(0.1).has_point(_middle(area.polygon)) and (lit.is_empty() or area.area_km2 > lit.area_km2):
+			lit = area # the frame's land, not a strip beside the town
 	if lit.is_empty():
 		_fail("A closed loop of arterials lights up no land (%d areas)." % tool.enclosed.size())
 		return
