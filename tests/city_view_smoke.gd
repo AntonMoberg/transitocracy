@@ -5,6 +5,7 @@ extends SceneTree
 
 const UiFixture = preload("res://tests/ui_fixture.gd")
 const TransitLineSmoke = preload("res://tests/transit_line_smoke.gd")
+const TransitNetwork = preload("res://scripts/simulation/transit_network.gd")
 var failures := 0
 
 
@@ -101,11 +102,18 @@ func _run() -> void:
 	main.hud.select_section("Transit")
 	await _settle()
 	_check(view.visible, "the Transit drawer keeps the 3D view")
-	main.transit_tool.start()
+	var tool = main.transit_tool
+	tool.start_stops()
 	var points: Array = TransitLineSmoke.stop_points_across(region, city_id, 6)
 	for point in points:
 		view.point_clicked.emit(point, false)
-	view.point_hovered.emit(points[points.size() - 1] + Vector2(0.3, 0.2), Vector2(900, 500))
+	await _settle()
+	_check(region.transit_stops.size() == points.size(), "stops are placed by clicking in 3D (%d)" % region.transit_stops.size())
+	_check(view.transit_node != null and view.transit_node.get_child_count() == 1, "placed stops show in 3D before any line")
+	tool.start()
+	for point in points:
+		view.point_clicked.emit(point, false)
+	view.point_hovered.emit(points[points.size() - 1], Vector2(900, 500))
 	await _settle()
 	_check(view.draft_node != null and view.draft_node.get_child_count() > 0, "the draft line shows in 3D")
 	await _capture("city_3d_draft")
@@ -113,8 +121,32 @@ func _run() -> void:
 	await _settle()
 	_check(region.transit_lines.size() == 1, "a double-click builds the line in 3D")
 	await _settle()
-	_check(view.transit_node != null and view.transit_node.get_child_count() == 1, "the built line shows in 3D")
+	_check(view.transit_node != null and view.transit_node.get_child_count() == 2, "the built line and its stops show in 3D")
 	await _capture("city_3d_line")
+	# A tram line lays rails in the street.
+	tool._choose_mode("Tram")
+	tool.start_stops()
+	var tram_points: Array = []
+	for point in points:
+		var snapped: Dictionary = TransitNetwork.snap_stop(region, point, -1, "Tram")
+		if not snapped.is_empty() and (tram_points.is_empty() or snapped.point.distance_to(tram_points[tram_points.size() - 1]) > 0.4):
+			tram_points.append(snapped.point)
+	for point in tram_points:
+		view.point_clicked.emit(point, false)
+	tool.start()
+	for point in tram_points:
+		view.point_clicked.emit(point, false)
+	tool.build()
+	await _settle()
+	_check(region.transit_lines.size() == 2 and region.transit_lines[1].mode == "Tram", "a tram line is built from tram stops (%d stops)" % tram_points.size())
+	_check(view.transit_node != null and view.transit_node.get_child_count() == 4, "the tram line shows with its rails")
+	tool.cancel()
+	# Up close the stops and rails are street furniture.
+	var look: Vector2 = tram_points[0] if not tram_points.is_empty() else points[0]
+	view.show_city(city_id, look, 0.25)
+	for frame in range(60):
+		await process_frame
+	await _capture("city_3d_stop_close")
 
 	# Road tools return to the map, which keeps the 3D camera's place and heading.
 	view.rotate_by(-0.9)

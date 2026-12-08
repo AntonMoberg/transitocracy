@@ -80,6 +80,9 @@ var station_sites: Array[Dictionary] = []
 ## Player-drawn transit lines (see TransitNetwork); revision bumps on every change.
 var transit_lines: Array[Dictionary] = []
 var next_transit_line_id: int = 0
+## Stops and stations placed with the Transit drawer's Stops tool; lines connect them.
+var transit_stops: Array[Dictionary] = []
+var next_transit_stop_id: int = 0
 var transit_revision: int = 0
 ## line id -> riders on the last settled day
 var transit_riders: Dictionary = {}

@@ -3384,6 +3384,13 @@ func _on_transit_changed() -> void:
 	map_view.queue_redraw()
 
 
+## Kilometres per screen pixel in the view showing, for picking stops by click.
+func transit_pick_km() -> float:
+	if city_view != null and city_view.visible:
+		return city_view.view_width_km() / maxf(1.0, city_view.size.x)
+	return 1.0 / maxf(0.001, map_view._map_scale() * map_view.zoom)
+
+
 # --- Info views ---------------------------------------------------------------
 
 ## Colour the current level's areas by one figure (InfoViews), or "" for none.

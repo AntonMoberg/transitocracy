@@ -63,9 +63,15 @@ func _run() -> void:
 	await _settle()
 	var tool = main.transit_tool
 	tool._choose_mode(TransitNetwork.METRO)
-	_check(tool.construction_row.visible, "metro offers tunnel or viaduct")
-	tool.draw_button.button_pressed = true
 	var points: Array = TransitLineSmoke.stop_points_across(region, city_id, 4)
+	tool.start_stops()
+	_check(tool.construction_row.visible, "metro stations can be underground or elevated")
+	tool._choose_construction(TransitNetwork.ELEVATED)
+	for point in points:
+		main.map_view.transit_point_added.emit(point)
+	_check(region.transit_stops.size() == 4 and region.transit_stops[0].construction == TransitNetwork.ELEVATED, "elevated metro stations are placed")
+	tool._choose_construction(TransitNetwork.TUNNEL)
+	tool.draw_button.button_pressed = true
 	main.map_view.transit_point_added.emit(points[0])
 	main.map_view.transit_point_added.emit(points[1])
 	tool._choose_construction(TransitNetwork.ELEVATED)

@@ -75,6 +75,8 @@ static func _copy_region(source):
 	copy.station_sites = source.station_sites.duplicate(true)
 	copy.transit_lines = source.transit_lines.duplicate(true)
 	copy.next_transit_line_id = source.next_transit_line_id
+	copy.transit_stops = source.transit_stops.duplicate(true)
+	copy.next_transit_stop_id = source.next_transit_stop_id
 	copy.transit_revision = source.transit_revision
 	copy.transit_riders = source.transit_riders.duplicate()
 	if source.has_meta("city_peak_road_use"):

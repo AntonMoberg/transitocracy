@@ -123,6 +123,9 @@ var transit_drawing := false
 var transit_draft_points := PackedVector2Array()
 var transit_draft_line: Dictionary = {}
 var transit_hover_point := Vector2(NAN, NAN)
+## TransitTool task ("stops", "line" or "") and the stop selected for editing.
+var transit_task := ""
+var transit_selected_stop := -1
 ## Info view colouring from InfoViews.build: {fills, rings, legend} or {}.
 var info_overlay: Dictionary = {}
 var info_revision := 0
@@ -2169,6 +2172,7 @@ func _draw_transit(pen) -> void:
 		_draw_transit_line(pen, line, Color(String(line.color)), ribbon, false)
 	if not transit_draft_line.is_empty():
 		_draw_transit_line(pen, transit_draft_line, Color("26363c", 0.75), ribbon, true)
+	_draw_transit_stops(pen, ribbon)
 	for point in transit_draft_points:
 		var at: Vector2 = _world_to_screen(point)
 		pen.draw_circle(at, 6.0, Color(1, 1, 1, 0.9))
@@ -2179,6 +2183,44 @@ func _draw_transit(pen) -> void:
 			pen.draw_dashed_line(_world_to_screen(transit_draft_points[transit_draft_points.size() - 1]), hover_at, Color("26363c", 0.45), 2.0, 6.0, true)
 		pen.draw_circle(hover_at, 6.0, Color(1, 1, 1, 0.6))
 		pen.draw_arc(hover_at, 6.0, 0.0, TAU, 20, Color("287b88"), 2.0, true)
+
+
+## Placed stops: circles for bus, diamonds for tram, squares for metro; outlined
+## in the colour of a line that serves them, grey while no line does.
+func _draw_transit_stops(pen, width: float) -> void:
+	if region.transit_stops.is_empty():
+		return
+	var colors: Dictionary = {}
+	for line in region.transit_lines:
+		for stop_id in line.get("stop_ids", []):
+			if not colors.has(stop_id):
+				colors[stop_id] = Color(String(line.color))
+	var radius: float = width + 3.0
+	var font := get_theme_default_font()
+	var names: bool = transit_drawing and _pixels_per_meter() >= 0.25
+	for stop in region.transit_stops:
+		var at: Vector2 = _world_to_screen(stop.point)
+		if not Rect2(Vector2.ZERO, size).grow(20.0).has_point(at):
+			continue
+		var color: Color = colors.get(int(stop.id), Color("7a8a90"))
+		var outline := PackedVector2Array()
+		match String(stop.mode):
+			"Metro":
+				outline = PackedVector2Array([at + Vector2(-radius, -radius), at + Vector2(radius, -radius), at + Vector2(radius, radius), at + Vector2(-radius, radius)])
+			"Tram":
+				var r: float = radius * 1.3
+				outline = PackedVector2Array([at + Vector2(0, -r), at + Vector2(r, 0), at + Vector2(0, r), at + Vector2(-r, 0)])
+			_:
+				for step in range(16):
+					outline.append(at + Vector2.from_angle(TAU * step / 16.0) * radius)
+		pen.draw_colored_polygon(outline, Color.WHITE)
+		outline.append(outline[0])
+		pen.draw_polyline(outline, color, 2.5 if colors.has(int(stop.id)) else 2.0, true)
+		if int(stop.id) == transit_selected_stop:
+			pen.draw_arc(at, radius + 5.0, 0.0, TAU, 32, Color("ffd65c"), 3.0, true)
+		if names:
+			pen.draw_string_outline(font, at + Vector2(radius + 4.0, 4.0), String(stop.name), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, 4, Color(1, 1, 1, 0.9))
+			pen.draw_string(font, at + Vector2(radius + 4.0, 4.0), String(stop.name), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("26363c"))
 
 
 func _draw_transit_line(pen, line: Dictionary, color: Color, width: float, dashed: bool) -> void:

@@ -1,9 +1,10 @@
 extends SceneTree
-## The Transit drawer: draw a bus line on the City map, see the preview, build it,
-## change its frequency and undo. Run with a graphical renderer to save screenshots.
+## The Transit drawer: place bus stops, connect them into a loop on the City map,
+## see the preview, build it, change its frequency and undo. Run with a graphical renderer to save screenshots.
 
 const UiFixture = preload("res://tests/ui_fixture.gd")
 const TransitLineSmoke = preload("res://tests/transit_line_smoke.gd")
+const TransitNetwork = preload("res://scripts/simulation/transit_network.gd")
 var failures := 0
 
 
@@ -29,17 +30,33 @@ func _run() -> void:
 	main.hud.select_section("Transit")
 	await _settle()
 	var tool = main.transit_tool
-	tool.draw_button.button_pressed = true
-	_check(tool.drawing and main.map_view.transit_drawing, "New line starts drawing on the map")
+	tool.stops_button.button_pressed = true
+	_check(tool.drawing and tool.task == "stops" and main.map_view.transit_drawing, "Place stops takes map clicks")
 	var points: Array = TransitLineSmoke.stop_points_across(region, city_id, 7)
-	var started: int = Time.get_ticks_msec()
+	var treasury_before_stops: float = region.jurisdictions[city_area].treasury
 	for point in points:
 		main.map_view.transit_point_added.emit(point)
-	print("Placing %d stops took %d ms (street graph, routing and preview)" % [points.size(), Time.get_ticks_msec() - started])
+	_check(region.transit_stops.size() == points.size(), "each click places a stop (%d of %d)" % [region.transit_stops.size(), points.size()])
+	_check(region.dev_mode or region.jurisdictions[city_area].treasury < treasury_before_stops, "stops are paid for when placed")
+	main.map_view.transit_point_added.emit(points[2])
+	_check(tool.selected_stop == int(region.transit_stops[2].id) and tool.stop_box.visible, "clicking a placed stop selects it")
+	tool.draw_button.button_pressed = true
+	_check(tool.drawing and tool.task == "line" and tool.selected_stop < 0, "New line connects stops")
+	var started: int = Time.get_ticks_msec()
+	for point in points:
+		main.map_view.transit_point_added.emit(point + Vector2(0.004, -0.003))
+	print("Connecting %d stops took %d ms (street graph, routing and preview)" % [points.size(), Time.get_ticks_msec() - started])
+	_check(tool.stop_ids.size() == points.size() and not tool.loop, "clicks near stops pick them in order")
+	main.map_view.transit_point_added.emit(points[0])
+	_check(tool.loop and not tool.planned.is_empty() and tool.planned.loop, "clicking the first stop again closes the loop")
+	_check(tool.hint_label.text.begins_with("Loop closed"), "the hint says the loop is closed")
+	_check(tool.planned.stop_ids.size() == points.size(), "the line keeps its stop ids")
 	started = Time.get_ticks_msec()
-	main.map_view.transit_hovered.emit(points[points.size() - 1] + Vector2(0.4, 0.1))
+	main.map_view.transit_hovered.emit(points[points.size() - 1] + Vector2(0.006, 0.004))
 	print("Hover snap took %d ms" % (Time.get_ticks_msec() - started))
-	_check(not is_nan(main.map_view.transit_hover_point.x), "hovering near a street shows where the stop would go")
+	_check(not is_nan(main.map_view.transit_hover_point.x), "hovering near a stop shows which stop a click picks")
+	main.map_view.transit_hovered.emit(points[points.size() - 1] + Vector2(0.4, 0.1))
+	_check(is_nan(main.map_view.transit_hover_point.x), "away from stops nothing is picked")
 	_check(not tool.planned.is_empty(), "clicked stops become a planned line")
 	_check(tool.preview_label.visible and tool.preview_label.text.contains("riders a day"), "the preview shows the line's effect before building")
 	print(tool.preview_label.get_parsed_text())
@@ -54,9 +71,15 @@ func _run() -> void:
 	var undo_size: int = main.undo_stack.entries.size()
 	_press_key(KEY_ENTER)
 	await _settle()
-	_check(region.transit_lines.size() == 1 and not tool.drawing, "Enter builds the line and stops drawing")
+	_check(region.transit_lines.size() == 1 and tool.stop_ids.is_empty() and tool.task == "line", "Enter builds the line, ready for the next one")
+	tool.cancel()
+	tool.start_stops()
+	main.map_view.transit_point_added.emit(points[1])
+	tool.remove_stop(tool.selected_stop)
+	_check(region.transit_stops.size() == points.size() and tool.remove_stop_button.disabled, "a stop a line uses can't be removed")
+	tool.cancel()
 	_check(main.undo_stack.entries.size() == undo_size + 1, "building can be undone")
-	_check(region.dev_mode or region.jurisdictions[city_area].treasury < treasury, "building charges the city")
+	_check(region.dev_mode or is_equal_approx(region.jurisdictions[city_area].treasury, treasury - TransitNetwork.build_cost(region.transit_lines[0])), "building charges the line's cost, without paying for its stops again")
 	_check(tool.lines_box.get_child_count() == 1, "the line list shows the new line")
 	await _capture(main, "transit_built")
 	var line_id: int = int(region.transit_lines[0].id)
@@ -66,12 +89,16 @@ func _run() -> void:
 	_check(is_equal_approx(float(region.transit_lines[0].headway_min), 10.0), "undo restores the frequency")
 	main._undo()
 	await _settle()
-	_check(region.transit_lines.is_empty(), "undo removes the line")
+	_check(region.transit_lines.is_empty() and region.transit_stops.size() == points.size(), "undo removes the line and keeps the stops")
 	_check(region.dev_mode or is_equal_approx(region.jurisdictions[city_area].treasury, treasury), "undo refunds the build cost")
+	main._undo()
+	await _settle()
+	_check(region.transit_stops.size() == points.size() - 1, "undo removes the last placed stop")
 	tool.start()
 	main.map_view.transit_point_added.emit(points[0])
+	_check(tool.stop_ids.size() == 1, "a stop is picked")
 	_press_key(KEY_BACKSPACE)
-	_check(tool.points.is_empty() and levels.level() == "City", "Backspace removes a stop instead of leaving the city")
+	_check(tool.points.is_empty() and levels.level() == "City", "Backspace takes back a stop instead of leaving the city")
 	_press_key(KEY_ESCAPE)
 	_check(not tool.drawing, "Escape cancels drawing")
 	if failures == 0:

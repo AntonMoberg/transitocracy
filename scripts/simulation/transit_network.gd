@@ -1,8 +1,13 @@
 extends RefCounted
 ## Transit lines the player draws, and the service they give each neighborhood pair.
 ##
+## Stops are placed first (Stops tool) and lines connect them in order:
+## stop {id, mode, name, point, city_id, heading (street direction, radians),
+##  road_class, construction (metro: "tunnel" = underground, "elevated")}.
+## A stop is paid for when placed; a line pays for its track, tunnels and viaducts.
+##
 ## A line is a Dictionary so region snapshots copy it with duplicate(true):
-## {id, mode, name, color, city_id, city_ids, stop_points, path_points,
+## {id, mode, name, color, city_id, city_ids, stop_ids, stop_points, path_points,
 ##  stop_offsets_km, length_km, loop, headway_min, fare, opened_day,
 ##  segments (metro: "tunnel"/"elevated" per leg), track_km (tram: new track laid)}
 ## Riders walk to the nearest stop of a line, wait half a headway, ride and walk
@@ -53,7 +58,9 @@ const DEFAULT_FARE = 2.5
 ## neighboring cities. segments gives each metro leg's construction (leg i runs
 ## from stop i to stop i + 1; missing entries are tunnels). Returns
 ## {"ok": true, "line": {...}} or {"ok": false, "reason": "..."}.
-static func plan_line(region, mode: String, points: Array, loop: bool = false, headway_min: float = DEFAULT_HEADWAY_MIN, segments: Array = []) -> Dictionary:
+## Pass stop_ids (with points = their positions) to connect placed stops: they are
+## kept as they are, and the line does not pay for them again.
+static func plan_line(region, mode: String, points: Array, loop: bool = false, headway_min: float = DEFAULT_HEADWAY_MIN, segments: Array = [], stop_ids: Array = []) -> Dictionary:
 	if not MODES.has(mode):
 		return {"ok": false, "reason": "Unknown transit mode."}
 	if points.size() < 2:
@@ -73,7 +80,9 @@ static func plan_line(region, mode: String, points: Array, loop: bool = false, h
 		var stop: Dictionary = Streets.snap(Streets.graph(region, stop_city, _street_kind(mode)), point)
 		if stop.is_empty():
 			return {"ok": false, "reason": "Tram stops must be on an arterial or collector." if mode == TRAM else "Stops must be on a street in a city."}
-		if not stops.is_empty() and stop.point.distance_to(stops[stops.size() - 1].point) < gap:
+		if not stops.is_empty() and stop.point.distance_to(stops[stops.size() - 1].point) < (0.001 if not stop_ids.is_empty() else gap):
+			if not stop_ids.is_empty():
+				return {"ok": false, "reason": "A line can't stop twice in a row at the same stop."}
 			continue
 		stops.append(stop)
 		stop_cities.append(stop_city)
@@ -115,6 +124,8 @@ static func plan_line(region, mode: String, points: Array, loop: bool = false, h
 		"stop_offsets_km": stop_offsets, "length_km": length, "loop": loop,
 		"headway_min": headway_min, "fare": DEFAULT_FARE, "opened_day": -1,
 	}
+	if not stop_ids.is_empty():
+		line.stop_ids = stop_ids.duplicate()
 	if mode == METRO:
 		# Leg i arrives at stop i + 1; the closing leg of a loop takes the last choice.
 		var kinds: Array = []
@@ -139,8 +150,97 @@ static func snap_stop(region, point: Vector2, city_id: int = -1, mode: String = 
 		city_id = here
 	if city_id < 0 or here != city_id:
 		return {}
-	var stop: Dictionary = Streets.snap(Streets.graph(region, city_id, _street_kind(mode)), point)
-	return {} if stop.is_empty() else {"point": stop.point, "city_id": city_id}
+	var street_graph: Dictionary = Streets.graph(region, city_id, _street_kind(mode))
+	var stop: Dictionary = Streets.snap(street_graph, point)
+	if stop.is_empty():
+		return {}
+	var edge: Dictionary = street_graph.edges[stop.edge]
+	var ahead: Vector2 = Streets._point_at(edge.path, minf(edge.length, stop.offset + 0.005))
+	var behind: Vector2 = Streets._point_at(edge.path, maxf(0.0, stop.offset - 0.005))
+	return {"point": stop.point, "city_id": city_id, "heading": (ahead - behind).angle(), "road_class": String(edge.get("class", "Local"))}
+
+
+## Cost of placing a stop (metro: underground or elevated station).
+static func stop_cost(mode: String, construction: String = TUNNEL) -> float:
+	if mode == METRO:
+		return METRO_BUILD[construction].stop_cost
+	return MODES[mode].stop_cost
+
+
+## Place a snapped stop (from snap_stop) and charge its city. Returns the stored stop.
+static func add_stop(region, mode: String, snapped: Dictionary, construction: String = TUNNEL) -> Dictionary:
+	var stop := {
+		"id": region.next_transit_stop_id, "mode": mode, "point": snapped.point, "city_id": int(snapped.city_id),
+		"heading": float(snapped.get("heading", 0.0)), "road_class": String(snapped.get("road_class", "Local")),
+		"construction": construction if mode == METRO else "", "name": _stop_name(region, mode, snapped.point),
+	}
+	region.next_transit_stop_id += 1
+	region.transit_stops.append(stop)
+	region.transit_revision += 1
+	if not region.dev_mode:
+		region.jurisdictions[region.city_jurisdiction_ids[stop.city_id]].treasury -= stop_cost(mode, stop.construction)
+	return stop
+
+
+## Remove a stop no line uses. Returns false if a line still stops there.
+static func remove_stop(region, stop_id: int) -> bool:
+	if not lines_at_stop(region, stop_id).is_empty():
+		return false
+	for index in range(region.transit_stops.size()):
+		if int(region.transit_stops[index].id) == stop_id:
+			region.transit_stops.remove_at(index)
+			region.transit_revision += 1
+			return true
+	return false
+
+
+static func find_stop(region, stop_id: int) -> Dictionary:
+	for stop in region.transit_stops:
+		if int(stop.id) == stop_id:
+			return stop
+	return {}
+
+
+## Lines that call at a stop.
+static func lines_at_stop(region, stop_id: int) -> Array:
+	var result: Array = []
+	for line in region.transit_lines:
+		if line.get("stop_ids", []).has(stop_id):
+			result.append(line)
+	return result
+
+
+## The nearest placed stop of the mode within radius_km of the point, or -1.
+static func stop_near(region, point: Vector2, radius_km: float, mode: String = "") -> int:
+	var best := -1
+	var best_distance: float = radius_km
+	for stop in region.transit_stops:
+		if not mode.is_empty() and stop.mode != mode:
+			continue
+		var distance: float = point.distance_to(stop.point)
+		if distance <= best_distance:
+			best_distance = distance
+			best = int(stop.id)
+	return best
+
+
+## "<neighborhood> station" for metro, "<neighborhood>" for other stops,
+## numbered when the name is already taken.
+static func _stop_name(region, mode: String, point: Vector2) -> String:
+	var base: String = "Stop"
+	if not region.neighborhoods.is_empty():
+		base = region.neighborhoods[region.nearest_neighborhood_id(point)].name
+	if mode == METRO:
+		base += " station"
+	var taken: Dictionary = {}
+	for stop in region.transit_stops:
+		taken[stop.name] = true
+	var name: String = base
+	var number := 2
+	while taken.has(name):
+		name = "%s %d" % [base, number]
+		number += 1
+	return name
 
 
 ## Kilometres of a tram path not already on another tram line's track.
@@ -204,12 +304,15 @@ static func vehicles(line: Dictionary, region = null) -> int:
 	return maxi(1, ceili(cycle_min / maxf(1.0, line.headway_min)))
 
 
+## Lines built from placed stops (stop_ids) don't pay for the stops again.
 static func build_cost(line: Dictionary) -> float:
 	var mode: Dictionary = MODES[line.mode]
+	var placed: bool = not line.get("stop_ids", []).is_empty()
 	if line.mode == METRO and line.has("segments"):
-		return metro_cost(line).total
+		var split: Dictionary = metro_cost(line)
+		return split.total - (split.stations if placed else 0.0)
 	var track: float = float(line.get("track_km", line.length_km)) if line.mode == TRAM else line.length_km
-	return mode.stop_cost * line.stop_points.size() + mode.km_cost * track
+	return (0.0 if placed else mode.stop_cost * line.stop_points.size()) + mode.km_cost * track
 
 
 ## Metro cost split by construction: {tunnel_km, elevated_km, total}. A station
@@ -217,7 +320,7 @@ static func build_cost(line: Dictionary) -> float:
 static func metro_cost(line: Dictionary) -> Dictionary:
 	var kinds: Array = line.segments
 	var legs: PackedFloat32Array = line.get("leg_km", PackedFloat32Array())
-	var result := {"tunnel_km": 0.0, "elevated_km": 0.0, "total": 0.0}
+	var result := {"tunnel_km": 0.0, "elevated_km": 0.0, "total": 0.0, "stations": 0.0}
 	for leg in range(kinds.size()):
 		var km: float = legs[leg] if leg < legs.size() else float(line.length_km) / maxf(1.0, kinds.size())
 		result[kinds[leg] + "_km"] += km
@@ -235,6 +338,7 @@ static func metro_cost(line: Dictionary) -> Dictionary:
 		if touching.is_empty() or touching.has(TUNNEL):
 			price = METRO_BUILD[TUNNEL].stop_cost
 		result.total += price
+		result.stations += price
 	return result
 
 

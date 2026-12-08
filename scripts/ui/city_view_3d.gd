@@ -84,6 +84,10 @@ var timings: Dictionary = {}
 var line_scale_step := 0
 const VIADUCT_M = 9.0
 const INFO_LIFT = 0.35
+const STOP_GREY = Color("8a979c")
+const BUS_BAY = Color("e7d27a")
+const TRACK_BED = Color("8f979e")
+const RAIL_COLOR = Color("4a5055")
 const INFO_ALPHA = 0.4
 const PILLAR_SPACING_M = 60.0
 
@@ -710,10 +714,28 @@ func _build_main_roads(region) -> Node3D:
 func _build_transit(region) -> Node3D:
 	var node := Node3D.new()
 	node.name = "Transit"
+	var colors: Dictionary = {}
+	var headings: Dictionary = {}
 	for line in region.transit_lines:
+		for index in range(line.get("stop_ids", []).size()):
+			var stop_id: int = int(line.stop_ids[index])
+			if not colors.has(stop_id):
+				colors[stop_id] = Color(String(line.color))
+				# Elevated stations line up with their viaduct.
+				var stop_points: PackedVector2Array = line.stop_points
+				var other: Vector2 = stop_points[index + 1] if index + 1 < stop_points.size() else stop_points[maxi(0, index - 1)]
+				if other.distance_to(stop_points[index]) > 0.001:
+					headings[stop_id] = (other - stop_points[index]).angle()
 		if not TransitNetwork.line_cities(line).has(city_id):
 			continue
 		_add_line(node, line, Color(String(line.color)), 1.2)
+		if line.mode == TransitNetwork.TRAM:
+			_add_rails(node, line)
+	var stops := Batch.new()
+	for stop in region.transit_stops:
+		if int(stop.city_id) == city_id:
+			_add_stop(stops, stop, colors.get(int(stop.id), STOP_GREY), headings.get(int(stop.id), float(stop.heading)))
+	_add_mesh(node, stops, "buildings", true)
 	return node
 
 
@@ -729,6 +751,11 @@ func _add_line(node: Node3D, line: Dictionary, color: Color, lift: float) -> voi
 		_add_metro(ribbon, line, path, color, lift, scale)
 		_add_mesh(node, ribbon, "transit", true)
 		return
+	if line_scale_step < 0 and not line.get("stop_ids", []).is_empty():
+		# Up close the route is a painted stripe, so streets, rails and stops show.
+		_ribbon(ribbon, path, 1.2, 0.17, color)
+		_add_mesh(node, ribbon, "transit")
+		return
 	_ribbon(ribbon, path, 7.0 * scale, lift * scale, color)
 	if mode == TransitNetwork.TRAM:
 		_ribbon(ribbon, path, 1.8 * scale, (lift + 0.05) * scale, Color("26363c"))
@@ -736,6 +763,98 @@ func _add_line(node: Node3D, line: Dictionary, color: Color, lift: float) -> voi
 		_disc(ribbon, stop, 9.0 * scale, (lift + 0.3) * scale, Color.WHITE)
 		_disc(ribbon, stop, 6.0 * scale, (lift + 0.4) * scale, color)
 	_add_mesh(node, ribbon, "transit")
+
+
+## Double tram track laid in the street: a paved bed and four rails.
+func _add_rails(node: Node3D, line: Dictionary) -> void:
+	var path: PackedVector2Array = line.path_points
+	var batch := Batch.new()
+	_ribbon(batch, path, 6.4, 0.125, TRACK_BED)
+	for track in [-1.75, 1.75]:
+		for rail in [-0.72, 0.72]:
+			_ribbon(batch, _offset_path(path, track + rail), 0.16, 0.135, RAIL_COLOR, PackedFloat32Array(), false)
+	_add_mesh(node, batch, "roads")
+
+
+## A polyline moved sideways by offset_m (positive = left of travel).
+func _offset_path(path: PackedVector2Array, offset_m: float) -> PackedVector2Array:
+	var result := PackedVector2Array()
+	var count: int = path.size()
+	for index in range(count):
+		var before: Vector2 = path[maxi(0, index - 1)]
+		var after: Vector2 = path[mini(count - 1, index + 1)]
+		var along: Vector2 = (after - before).normalized()
+		if along == Vector2.ZERO:
+			result.append(path[index])
+			continue
+		result.append(path[index] + Vector2(-along.y, along.x) * offset_m / 1000.0)
+	return result
+
+
+## One placed stop as street furniture: a bus shelter with a painted bay, a
+## tram platform with shelter, a metro entrance or an elevated station.
+func _add_stop(batch: Batch, stop: Dictionary, color: Color, heading: float) -> void:
+	var at: Vector2 = stop.point
+	var road_class: String = String(stop.get("road_class", Roads.LOCAL))
+	var along := Vector2.from_angle(float(stop.heading))
+	var side := Vector2(-along.y, along.x)
+	var curb_m: float = Section.carriageway(road_class) * 0.5
+	var walk_m: float = curb_m + Section.sidewalk(road_class) * 0.5
+	match String(stop.mode):
+		TransitNetwork.BUS:
+			_box(batch, at + side * (curb_m - 1.6) / 1000.0, along, 13.0, 3.0, 0.155, 0.165, BUS_BAY)
+			_shelter(batch, at + side * walk_m / 1000.0, along, side, color)
+		TransitNetwork.TRAM:
+			var platform: Vector2 = at + side * (curb_m + 1.2) / 1000.0
+			_box(batch, platform, along, 26.0, 2.8, 0.0, 0.35, Color("c9ccc6"))
+			_box(batch, platform + side * 1.3 / 1000.0, along, 26.0, 0.2, 0.35, 0.4, Color("f2f2ec"))
+			_shelter(batch, platform, along, side, color, 0.35)
+		TransitNetwork.METRO:
+			if String(stop.get("construction", "")) == TransitNetwork.ELEVATED:
+				var deck := Vector2.from_angle(heading)
+				_box(batch, at, deck, 64.0, 13.0, VIADUCT_M - 1.4, VIADUCT_M + 0.3, Color("b9bdbf"))
+				_box(batch, at, deck, 56.0, 12.0, VIADUCT_M + 3.4, VIADUCT_M + 3.8, color.lerp(Color.WHITE, 0.35))
+				for end in [-24.0, 24.0]:
+					for edge in [-4.5, 4.5]:
+						var post: Vector2 = at + deck * end / 1000.0 + Vector2(-deck.y, deck.x) * edge / 1000.0
+						_box(batch, post, deck, 1.4, 1.4, 0.0, VIADUCT_M - 1.4, Color("8d9396"))
+						_box(batch, post, deck, 0.3, 0.3, VIADUCT_M + 0.3, VIADUCT_M + 3.4, Color("6d7478"))
+				_box(batch, at + side * walk_m / 1000.0, along, 6.0, 2.6, 0.0, VIADUCT_M - 1.4, Color("9aa0a3"))
+			else:
+				var entrance: Vector2 = at + side * walk_m / 1000.0
+				_box(batch, entrance, along, 4.0, 2.6, 0.0, 2.7, Color("4c565c"))
+				_box(batch, entrance, along, 4.3, 2.9, 2.7, 3.0, color)
+			_sign(batch, at + side * (walk_m + 2.2) / 1000.0 + along * 3.0 / 1000.0, color, true)
+
+
+## A bus or tram shelter: glass back wall, dark roof, and a sign post in the line colour.
+func _shelter(batch: Batch, at: Vector2, along: Vector2, side: Vector2, color: Color, base: float = 0.0) -> void:
+	_box(batch, at + side * 0.7 / 1000.0, along, 4.2, 0.12, base, base + 2.4, Color("9fc3cf"))
+	_box(batch, at, along, 4.6, 1.8, base + 2.4, base + 2.6, Color("3a464c"))
+	for end in [-2.1, 2.1]:
+		_box(batch, at + along * end / 1000.0 + side * 0.7 / 1000.0, along, 0.12, 0.12, base, base + 2.4, Color("3a464c"))
+	_sign(batch, at + along * 3.4 / 1000.0 - side * 0.4 / 1000.0, color, false, base)
+
+
+func _sign(batch: Batch, at: Vector2, color: Color, square: bool, base: float = 0.0) -> void:
+	_box(batch, at, Vector2.RIGHT, 0.12, 0.12, base, base + 3.0, Color("3a464c"))
+	var panel: float = 0.9 if square else 0.6
+	_box(batch, at, Vector2.RIGHT, panel, panel, base + 3.0, base + 3.0 + panel, color)
+
+
+## An oriented box: length along `along`, width across it, from bottom to top (metres).
+func _box(batch: Batch, center_km: Vector2, along: Vector2, length_m: float, width_m: float, bottom: float, top: float, color: Color) -> void:
+	var a: Vector2 = along.normalized() * length_m * 0.5 / 1000.0
+	var b := Vector2(-along.y, along.x).normalized() * width_m * 0.5 / 1000.0
+	var corners := [center_km - a - b, center_km + a - b, center_km + a + b, center_km - a + b]
+	var wall: Color = color.darkened(0.08)
+	for index in range(4):
+		var p: Vector2 = corners[index]
+		var q: Vector2 = corners[(index + 1) % 4]
+		var middle: Vector2 = (p + q) * 0.5 - center_km
+		var normal := Vector3(middle.x, 0.0, middle.y).normalized()
+		batch.quad(_v3(p, bottom), _v3(q, bottom), _v3(q, top), _v3(p, top), normal, wall)
+	batch.quad(_v3(corners[0], top), _v3(corners[1], top), _v3(corners[2], top), _v3(corners[3], top), Vector3.UP, color)
 
 
 ## Metro legs run straight: viaducts on pillars well above the street, tunnels as
@@ -799,7 +918,7 @@ func _sync_draft() -> void:
 	if map == null:
 		return
 	var hover: Vector2 = map.transit_hover_point
-	var key: int = hash([map.transit_drawing, map.transit_draft_points, map.transit_draft_line.get("length_km", 0.0), map.transit_draft_line.get("segments", []), map.transit_draft_line.get("mode", ""), map.transit_draft_line.get("path_points", PackedVector2Array()).size(), hover])
+	var key: int = hash([map.transit_drawing, map.transit_draft_points, map.transit_draft_line.get("length_km", 0.0), map.transit_draft_line.get("segments", []), map.transit_draft_line.get("mode", ""), map.transit_draft_line.get("path_points", PackedVector2Array()).size(), hover, map.transit_selected_stop, host.region.transit_revision if host != null and host.region != null else 0])
 	if key == draft_key:
 		return
 	draft_key = key
@@ -813,6 +932,10 @@ func _sync_draft() -> void:
 		for point in map.transit_draft_points:
 			_disc(marks, point, 10.0 * scale, 2.0 * scale, Color("26363c"))
 			_disc(marks, point, 6.5 * scale, 2.1 * scale, Color.WHITE)
+		var selected: Dictionary = TransitNetwork.find_stop(host.region, map.transit_selected_stop) if map.transit_selected_stop >= 0 else {}
+		if not selected.is_empty():
+			_disc(marks, selected.point, 14.0 * scale, 2.0 * scale, Color("ffd65c"))
+			_disc(marks, selected.point, 10.0 * scale, 2.1 * scale, Color.WHITE)
 		if not is_nan(hover.x):
 			_disc(marks, hover, 10.0 * scale, 2.2 * scale, Color("287b88"))
 			_disc(marks, hover, 6.0 * scale, 2.3 * scale, Color.WHITE)
