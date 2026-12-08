@@ -85,6 +85,7 @@ var line_scale_step := 0
 const VIADUCT_M = 9.0
 const INFO_LIFT = 0.35
 const STOP_GREY = Color("8a979c")
+const LANE_OFFSET_M = 1.75 # centre of the right-hand lane
 const BUS_BAY = Color("e7d27a")
 const TRACK_BED = Color("8f979e")
 const RAIL_COLOR = Color("4a5055")
@@ -716,7 +717,11 @@ func _build_transit(region) -> Node3D:
 	node.name = "Transit"
 	var colors: Dictionary = {}
 	var headings: Dictionary = {}
+	var both_ways: Dictionary = {}
 	for line in region.transit_lines:
+		if not bool(line.get("loop", false)):
+			for stop_id in line.get("stop_ids", []):
+				both_ways[int(stop_id)] = true
 		for index in range(line.get("stop_ids", []).size()):
 			var stop_id: int = int(line.stop_ids[index])
 			if not colors.has(stop_id):
@@ -734,7 +739,12 @@ func _build_transit(region) -> Node3D:
 	var stops := Batch.new()
 	for stop in region.transit_stops:
 		if int(stop.city_id) == city_id:
-			_add_stop(stops, stop, colors.get(int(stop.id), STOP_GREY), headings.get(int(stop.id), float(stop.heading)))
+			var color: Color = colors.get(int(stop.id), STOP_GREY)
+			var heading: float = headings.get(int(stop.id), float(stop.heading))
+			_add_stop(stops, stop, color, heading, int(stop.get("side", 1)))
+			# A line running both ways stops on the far side too.
+			if both_ways.has(int(stop.id)) and stop.mode != TransitNetwork.METRO:
+				_add_stop(stops, stop, color, heading, -int(stop.get("side", 1)))
 	_add_mesh(node, stops, "buildings", true)
 	return node
 
@@ -751,18 +761,46 @@ func _add_line(node: Node3D, line: Dictionary, color: Color, lift: float) -> voi
 		_add_metro(ribbon, line, path, color, lift, scale)
 		_add_mesh(node, ribbon, "transit", true)
 		return
-	if line_scale_step < 0 and not line.get("stop_ids", []).is_empty():
-		# Up close the route is a painted stripe, so streets, rails and stops show.
-		_ribbon(ribbon, path, 1.2, 0.17, color)
-		_add_mesh(node, ribbon, "transit")
-		return
-	_ribbon(ribbon, path, 7.0 * scale, lift * scale, color)
-	if mode == TransitNetwork.TRAM:
-		_ribbon(ribbon, path, 1.8 * scale, (lift + 0.05) * scale, Color("26363c"))
-	for stop in line.stop_points:
-		_disc(ribbon, stop, 9.0 * scale, (lift + 0.3) * scale, Color.WHITE)
-		_disc(ribbon, stop, 6.0 * scale, (lift + 0.4) * scale, color)
+	# One stroke per direction in the lane it drives in (traffic keeps right):
+	# up close a painted stripe on the lane, further out a raised ribbon.
+	var close: bool = line_scale_step < 0
+	var width_m: float = 1.2 if close else 4.5 * scale
+	var offset_m: float = LANE_OFFSET_M if close else 2.6 * scale
+	var height: float = 0.17 if close else lift * scale
+	for direction in ([1] if bool(line.get("loop", false)) else [1, -1]):
+		var points: PackedVector2Array = path.duplicate()
+		if direction < 0:
+			points.reverse()
+		var lane: PackedVector2Array = _offset_path(points, offset_m)
+		_ribbon(ribbon, lane, width_m, height, color)
+		_lane_arrows(ribbon, lane, (40.0 if close else 70.0 * scale), width_m * (1.0 if close else 0.8), height + 0.03 * (1.0 if close else scale), Color.WHITE)
+	if not close and line.get("stop_ids", []).is_empty():
+		for stop in line.stop_points:
+			_disc(ribbon, stop, 9.0 * scale, (lift + 0.3) * scale, Color.WHITE)
+			_disc(ribbon, stop, 6.0 * scale, (lift + 0.4) * scale, color)
 	_add_mesh(node, ribbon, "transit")
+
+
+## Flat chevrons every spacing_m metres along a path, pointing along it.
+func _lane_arrows(batch: Batch, lane: PackedVector2Array, spacing_m: float, size_m: float, height: float, color: Color) -> void:
+	var next: float = spacing_m * 0.5
+	var along := 0.0
+	for index in range(1, lane.size()):
+		var a: Vector2 = lane[index - 1]
+		var b: Vector2 = lane[index]
+		var step: float = a.distance_to(b) * 1000.0
+		if step <= 0.01:
+			continue
+		var direction: Vector2 = (b - a).normalized()
+		while next <= along + step:
+			var at: Vector2 = a + direction * (next - along) / 1000.0
+			var right := Vector2(-direction.y, direction.x)
+			var tip: Vector2 = at + direction * size_m * 0.5 / 1000.0
+			var wing: Vector2 = at - direction * size_m * 0.5 / 1000.0
+			_ribbon(batch, PackedVector2Array([wing + right * size_m * 0.45 / 1000.0, tip]), size_m * 0.22, height, color, PackedFloat32Array(), false)
+			_ribbon(batch, PackedVector2Array([wing - right * size_m * 0.45 / 1000.0, tip]), size_m * 0.22, height, color, PackedFloat32Array(), false)
+			next += spacing_m
+		along += step
 
 
 ## Double tram track laid in the street: a paved bed and four rails.
@@ -776,7 +814,7 @@ func _add_rails(node: Node3D, line: Dictionary) -> void:
 	_add_mesh(node, batch, "roads")
 
 
-## A polyline moved sideways by offset_m (positive = left of travel).
+## A polyline moved sideways by offset_m (positive = right of travel).
 func _offset_path(path: PackedVector2Array, offset_m: float) -> PackedVector2Array:
 	var result := PackedVector2Array()
 	var count: int = path.size()
@@ -793,11 +831,12 @@ func _offset_path(path: PackedVector2Array, offset_m: float) -> PackedVector2Arr
 
 ## One placed stop as street furniture: a bus shelter with a painted bay, a
 ## tram platform with shelter, a metro entrance or an elevated station.
-func _add_stop(batch: Batch, stop: Dictionary, color: Color, heading: float) -> void:
+func _add_stop(batch: Batch, stop: Dictionary, color: Color, heading: float, side_sign: int = 1) -> void:
 	var at: Vector2 = stop.point
 	var road_class: String = String(stop.get("road_class", Roads.LOCAL))
 	var along := Vector2.from_angle(float(stop.heading))
-	var side := Vector2(-along.y, along.x)
+	# Towards the curb the stop stands on.
+	var side := Vector2(-along.y, along.x) * float(side_sign)
 	var curb_m: float = Section.carriageway(road_class) * 0.5
 	var walk_m: float = curb_m + Section.sidewalk(road_class) * 0.5
 	match String(stop.mode):

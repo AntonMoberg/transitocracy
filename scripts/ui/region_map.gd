@@ -31,6 +31,7 @@ signal transit_hovered(world_position: Vector2)
 
 const FlowProfile = preload("res://scripts/simulation/flow_profile.gd")
 const StateGeography = preload("res://scripts/simulation/state_geography.gd")
+const TransitNetwork = preload("res://scripts/simulation/transit_network.gd")
 const JurisdictionData = preload("res://scripts/simulation/jurisdiction_data.gd")
 const ChunkRenderer = preload("res://scripts/ui/map_chunk_renderer.gd")
 const TerrainLayer = preload("res://scripts/ui/map_terrain_layer.gd")
@@ -126,6 +127,11 @@ var transit_hover_point := Vector2(NAN, NAN)
 ## TransitTool task ("stops", "line" or "") and the stop selected for editing.
 var transit_task := ""
 var transit_selected_stop := -1
+## Stops of the line being drawn, and the travel direction a stop placed at the
+## hover point would serve (ZERO when none).
+var transit_draft_stop_ids: Array = []
+var transit_hover_travel := Vector2.ZERO
+const TRANSIT_ARROW_SPACING = 70.0
 ## Info view colouring from InfoViews.build: {fills, rings, legend} or {}.
 var info_overlay: Dictionary = {}
 var info_revision := 0
@@ -2173,16 +2179,36 @@ func _draw_transit(pen) -> void:
 	if not transit_draft_line.is_empty():
 		_draw_transit_line(pen, transit_draft_line, Color("26363c", 0.75), ribbon, true)
 	_draw_transit_stops(pen, ribbon)
-	for point in transit_draft_points:
-		var at: Vector2 = _world_to_screen(point)
-		pen.draw_circle(at, 6.0, Color(1, 1, 1, 0.9))
-		pen.draw_arc(at, 6.0, 0.0, TAU, 20, Color("26363c"), 2.0, true)
+	for index in range(transit_draft_points.size()):
+		var stop: Dictionary = TransitNetwork.find_stop(region, int(transit_draft_stop_ids[index])) if index < transit_draft_stop_ids.size() else {}
+		var at: Vector2 = _stop_screen_position(stop, ribbon) if not stop.is_empty() else _world_to_screen(transit_draft_points[index])
+		pen.draw_arc(at, ribbon + 8.0, 0.0, TAU, 24, Color("26363c"), 2.5, true)
 	if transit_drawing and not is_nan(transit_hover_point.x):
 		var hover_at: Vector2 = _world_to_screen(transit_hover_point)
+		if transit_hover_travel != Vector2.ZERO:
+			var travel: Vector2 = transit_hover_travel.rotated(map_rotation).normalized()
+			hover_at += Vector2(-travel.y, travel.x) * (ribbon + 6.0)
+			_draw_transit_arrow(pen, hover_at + travel * 14.0, travel, 6.0, Color("287b88"))
 		if not transit_draft_points.is_empty():
 			pen.draw_dashed_line(_world_to_screen(transit_draft_points[transit_draft_points.size() - 1]), hover_at, Color("26363c", 0.45), 2.0, 6.0, true)
 		pen.draw_circle(hover_at, 6.0, Color(1, 1, 1, 0.6))
 		pen.draw_arc(hover_at, 6.0, 0.0, TAU, 20, Color("287b88"), 2.0, true)
+
+
+## Where a placed stop is drawn: beside the street on its side (metro on the line).
+func _stop_screen_position(stop: Dictionary, width: float) -> Vector2:
+	var at: Vector2 = _world_to_screen(stop.point)
+	if String(stop.mode) == "Metro" or not stop.has("side"):
+		return at
+	var travel: Vector2 = TransitNetwork.travel_vector(stop).rotated(map_rotation)
+	return at + Vector2(-travel.y, travel.x) * (width * 1.5 + 5.0)
+
+
+## A chevron pointing along `direction`.
+func _draw_transit_arrow(pen, at: Vector2, direction: Vector2, size_px: float, color: Color) -> void:
+	var back: Vector2 = -direction * size_px
+	var side: Vector2 = Vector2(-direction.y, direction.x) * size_px * 0.8
+	pen.draw_polyline(PackedVector2Array([at + back + side, at, at + back - side]), color, maxf(1.5, size_px * 0.35), true)
 
 
 ## Placed stops: circles for bus, diamonds for tram, squares for metro; outlined
@@ -2199,7 +2225,7 @@ func _draw_transit_stops(pen, width: float) -> void:
 	var font := get_theme_default_font()
 	var names: bool = transit_drawing and _pixels_per_meter() >= 0.25
 	for stop in region.transit_stops:
-		var at: Vector2 = _world_to_screen(stop.point)
+		var at: Vector2 = _stop_screen_position(stop, width)
 		if not Rect2(Vector2.ZERO, size).grow(20.0).has_point(at):
 			continue
 		var color: Color = colors.get(int(stop.id), Color("7a8a90"))
@@ -2223,6 +2249,9 @@ func _draw_transit_stops(pen, width: float) -> void:
 			pen.draw_string(font, at + Vector2(radius + 4.0, 4.0), String(stop.name), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("26363c"))
 
 
+## A line in the lane it drives in (traffic keeps right), with arrows every
+## TRANSIT_ARROW_SPACING pixels: a loop is one stroke, a line that runs back and
+## forth is two, one on each side of the street.
 func _draw_transit_line(pen, line: Dictionary, color: Color, width: float, dashed: bool) -> void:
 	var path := PackedVector2Array()
 	for point in line.path_points:
@@ -2230,40 +2259,62 @@ func _draw_transit_line(pen, line: Dictionary, color: Color, width: float, dashe
 	if path.size() < 2 or not Rect2(Vector2.ZERO, size).grow(200.0).intersects(_points_rect(path)):
 		return
 	var mode: String = String(line.get("mode", "Bus"))
-	if bool(line.get("loop", false)) and mode != "Metro":
+	var loop: bool = bool(line.get("loop", false))
+	if loop and mode != "Metro":
 		path.append(path[0])
 	if mode == "Metro":
-		# Straight legs: tunnels as a dashed band, viaducts solid with a dark casing.
 		width += 1.5
-		var kinds: Array = line.get("segments", [])
-		for leg in range(path.size() - 1):
-			var tunnel: bool = leg >= kinds.size() or kinds[leg] == "tunnel"
-			if tunnel:
-				pen.draw_line(path[leg], path[leg + 1], Color(1, 1, 1, 0.75), width + 3.0, true)
-				pen.draw_dashed_line(path[leg], path[leg + 1], color, width, 10.0, true)
-			else:
-				pen.draw_line(path[leg], path[leg + 1], Color("26363c", 0.85), width + 4.0, true)
-				pen.draw_line(path[leg], path[leg + 1], color if not dashed else color.lightened(0.2), width, true)
-	else:
-		pen.draw_polyline(path, Color(1, 1, 1, 0.9), width + 3.0, true)
-		if dashed:
-			for index in range(path.size() - 1):
-				pen.draw_dashed_line(path[index], path[index + 1], color, width, 8.0, true)
-		else:
-			pen.draw_polyline(path, color, width, true)
-		if mode == "Tram":
-			# The track down the middle of the ribbon.
-			pen.draw_polyline(path, Color("26363c", 0.7), maxf(1.0, width * 0.25), true)
-	for point in line.stop_points:
-		var at: Vector2 = _world_to_screen(point)
-		var radius: float = width + 2.0
+	var kinds: Array = line.get("segments", [])
+	for direction in ([1] if loop else [1, -1]):
+		var points: PackedVector2Array = path.duplicate()
+		if direction < 0:
+			points.reverse()
+		# Half a stroke plus a clear gap from the centreline, so the two
+		# directions read as separate lines.
+		var lane: PackedVector2Array = _offset_polyline(points, -(width * 0.5 + 3.0))
 		if mode == "Metro":
-			var box := Rect2(at - Vector2(radius, radius), Vector2(radius, radius) * 2.0)
-			pen.draw_rect(box, Color.WHITE)
-			pen.draw_rect(box, color, false, 2.0)
+			# Tunnels dashed, viaducts solid with a dark casing.
+			for leg in range(lane.size() - 1):
+				var original: int = leg if direction > 0 else lane.size() - 2 - leg
+				var tunnel: bool = original >= kinds.size() or kinds[original] == "tunnel"
+				if tunnel:
+					pen.draw_line(lane[leg], lane[leg + 1], Color(1, 1, 1, 0.75), width + 3.0, true)
+					pen.draw_dashed_line(lane[leg], lane[leg + 1], color, width, 10.0, true)
+				else:
+					pen.draw_line(lane[leg], lane[leg + 1], Color("26363c", 0.85), width + 4.0, true)
+					pen.draw_line(lane[leg], lane[leg + 1], color, width, true)
 		else:
-			pen.draw_circle(at, radius, Color.WHITE)
-			pen.draw_arc(at, radius, 0.0, TAU, 20, color, 2.0, true)
+			pen.draw_polyline(lane, Color(1, 1, 1, 0.9), width + 3.0, true)
+			if dashed:
+				for index in range(lane.size() - 1):
+					pen.draw_dashed_line(lane[index], lane[index + 1], color, width, 8.0, true)
+			else:
+				pen.draw_polyline(lane, color, width, true)
+		_draw_lane_arrows(pen, lane, maxf(3.5, width * 0.9))
+	if line.get("stop_ids", []).is_empty():
+		for point in line.stop_points:
+			var at: Vector2 = _world_to_screen(point)
+			pen.draw_circle(at, width + 2.0, Color.WHITE)
+			pen.draw_arc(at, width + 2.0, 0.0, TAU, 20, color, 2.0, true)
+
+
+## White chevrons spaced evenly along a screen polyline, pointing along it.
+func _draw_lane_arrows(pen, lane: PackedVector2Array, size_px: float) -> void:
+	var next: float = TRANSIT_ARROW_SPACING * 0.5
+	var along := 0.0
+	for index in range(1, lane.size()):
+		var a: Vector2 = lane[index - 1]
+		var b: Vector2 = lane[index]
+		var step: float = a.distance_to(b)
+		if step <= 0.001:
+			continue
+		var direction: Vector2 = (b - a) / step
+		while next <= along + step:
+			var at: Vector2 = a + direction * (next - along)
+			if Rect2(Vector2.ZERO, size).grow(10.0).has_point(at):
+				_draw_transit_arrow(pen, at + direction * size_px * 0.5, direction, size_px, Color(1, 1, 1, 0.95))
+			next += TRANSIT_ARROW_SPACING
+		along += step
 
 
 static func _points_rect(points: PackedVector2Array) -> Rect2:

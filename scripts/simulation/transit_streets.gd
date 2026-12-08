@@ -161,8 +161,10 @@ static func snap(street_graph: Dictionary, point: Vector2, reach: float = SNAP_K
 
 
 ## Street path between two snapped stops: {points, length} or {} if unconnected.
+## A stop's "dir" (+1 along its edge, -1 against it, 0 either) is the way
+## vehicles must travel past it: they leave and arrive in that direction.
 static func route(street_graph: Dictionary, from_stop: Dictionary, to_stop: Dictionary) -> Dictionary:
-	var leg_key: String = "%d:%.4f>%d:%.4f" % [from_stop.edge, from_stop.offset, to_stop.edge, to_stop.offset]
+	var leg_key: String = "%d:%.4f:%d>%d:%.4f:%d" % [from_stop.edge, from_stop.offset, int(from_stop.get("dir", 0)), to_stop.edge, to_stop.offset, int(to_stop.get("dir", 0))]
 	if street_graph.legs.has(leg_key):
 		return street_graph.legs[leg_key]
 	var result: Dictionary = _route(street_graph, from_stop, to_stop)
@@ -177,7 +179,12 @@ static func _route(street_graph: Dictionary, from_stop: Dictionary, to_stop: Dic
 	var last: Dictionary = street_graph.edges[to_stop.edge]
 	var best_cost: float = INF
 	var best: Dictionary = {}
-	if from_stop.edge == to_stop.edge:
+	var leave: int = int(from_stop.get("dir", 0))
+	var arrive: int = int(to_stop.get("dir", 0))
+	var forward: bool = to_stop.offset >= from_stop.offset
+	# Straight along one street, if the stops' directions allow it.
+	var direct: bool = (leave == 0 or (leave > 0) == forward) and (arrive == 0 or (arrive > 0) == forward)
+	if from_stop.edge == to_stop.edge and direct:
 		best_cost = absf(to_stop.offset - from_stop.offset) * first.cost / first.length
 		best = {"points": _slice(first.path, from_stop.offset, to_stop.offset), "length": absf(to_stop.offset - from_stop.offset)}
 	# Dijkstra from both ends of the first street, to both ends of the last.
@@ -189,12 +196,21 @@ static func _route(street_graph: Dictionary, from_stop: Dictionary, to_stop: Dic
 	previous_edge.resize(count)
 	previous_edge.fill(-1)
 	var heap: Array = []
-	var start_costs: Dictionary = {first.a: from_stop.offset * first.cost / first.length, first.b: (first.length - from_stop.offset) * first.cost / first.length}
+	var start_costs: Dictionary = {}
+	if leave <= 0:
+		start_costs[first.a] = from_stop.offset * first.cost / first.length
+	if leave >= 0:
+		start_costs[first.b] = (first.length - from_stop.offset) * first.cost / first.length
 	for node_id in start_costs:
 		if start_costs[node_id] < distance[node_id]:
 			distance[node_id] = start_costs[node_id]
 			_push(heap, Vector2(start_costs[node_id], node_id))
-	var targets: Dictionary = {last.a: to_stop.offset * last.cost / last.length, last.b: (last.length - to_stop.offset) * last.cost / last.length}
+	# Arriving along the edge (dir +1) means coming in from its a end.
+	var targets: Dictionary = {}
+	if arrive >= 0:
+		targets[last.a] = to_stop.offset * last.cost / last.length
+	if arrive <= 0:
+		targets[last.b] = (last.length - to_stop.offset) * last.cost / last.length
 	var settled_targets := 0
 	while not heap.is_empty():
 		var entry: Vector2 = _pop(heap)

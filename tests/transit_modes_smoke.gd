@@ -89,6 +89,46 @@ func _run() -> void:
 		_check(crossing.ok and crossing.line.city_ids.size() == 2, "a metro line can join two cities (%s)" % crossing.get("reason", ""))
 		_check(not TransitNetwork.plan_line(region, TransitNetwork.BUS, [here.point, there.point]).ok, "a bus line stays in one city")
 
+	# Stops have a side; a loop passes each stop in the direction of traffic on its side.
+	var street_graph: Dictionary = TransitStreets.graph(region, city_id)
+	var long_edge: Dictionary = {}
+	for edge in street_graph.edges:
+		if edge.path.size() == 2 and edge.length > float(long_edge.get("length", 0.25)):
+			long_edge = edge
+	_check(not long_edge.is_empty(), "the city has a long straight street")
+	if not long_edge.is_empty():
+		var a: Vector2 = long_edge.path[0]
+		var b: Vector2 = long_edge.path[1]
+		var along: Vector2 = (b - a).normalized()
+		var right := Vector2(-along.y, along.x)
+		# Outbound stops on the right going a->b, return stops on the other side.
+		var clicks: Array = [a.lerp(b, 0.2) + right * 0.01, a.lerp(b, 0.8) + right * 0.01, a.lerp(b, 0.7) - right * 0.01, a.lerp(b, 0.3) - right * 0.01]
+		var ids: Array = []
+		var stop_points: Array = []
+		for click in clicks:
+			var snapped: Dictionary = TransitNetwork.snap_stop(region, click, city_id, TransitNetwork.BUS)
+			var stored: Dictionary = TransitNetwork.add_stop(region, TransitNetwork.BUS, snapped)
+			ids.append(int(stored.id))
+			stop_points.append(stored.point)
+		_check(TransitNetwork.find_stop(region, ids[0]).side != TransitNetwork.find_stop(region, ids[2]).side or TransitNetwork.travel_vector(TransitNetwork.find_stop(region, ids[0])).dot(TransitNetwork.travel_vector(TransitNetwork.find_stop(region, ids[2]))) < 0.0, "stops on opposite sides serve opposite directions")
+		var loop_plan: Dictionary = TransitNetwork.plan_line(region, TransitNetwork.BUS, stop_points, true, 10.0, [], ids)
+		_check(loop_plan.ok, "a loop over stops on both sides can be planned (%s)" % loop_plan.get("reason", ""))
+		if loop_plan.ok:
+			var path: PackedVector2Array = loop_plan.line.path_points
+			var straight_km: float = 2.0 * a.distance_to(b) * 0.6
+			print("Loop over both sides: %.2f km (stops span %.2f km each way)" % [loop_plan.line.length_km, a.distance_to(b) * 0.6])
+			_check(loop_plan.line.length_km >= straight_km * 0.95 and loop_plan.line.length_km < straight_km + 4.0, "the loop goes out on one side and back on the other")
+			for index in range(ids.size()):
+				var stop: Dictionary = TransitNetwork.find_stop(region, ids[index])
+				var heading_ok := false
+				for j in range(path.size() - 1):
+					if path[j].distance_to(stop.point) < 0.0005 and path[j + 1].distance_to(path[j]) > 0.0001:
+						heading_ok = (path[j + 1] - path[j]).dot(TransitNetwork.travel_vector(stop)) > 0.0
+						break
+				_check(heading_ok, "the loop leaves stop %d in its direction of travel" % (index + 1))
+		var open_plan: Dictionary = TransitNetwork.plan_line(region, TransitNetwork.BUS, [stop_points[0], stop_points[1]], false, 10.0, [], [ids[0], ids[1]])
+		_check(open_plan.ok and absf(open_plan.line.length_km - a.distance_to(b) * 0.6) < 0.01, "a back-and-forth line runs straight between its stops")
+
 	# Congestion slows street-running lines.
 	var bus_line: Dictionary = {"mode": TransitNetwork.BUS, "city_id": city_id}
 	var tram_line: Dictionary = {"mode": TransitNetwork.TRAM, "city_id": city_id}

@@ -3,7 +3,11 @@ extends RefCounted
 ##
 ## Stops are placed first (Stops tool) and lines connect them in order:
 ## stop {id, mode, name, point, city_id, heading (street direction, radians),
-##  road_class, construction (metro: "tunnel" = underground, "elevated")}.
+##  side (+1 right of heading, -1 left), road_class,
+##  construction (metro: "tunnel" = underground, "elevated")}.
+## Traffic keeps right, so vehicles serving a stop travel along its heading when
+## it is on the right (side +1) and against it when on the left. Loops honour
+## that; lines that run back and forth serve each stop from both directions.
 ## A stop is paid for when placed; a line pays for its track, tunnels and viaducts.
 ##
 ## A line is a Dictionary so region snapshots copy it with duplicate(true):
@@ -96,6 +100,9 @@ static func plan_line(region, mode: String, points: Array, loop: bool = false, h
 	var length := 0.0
 	var leg_count: int = stops.size() if loop else stops.size() - 1
 	var street_graph: Dictionary = {} if mode == METRO else Streets.graph(region, city_id, _street_kind(mode))
+	if loop and mode != METRO and stop_ids.size() == stops.size():
+		for index in range(stops.size()):
+			stops[index].dir = _stop_dir(street_graph, stops[index], find_stop(region, int(stop_ids[index])))
 	for leg in range(leg_count):
 		var to_index: int = (leg + 1) % stops.size()
 		var piece: Dictionary
@@ -157,7 +164,25 @@ static func snap_stop(region, point: Vector2, city_id: int = -1, mode: String = 
 	var edge: Dictionary = street_graph.edges[stop.edge]
 	var ahead: Vector2 = Streets._point_at(edge.path, minf(edge.length, stop.offset + 0.005))
 	var behind: Vector2 = Streets._point_at(edge.path, maxf(0.0, stop.offset - 0.005))
-	return {"point": stop.point, "city_id": city_id, "heading": (ahead - behind).angle(), "road_class": String(edge.get("class", "Local"))}
+	var heading: Vector2 = (ahead - behind).normalized()
+	# The side of the street that was clicked (right of the street's heading = +1).
+	var right := Vector2(-heading.y, heading.x)
+	var side: int = 1 if (point - stop.point).dot(right) >= 0.0 else -1
+	return {"point": stop.point, "city_id": city_id, "heading": heading.angle(), "side": side, "road_class": String(edge.get("class", "Local"))}
+
+
+## +1 when vehicles serving the stop travel along the snapped edge, -1 against it.
+static func _stop_dir(street_graph: Dictionary, snapped: Dictionary, stop: Dictionary) -> int:
+	if stop.is_empty() or not stop.has("side"):
+		return 0
+	var edge: Dictionary = street_graph.edges[snapped.edge]
+	var along: Vector2 = Streets._point_at(edge.path, minf(edge.length, snapped.offset + 0.005)) - Streets._point_at(edge.path, maxf(0.0, snapped.offset - 0.005))
+	return 1 if along.dot(travel_vector(stop)) >= 0.0 else -1
+
+
+## The direction vehicles travel past a stop (keeping right).
+static func travel_vector(stop: Dictionary) -> Vector2:
+	return Vector2.from_angle(float(stop.get("heading", 0.0))) * (1.0 if int(stop.get("side", 1)) > 0 else -1.0)
 
 
 ## Cost of placing a stop (metro: underground or elevated station).
@@ -171,7 +196,7 @@ static func stop_cost(mode: String, construction: String = TUNNEL) -> float:
 static func add_stop(region, mode: String, snapped: Dictionary, construction: String = TUNNEL) -> Dictionary:
 	var stop := {
 		"id": region.next_transit_stop_id, "mode": mode, "point": snapped.point, "city_id": int(snapped.city_id),
-		"heading": float(snapped.get("heading", 0.0)), "road_class": String(snapped.get("road_class", "Local")),
+		"heading": float(snapped.get("heading", 0.0)), "side": int(snapped.get("side", 1)), "road_class": String(snapped.get("road_class", "Local")),
 		"construction": construction if mode == METRO else "", "name": _stop_name(region, mode, snapped.point),
 	}
 	region.next_transit_stop_id += 1

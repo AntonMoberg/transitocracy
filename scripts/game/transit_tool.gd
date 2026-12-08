@@ -330,14 +330,20 @@ func hover(world: Vector2) -> void:
 	if not drawing or host.region == null:
 		return
 	var at := Vector2(NAN, NAN)
+	var travel := Vector2.ZERO
 	var existing: int = TransitNetwork.stop_near(host.region, world, _pick_km(), mode)
 	if existing >= 0:
 		at = TransitNetwork.find_stop(host.region, existing).point
 	elif task == STOPS:
+		# The marker sits on the side of the street under the pointer, with an
+		# arrow for the direction its vehicles will travel.
 		var snapped: Dictionary = TransitNetwork.snap_stop(host.region, world, -1, mode)
 		if not snapped.is_empty():
 			at = snapped.point
+			if mode != TransitNetwork.METRO:
+				travel = TransitNetwork.travel_vector(snapped)
 	host.map_view.transit_hover_point = at
+	host.map_view.transit_hover_travel = travel
 	host.map_view.queue_redraw()
 
 
@@ -464,6 +470,7 @@ func _sync_map() -> void:
 	host.map_view.transit_drawing = drawing
 	host.map_view.transit_task = task
 	host.map_view.transit_draft_points = PackedVector2Array(points)
+	host.map_view.transit_draft_stop_ids = stop_ids.duplicate()
 	host.map_view.transit_draft_line = planned
 	host.map_view.transit_selected_stop = selected_stop
 	if not drawing:
@@ -492,7 +499,7 @@ func _refresh_controls() -> void:
 	if not plan_error.is_empty():
 		hint_label.text = plan_error
 	elif task == STOPS:
-		hint_label.text = "Click %s to place %s ($%s each); click a stop to select it. %d placed." % ["an arterial or collector" if mode == TransitNetwork.TRAM else "a street", _stop_word(true), _count(TransitNetwork.stop_cost(mode, construction)), placed]
+		hint_label.text = "Click %s to place %s ($%s each)%s; click a stop to select it. %d placed." % ["an arterial or collector" if mode == TransitNetwork.TRAM else "a street", _stop_word(true), _count(TransitNetwork.stop_cost(mode, construction)), "" if mode == TransitNetwork.METRO else " on the side you click (traffic keeps right, so a loop needs stops facing its direction)", placed]
 	elif task == LINE:
 		if placed < 2:
 			hint_label.text = "Place at least two %s first (Place stops)." % _stop_word(true)
