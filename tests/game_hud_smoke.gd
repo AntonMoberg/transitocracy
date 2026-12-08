@@ -47,14 +47,14 @@ func _run() -> void:
 		_check(map_clicks==0,"Toolbar click reached the map")
 	# Road palettes and the shared selector must drive the same tool state.
 	hud.section_buttons.Roads.pressed.emit()
-	hud.tool_buttons[2].pressed.emit()
-	_check(map.road_tool=="Highway" and main.road_tool_selector.selected==2,"Highway palette is not wired")
+	hud.tool_buttons[3].pressed.emit()
+	_check(map.road_tool=="Highway" and main.road_tool_selector.selected==3,"Highway palette is not wired")
 	main.road_draw.active = true
 	main._dismiss_hud()
 	_check(not main.road_draw.active and hud.section=="Roads","Escape must stop the road being drawn before closing its tools")
 	main._dismiss_hud()
 	hud.section_buttons.Planning.pressed.emit()
-	hud.tool_buttons[5].pressed.emit()
+	hud.tool_buttons[6].pressed.emit()
 	_check(map.road_tool=="Station site","Planning palette is not wired")
 	main._dismiss_hud()
 	hud.section_buttons.Map.pressed.emit()

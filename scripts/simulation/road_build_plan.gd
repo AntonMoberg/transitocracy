@@ -15,12 +15,17 @@ static func reserved(region,link_id:int) -> bool:
 		if project.build_plan.get("dependencies",{}).has(link_id): return true
 	return false
 
+## Roads a drawn road may join: the player's and country roads, and the
+## collectors of districts (their local streets stay the district's own).
+static func joinable(link) -> bool:
+	return link.managed_neighborhood_id<0 or link.road_class==Roads.COLLECTOR
+
 static func endpoint(region,node_id:int,point:Vector2,road_class:String) -> Dictionary:
 	if node_id>=0 and node_id<region.road_nodes.size():
 		return {"node":node_id,"point":region.road_nodes[node_id].position_km}
 	var best:Dictionary={}
 	for link in region.road_links:
-		if link.managed_neighborhood_id>=0: continue
+		if not joinable(link): continue
 		var near:=Topology.project(link.points,point)
 		if near.distance>0.05 or Topology.structured(link,near.point): continue
 		if best.is_empty() or near.distance<best.distance:

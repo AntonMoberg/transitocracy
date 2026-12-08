@@ -49,12 +49,12 @@ const TransitTool = preload("res://scripts/game/transit_tool.gd")
 const CityView3D = preload("res://scripts/ui/city_view_3d.gd")
 const TransitNetwork = preload("res://scripts/simulation/transit_network.gd")
 ## Toolbar sections and road/planning tool indices offered at each level.
-## Tools: 1 Arterial, 2 Highway, 3 Growth corridor, 4 Rail corridor, 5 Station site,
-## 6 Junction, 7 Interchange, 8 Widen, 9 Demolish.
+## Tools: 1 Collector, 2 Arterial, 3 Highway, 4 Growth corridor, 5 Rail corridor,
+## 6 Station site, 7 Junction, 8 Interchange, 9 Widen, 10 Demolish.
 const LEVEL_TOOLS = {
 	"State": [["Map", "Statistics"], []],
-	"Region": [["Roads", "Planning", "Map", "Statistics"], [1, 2, 3, 4, 5, 6, 7, 8, 9]],
-	"City": [["Roads", "Transit", "Zoning", "Planning", "Map", "Statistics"], [1, 3, 5, 6, 8, 9]],
+	"Region": [["Roads", "Planning", "Map", "Statistics"], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]],
+	"City": [["Roads", "Transit", "Zoning", "Planning", "Map", "Statistics"], [1, 2, 4, 6, 7, 9, 10]],
 }
 ## Game speeds as (simulation mode, pace index). The mode is chosen for the player.
 const SPEED_PRESETS = [[MultiScaleTraffic.MINUTE, 1], [MultiScaleTraffic.HOUR, 0], [MultiScaleTraffic.DAY, 0]]
@@ -623,14 +623,14 @@ func _build_interface() -> void:
 	hud.add_child(map_mode_selector)
 	map_mode_selector.hide()
 	road_tool_selector = OptionButton.new()
-	for tool_name in ["Inspect", "Arterial", "Highway", "Growth corridor", "Rail corridor", "Station site", "Junction", "Interchange", "Widen", "Demolish"]:
+	for tool_name in ["Inspect", "Collector", "Arterial", "Highway", "Growth corridor", "Rail corridor", "Station site", "Junction", "Interchange", "Widen", "Demolish"]:
 		road_tool_selector.add_item(tool_name)
 	road_tool_selector.item_selected.connect(_on_road_tool_selected)
 	hud.add_child(road_tool_selector)
 	road_tool_selector.hide()
 	for index in range(1,road_tool_selector.item_count):
 		var title: String = road_tool_selector.get_item_text(index)
-		hud.add_tool(title,index,"Planning" if index in [3,4,5] else "Roads",Callable(self,"_choose_hud_tool"))
+		hud.add_tool(title,index,"Planning" if index in [4,5,6] else "Roads",Callable(self,"_choose_hud_tool"))
 	hud.slots.Roads.move_child(hud.slots.RoadsTools,0)
 	road_draw_selector = OptionButton.new()
 	for mode_name in [RoadRouteBuilder.STRAIGHT, RoadRouteBuilder.CURVED]:
@@ -927,7 +927,7 @@ func _on_hud_section(value: String) -> void:
 
 
 func _choose_hud_tool(index: int) -> void:
-	hud.select_section("Planning" if index in [3,4,5] else "Roads",false)
+	hud.select_section("Planning" if index in [4,5,6] else "Roads",false)
 	_on_map_mode_selected(0)
 	_on_road_tool_selected(index)
 
@@ -2265,7 +2265,7 @@ func _on_map_mode_selected(index: int) -> void:
 	hud.trips_toggle.set_pressed_no_signal(index==1)
 	map_view.set_map_mode(["Roads", "Trips", "Zoning"][index])
 	road_tool_selector.visible = false
-	road_draw_selector.visible = index == 0 and road_tool_selector.get_item_text(road_tool_selector.selected) in ["Arterial", "Highway"]
+	road_draw_selector.visible = index == 0 and road_tool_selector.get_item_text(road_tool_selector.selected) in ["Collector", "Arterial", "Highway"]
 	road_snap_toggle.visible = road_draw_selector.visible
 	road_build_button.visible = index == 0 and not road_draw_selector.visible
 	road_cancel_button.visible = index == 0 and not road_draw_selector.visible
@@ -2345,7 +2345,7 @@ func _on_road_tool_selected(index: int) -> void:
 	var status_parent: Control = hud.slots.Planning if index in [3,4,5] else hud.slots.Roads
 	if road_status_label.get_parent()!=status_parent: road_status_label.reparent(status_parent)
 	map_view.set_road_tool(road_tool_selector.get_item_text(index))
-	road_draw_selector.visible = road_tool_selector.get_item_text(index) in ["Arterial", "Highway"]
+	road_draw_selector.visible = road_tool_selector.get_item_text(index) in ["Collector", "Arterial", "Highway"]
 	road_snap_toggle.visible = road_draw_selector.visible
 	road_build_button.text = "Demolish" if road_tool_selector.get_item_text(index) == "Demolish" else "Build"
 	road_build_button.visible = not road_draw_selector.visible
@@ -2415,7 +2415,12 @@ func _road_draw_mode() -> String:
 
 
 func _road_class() -> String:
-	return RoadLinkData.HIGHWAY if road_tool_selector.get_item_text(road_tool_selector.selected) == "Highway" else RoadLinkData.ARTERIAL
+	match road_tool_selector.get_item_text(road_tool_selector.selected):
+		"Highway":
+			return RoadLinkData.HIGHWAY
+		"Collector":
+			return RoadLinkData.COLLECTOR
+	return RoadLinkData.ARTERIAL
 
 
 func _on_road_node_clicked(node_id: int) -> void:

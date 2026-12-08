@@ -19,7 +19,7 @@ func _run() -> void:
 	main.dev_mode_enabled = true
 	main.region.dev_mode = true
 	main._on_map_mode_selected(0)
-	main._on_road_tool_selected(1)
+	main._on_road_tool_selected(2)
 	if main.road_tool_selector.get_item_text(main.road_tool_selector.selected) != "Arterial" or not main.road_draw_selector.visible or main.road_build_button.visible:
 		errors.append("The arterial tool must show drawing modes and no Build button")
 	var origin_id: int = _edge_node(main.region)

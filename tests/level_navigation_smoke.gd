@@ -21,7 +21,7 @@ func _run() -> void:
 	var region = main.region
 	var home: int = region.city_jurisdiction_ids[region.start_city_id]
 	_check(levels.level() == "City" and levels.area_id == home and levels.path() == [home], "a new game opens in the start town with nothing above it")
-	_check(main.hud.section_buttons.Zoning.visible and not main.hud.tool_buttons[2].visible, "City level offers zoning but not highways")
+	_check(main.hud.section_buttons.Zoning.visible and not main.hud.tool_buttons[3].visible, "City level offers zoning but not highways")
 	var region_id: int = levels.ancestor_of_kind(home, "Region")
 	_check(not levels.can_enter(0) and not levels.can_enter(region_id), "State and Region stay closed with one joined town")
 	main._navigate_up()
@@ -75,7 +75,7 @@ func _run() -> void:
 	_check(levels.level() == "Region" and levels.area_id == region_id, "double-click opens a region")
 	_check(main.focus_mask.visible and map.zoom_max > map.zoom_min, "a region fades its surroundings and limits zoom")
 	_check(main.hud.section_buttons.Roads.visible and not main.hud.section_buttons.Zoning.visible, "Region level offers road tools but not zoning")
-	_check(main.hud.tool_buttons[2].visible, "highways are drawn at the Region level")
+	_check(main.hud.tool_buttons[3].visible, "highways are drawn at the Region level")
 	_check(main.breadcrumb.row.get_child_count() >= 3, "the breadcrumb shows State › Region")
 	var region_area = region.jurisdictions[region_id]
 	_check(map._screen_to_world(map.size * 0.5).distance_to(region_area.bounds_km.get_center()) < region_area.bounds_km.size.length(), "the camera frames the region")

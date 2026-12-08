@@ -649,7 +649,7 @@ func road_snap_tolerance_km() -> float:
 
 
 func _drawing_roads() -> bool:
-	return map_mode == "Roads" and road_tool in ["Arterial", "Highway"] and road_draw != null
+	return map_mode == "Roads" and road_tool in ["Collector", "Arterial", "Highway"] and road_draw != null
 
 
 func set_road_preview(_start_node: int, _waypoints: PackedVector2Array, preview: Dictionary, _start_position: Vector2 = Vector2.INF) -> void:

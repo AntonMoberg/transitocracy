@@ -145,14 +145,11 @@ static func _initial_zoning(region, neighborhood) -> void:
 	var city: Dictionary=region.cities[neighborhood.city_id]
 	if not region.starting_city_ids.has(neighborhood.city_id): return
 	var index: int=city.neighborhood_ids.find(neighborhood.id)
-	var primary: bool=region.primary_center_ids.has(neighborhood.city_id)
-	var central: bool=index<ceili(float(city.initial_neighborhood_count)*(.25 if primary else .14))
+	var central: bool=index<ceili(float(city.initial_neighborhood_count)*.14)
 	var density:=0
-	if primary:
-		density=2 if central else (1 if index<ceili(float(city.initial_neighborhood_count)*.6) else 0)
-	elif city.settlement_role=="Regional center":
+	if city.settlement_role=="Regional center":
 		density=2 if central else 1
-	neighborhood.zone_shares={"Residential":35,"Commercial":15,"Office":20,"Mixed":25,"Industry":5} if central and primary else {"Residential":55,"Commercial":10,"Office":5,"Mixed":25,"Industry":5}
+	neighborhood.zone_shares={"Residential":55,"Commercial":10,"Office":5,"Mixed":25,"Industry":5}
 	# Founding downtowns stay compact even when their streets are organic.
 	# Outside the core, the normal parcel character field still applies.
 	if density==2: neighborhood.character_profile="Courtyard"

@@ -30,7 +30,7 @@ static func get_script_static():
 static func _single_preview(region, from_id: int, to_id: int, road_class: String, waypoints: PackedVector2Array, day_key: int, draw_mode: String = RoadRouteBuilder.AUTO, end_position: Vector2 = Vector2.ZERO, crossing_choices: Dictionary = {}) -> Dictionary:
 	if from_id < 0 or from_id >= region.road_nodes.size() or to_id < -1 or to_id >= region.road_nodes.size() or from_id == to_id or (to_id < 0 and (road_class == RoadLinkData.HIGHWAY or draw_mode == RoadRouteBuilder.AUTO)):
 		return {"ok": false, "reason": "Choose two different road nodes."}
-	if road_class != RoadLinkData.ARTERIAL and road_class != RoadLinkData.HIGHWAY:
+	if road_class not in [RoadLinkData.COLLECTOR, RoadLinkData.ARTERIAL, RoadLinkData.HIGHWAY]:
 		return {"ok": false, "reason": "Unknown road class."}
 	if road_class == RoadLinkData.HIGHWAY and (not region.road_nodes[from_id].is_interchange or not region.road_nodes[to_id].is_interchange):
 		return {"ok": false, "reason": "Highways can connect only at active interchanges."}

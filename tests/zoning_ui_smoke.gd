@@ -40,13 +40,13 @@ func _run() -> void:
 	var plan_center: Vector2 = candidate["center_km"]
 	main.map_mode_selector.select(0)
 	main._on_map_mode_selected(0)
-	for tool_index in [3, 4]:
+	for tool_index in [4, 5]:
 		main.road_tool_selector.select(tool_index)
 		main._on_road_tool_selected(tool_index)
 		main._on_road_empty_clicked(plan_center + Vector2(-0.2, 0.0))
 		main._on_road_empty_clicked(plan_center + Vector2(0.2, 0.0))
-	main.road_tool_selector.select(5)
-	main._on_road_tool_selected(5)
+	main.road_tool_selector.select(6)
+	main._on_road_tool_selected(6)
 	main._on_road_empty_clicked(plan_center)
 	deadline = Time.get_ticks_msec() + 10000
 	while (main.region.urban_corridors.is_empty() or main.region.rail_reservations.is_empty() or main.region.station_sites.is_empty()) and Time.get_ticks_msec() < deadline:

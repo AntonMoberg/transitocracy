@@ -62,7 +62,6 @@ func _process(_delta:float) -> void:
 	var settlement_count:int=state.preview.get("cities",[]).size()
 	if settlement_count>0:
 		label.text+="\n%d settlements placed"%settlement_count
-		if state.preview.get("road_guides",false): label.text+=" · Early route sketches"
 	actions.visible=state.failed
 	if state.failed: label.text="Could not create the state\n\n"+state.stage
 	if state.revision!=last_revision:

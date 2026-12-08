@@ -124,28 +124,6 @@ static func _append_approaches(result:Array,link) -> void:
 		result[a].append({"link":link,"station":low,"other_station":high,"other":b,"direction":sample(link.points,low+0.00001).direction})
 		result[b].append({"link":link,"station":high,"other_station":low,"other":a,"direction":-sample(link.points,high-0.00001).direction})
 
-static func refresh_approaches(region, arms:Array, changed:Array) -> void:
-	# Operation-local index: recompute geometry only for edited links.
-	while arms.size()<region.road_nodes.size(): arms.append([])
-	var touched:Dictionary={}
-	for node_id in range(arms.size()):
-		for i in range(arms[node_id].size()-1,-1,-1):
-			if arms[node_id][i].link in changed:
-				arms[node_id].remove_at(i)
-				touched[node_id]=true
-	var order:Dictionary={}
-	for i in range(region.road_links.size()): order[region.road_links[i].id]=i
-	for link in changed:
-		if not order.has(link.id) or link.points.size()<2: continue
-		_append_approaches(arms,link)
-		touched[link.from_node_id]=true
-		touched[link.to_node_id]=true
-		for junction in link.junctions: touched[junction.node_id]=true
-	for node_id in touched:
-		arms[node_id].sort_custom(func(a,b):
-			if a.link==b.link: return a.station<b.station or a.station==b.station and a.other_station<b.other_station
-			return order[a.link.id]<order[b.link.id])
-
 static func settlement_nodes(region) -> Dictionary:
 	# Administrative city polygons cover countryside too. Protect only actual
 	# urban streets/gates, not an arbitrary positive city_id on a rural node.
@@ -461,51 +439,6 @@ static func consolidate_approaches(region,focus_id:int=-1) -> int:
 		region.street_spatial_cache={}
 	return merged
 
-static func smooth_corners(region,focus_id:int=-1) -> int:
-	var smoothed:=0
-	var arms:=approaches(region)
-	for link in region.road_links:
-		if link.managed_neighborhood_id>=0 or (focus_id>=0 and link.id!=focus_id): continue
-		var path:=PackedVector2Array([link.points[0]])
-		var changed:=false
-		for i in range(1,link.points.size()-1):
-			var point:Vector2=link.points[i]
-			var incoming:Vector2=(point-link.points[i-1]).normalized()
-			var outgoing:Vector2=(link.points[i+1]-point).normalized()
-			var turn:float=absf(incoming.angle_to(outgoing))
-			var radius:float=minimum_radius(link.road_class)*1.08
-			var trim:float=radius*tan(turn*.5)
-			if turn<deg_to_rad(12) or turn>deg_to_rad(160) or trim>minf(point.distance_to(link.points[i-1]),point.distance_to(link.points[i+1]))*.48:
-				path.append(point)
-				continue
-			var protected:=structured(link,point)
-			for junction in link.junctions:
-				if arms[junction.node_id].size()>=3 and region.road_nodes[junction.node_id].position_km.distance_to(point)<.025: protected=true
-			for neighborhood in region.neighborhoods:
-				if neighborhood.street_layout!=null and neighborhood.street_layout.bounds.has_point(point) and Geometry2D.is_point_in_polygon(point,neighborhood.street_layout.polygon): protected=true; break
-			if protected:
-				path.append(point)
-				continue
-			var a:Vector2=point-incoming*trim
-			var b:Vector2=point+outgoing*trim
-			var handle:float=radius*4.0/3.0*tan(turn*.25)
-			var curve:=PackedVector2Array([a])
-			if not Route._sample_player_curve(region.jurisdictions[0].polygon_km,curve,a,a+incoming*handle,b-outgoing*handle,b,0,region.jurisdictions[0].land_query):
-				path.append(point)
-				continue
-			path.append_array(curve)
-			changed=true
-		path.append(link.points[-1])
-		if not changed: continue
-		var packet:=geometry_packet(region,link,path)
-		if packet.is_empty(): continue
-		apply_geometry(link,packet)
-		smoothed+=1
-	if smoothed>0:
-		region.road_geometry_revision+=1
-		region.street_spatial_cache={}
-	return smoothed
-
 static func consolidate(region,focus_id:int=-1,options:Dictionary={}) -> Dictionary:
 	var minimum_km:float=options.get("minimum_km",SHARED_MIN_KM)
 	var spacing_km:float=options.get("spacing_km",SAMPLE_KM)
@@ -667,38 +600,6 @@ static func apply_join_plan(region,node_id:int,arms:Array,packet:Dictionary) -> 
 	region.street_spatial_cache={}
 	return true
 
-static func _join_stamp(region,node_id:int,arms:Array) -> int:
-	return hash([region.road_nodes[node_id].position_km,arms.map(func(a):return [a.link.id,a.link.points,a.link.junctions])])
-
-static func _prepare_join_repairs(region,arms:Array,urban:Dictionary,start_id:int=0) -> Dictionary:
-	var jobs:Array[int]=[]
-	var prepared:Dictionary={}
-	var links:Dictionary={}
-	var end_id:int=arms.size()
-	for node_id in range(start_id,arms.size()):
-		if urban.has(node_id) or arms[node_id].size()!=2: continue
-		var highway:bool=arms[node_id].any(func(a):return a.link.road_class==Roads.HIGHWAY)
-		if join_error(arms[node_id])<=(.25 if highway else 1.0): continue
-		var first_id:int=arms[node_id][0].link.id
-		var second_id:int=arms[node_id][1].link.id
-		# Preserve serial node order. Finish this independent batch before
-		# preparing a neighbor that would otherwise use stale endpoint geometry.
-		if links.has(first_id) or links.has(second_id):
-			end_id=node_id
-			break
-		links[first_id]=true
-		links[second_id]=true
-		jobs.append(node_id)
-		prepared[node_id]={"stamp":_join_stamp(region,node_id,arms[node_id]),"packet":{}}
-	var slots:Array=[]
-	for node_id in jobs: slots.append(prepared[node_id])
-	var work:=func(index:int): slots[index].packet=plan_join(region,jobs[index],arms[jobs[index]])
-	if jobs.size()>1:
-		var task:=WorkerThreadPool.add_group_task(work,jobs.size(),maxi(1,mini(8,OS.get_processor_count()-1)),false,"Junction geometry")
-		WorkerThreadPool.wait_for_group_task_completion(task)
-	elif jobs.size()==1: work.call(0)
-	return {"packets":prepared,"end":end_id}
-
 static func plan_join(region, node_id: int, arms: Array) -> Dictionary:
 	if arms.size()!=2 or arms[0].link==arms[1].link: return {}
 	var a: Dictionary=arms[0]
@@ -801,129 +702,3 @@ static func plan_join(region, node_id: int, arms: Array) -> Dictionary:
 		return {"first":first,"second":second,"joint":joint_point}
 	return {}
 
-static func _trim_leaf(region, arm: Dictionary) -> void:
-	var link=arm.link
-	if absf(arm.station-arm.other_station)>=link.length_km-EPS:
-		region.road_links.erase(link)
-		return
-	var first: float=arm.other_station if arm.station<EPS else 0.0
-	var last: float=arm.other_station if arm.station>EPS else link.length_km
-	var path:=slice(link.points,first,last)
-	path[0]=region.road_nodes[arm.other if arm.station<EPS else link.from_node_id].position_km
-	path[-1]=region.road_nodes[arm.other if arm.station>EPS else link.to_node_id].position_km
-	var profile:=Terrain.slice_profile(link.points,link.elevation_profile_m,path)
-	link.terrain_spans=Terrain.clip_spans(link.terrain_spans,path,profile)
-	link.points=path
-	link.elevation_profile_m=profile
-	if arm.station<EPS: link.from_node_id=arm.other
-	else: link.to_node_id=arm.other
-	var kept: Array[Dictionary]=[]
-	for junction in link.junctions:
-		if junction.node_id==arm.other: continue
-		kept.append({"node_id":junction.node_id,"station_km":project(path,region.road_nodes[junction.node_id].position_km).station})
-	link.junctions=kept
-	link.recalculate_length()
-
-static func _remove_redundant_detour(region,arms:Array) -> bool:
-	if arms.size()!=2 or arms[0].link==arms[1].link: return false
-	for arm in arms:
-		if arm.link.road_class==Roads.HIGHWAY or arm.link.managed_neighborhood_id>=0: return false
-	var budget:float=(absf(arms[0].other_station-arms[0].station)+absf(arms[1].other_station-arms[1].station))*1.85
-	var graph:=approaches(region)
-	var target:int=arms[1].other
-	var costs:Dictionary={arms[0].other:0.0}
-	var queue:Array=[arms[0].other]
-	var cursor:=0
-	while cursor<queue.size():
-		var id:int=queue[cursor]
-		cursor+=1
-		if id==target:
-			_trim_leaf(region,arms[0])
-			_trim_leaf(region,arms[1])
-			return true
-		for edge in graph[id]:
-			if edge.link in [arms[0].link,arms[1].link]: continue
-			var cost:float=costs[id]+absf(edge.other_station-edge.station)
-			if cost>budget or cost>=costs.get(edge.other,INF): continue
-			costs[edge.other]=cost
-			queue.append(edge.other)
-	return false
-
-static func cleanup(region,depth:int=0,parallel:bool=true) -> Dictionary:
-	var corners:=smooth_corners(region)
-	var urban:=settlement_nodes(region)
-	var pruned:=0
-	var repaired:=0
-	var removed_detour:=false
-	var indexed_arms:=approaches(region)
-	# Unused rural sampling sites must not become arbitrary destinations.
-	for _pass in range(region.road_links.size()+1):
-		var arms:=indexed_arms
-		var changed:=false
-		for node_id in range(arms.size()):
-			if urban.has(node_id): continue
-			# Removing one duplicate can expose another interval of the braid.
-			var pair:Array=arms[node_id]
-			if pair.size()==2 and pair[0].link!=pair[1].link and pair[0].other==pair[1].other and pair[0].link.road_class!=Roads.HIGHWAY and pair[1].link.road_class!=Roads.HIGHWAY:
-				var path:=slice(pair[0].link.points,pair[0].station,pair[0].other_station)
-				var other:=slice(pair[1].link.points,pair[1].station,pair[1].other_station)
-				var coincident:=true
-				for point in path:
-					if project(other,point).distance>EPS: coincident=false; break
-				if coincident:
-					_trim_leaf(region,pair[1])
-					refresh_approaches(region,indexed_arms,[pair[1].link])
-					changed=true
-					break
-			if pair.size()!=1: continue
-			var arm: Dictionary=arms[node_id][0]
-			# A trunk may retain its useful through stretch, but not an unused
-			# tail beyond its final interchange.
-			if arm.link.road_class==Roads.HIGHWAY and arm.link.junctions.is_empty(): continue
-			_trim_leaf(region,arm)
-			refresh_approaches(region,indexed_arms,[arm.link])
-			pruned+=1
-			changed=true
-			break
-		if not changed: break
-	for _pass in range(3):
-		var batch:Dictionary={"packets":{},"end":0}
-		var prepared:Dictionary={}
-		var arms:=indexed_arms
-		var changed:=false
-		for node_id in range(arms.size()):
-			if urban.has(node_id) or arms[node_id].size()!=2: continue
-			var highway: bool=arms[node_id][0].link.road_class==Roads.HIGHWAY or arms[node_id][1].link.road_class==Roads.HIGHWAY
-			if join_error(arms[node_id])<=(0.25 if highway else 1.0): continue
-			if parallel and node_id>=int(batch.end):
-				batch=_prepare_join_repairs(region,indexed_arms,urban,node_id)
-				prepared=batch.packets
-			# Keep a stamp guard for pruning or any future nonlocal repair.
-			var current:Array=indexed_arms[node_id].duplicate()
-			var packet:Dictionary
-			if prepared.has(node_id) and prepared[node_id].stamp==_join_stamp(region,node_id,current):
-				packet=prepared[node_id].packet
-			else:
-				packet=plan_join(region,node_id,current)
-			if apply_join_plan(region,node_id,current,packet):
-				refresh_approaches(region,indexed_arms,[current[0].link,current[1].link])
-				repaired+=1
-				changed=true
-			elif _remove_redundant_detour(region,current):
-				refresh_approaches(region,indexed_arms,[current[0].link,current[1].link])
-				removed_detour=true
-				pruned+=2
-				changed=true
-		if not changed: break
-	region.road_geometry_revision+=1
-	region.street_spatial_cache={}
-	if removed_detour and depth<4:
-		var next:=cleanup(region,depth+1,parallel)
-		next.pruned+=pruned
-		next.repaired+=repaired
-		return next
-	var report:=audit(region,true)
-	var arms:=approaches(region)
-	for node_id in report.kinks.slice(0,8):
-		print("Unrepaired join ",node_id,": ",arms[node_id].map(func(a):return [a.link.id,a.link.road_class,a.station,a.other_station,a.other,a.link.from_node_id,a.link.to_node_id,Route.significant_curve_radius(a.link.points)]))
-	return {"pruned":pruned,"repaired":repaired,"corners":corners,"audit":report}

@@ -27,6 +27,11 @@ func _initialize() -> void:
 		var residents := 0
 		for id in start.neighborhood_ids:
 			residents += region.neighborhoods[id].population
-		print("SWEEP seed %d ok in %d ms: %d provinces, %d towns (%d inhabited), start %s (%s, %s) %d residents" % [seed_value, ms, region.provinces.size(), region.cities.size(), region.inhabited_city_ids.size(), start.name, start.settlement_role, start.founding_reason, residents])
+		var rooted: PackedByteArray = preload("res://scripts/simulation/road_graph.gd").neighborhoods_connected_to_start(region)
+		var cut := 0
+		for city_id in region.starting_city_ids:
+			if rooted[region.cities[city_id].neighborhood_ids[0]] == 0:
+				cut += 1
+		print("SWEEP seed %d ok in %d ms: %d provinces, %d towns (%d inhabited), start %s (%s, %s) %d residents; %d of %d generated towns cut off" % [seed_value, ms, region.provinces.size(), region.cities.size(), region.inhabited_city_ids.size(), start.name, start.settlement_role, start.founding_reason, residents, cut, region.starting_city_ids.size()])
 	print("SWEEP %d of %d failed; average %.1f s" % [failures, count, total_ms / count / 1000.0])
 	quit()

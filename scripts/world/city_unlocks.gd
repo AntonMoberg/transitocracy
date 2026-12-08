@@ -82,8 +82,6 @@ static func choose_start(region) -> int:
 	var best := -1
 	var best_score := -INF
 	for city_id in region.inhabited_city_ids:
-		if region.primary_center_ids.has(city_id):
-			continue
 		var city: Dictionary = region.cities[city_id]
 		var score := 0.0
 		match String(city.get("settlement_role", "")):

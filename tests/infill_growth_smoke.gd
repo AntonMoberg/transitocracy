@@ -88,8 +88,12 @@ func _run() -> void:
 			Planner.refresh_candidates(region, changed)
 	if not started or region.neighborhoods.size() <= before:
 		return _fail("No district started after its countdown")
-	var district = region.neighborhoods[before]
-	if not district.development_approved or district.development_plan == null or not frame.grow(0.1).has_point(district.position_km):
+	# Other suggestions in town may start too; one must be the framed land.
+	var district = null
+	for candidate in region.neighborhoods.slice(before):
+		if frame.grow(0.1).has_point(candidate.position_km):
+			district = candidate
+	if district == null or not district.development_approved or district.development_plan == null:
 		return _fail("The started district is not an approved project inside the frame")
 	if Infill._active_projects(region, city) > Infill.MAX_ACTIVE_PER_CITY:
 		return _fail("More districts under construction than allowed")

@@ -208,7 +208,7 @@ func _refresh_boxes(region) -> void:
 	_boxes.clear()
 	for index in range(region.road_links.size()):
 		var link = region.road_links[index]
-		if link.managed_neighborhood_id >= 0 or link.points.size() < 2:
+		if not load("res://scripts/simulation/road_build_plan.gd").joinable(link) or link.points.size() < 2:
 			continue
 		var box := Rect2(link.points[0], Vector2.ZERO)
 		for point in link.points:
