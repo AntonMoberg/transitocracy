@@ -44,18 +44,22 @@ const OUTSIDE = 5
 ## (the longest access-road run along the edge: {first, last}).
 ## Results are cached per city and reused while nothing the analysis reads
 ## (roads and districts in its window) has changed. Do not modify them.
-static func compute(region, city_id: int) -> Array[Dictionary]:
+##
+## extra_roads (polylines of access roads not built yet, for a preview) are
+## counted as built; such results are not cached.
+static func compute(region, city_id: int, extra_roads: Array = []) -> Array[Dictionary]:
 	var result: Array[Dictionary] = []
 	var window: Rect2 = _window(region, city_id)
 	if window.size.x <= 0.0:
 		return result
-	var cache_key := "areas:%d" % city_id
-	var current: int = _stamp(region, window)
-	var cached = region.development_area_cache.get(cache_key)
-	if cached is Dictionary and int(cached["stamp"]) == current:
-		return cached["areas"]
-	region.development_area_cache[cache_key] = {"stamp": current, "areas": result}
-	var grid: Dictionary = _rasterize(region, city_id, window)
+	if extra_roads.is_empty():
+		var cache_key := "areas:%d" % city_id
+		var current: int = _stamp(region, window)
+		var cached = region.development_area_cache.get(cache_key)
+		if cached is Dictionary and int(cached["stamp"]) == current:
+			return cached["areas"]
+		region.development_area_cache[cache_key] = {"stamp": current, "areas": result}
+	var grid: Dictionary = _rasterize(region, city_id, window, extra_roads)
 	var labels: PackedInt32Array = _label_areas(grid)
 	var count: int = int(grid["label_count"])
 	if count == 0:
@@ -112,7 +116,7 @@ static func compute(region, city_id: int) -> Array[Dictionary]:
 			"qualifies": enclosure >= MIN_ENCLOSURE and access_share >= MIN_ACCESS_SHARE and int(s["window_edge"]) == 0 and area_km2 <= MAX_AREA_KM2,
 		}
 		if area["qualifies"]:
-			area["polygon"] = _outline(region, city_id, grid, labels, label)
+			area["polygon"] = _outline(region, city_id, grid, labels, label, extra_roads)
 			if area["polygon"].size() < 3:
 				continue
 			area["area_km2"] = Geography.polygon_area(area["polygon"])
@@ -199,7 +203,24 @@ static func _window(region, city_id: int) -> Rect2:
 	return Rect2(Vector2(low) * CELL_KM, Vector2(high - low) * CELL_KM)
 
 
-static func _rasterize(region, city_id: int, window: Rect2) -> Dictionary:
+## Land the given roads (polylines, not built yet) would newly enclose in a
+## city: qualifying areas of compute() with the roads that are not among the
+## areas without them. Each is a compute() area.
+static func preview_enclosed(region, city_id: int, roads: Array) -> Array[Dictionary]:
+	var found: Array[Dictionary] = []
+	if roads.is_empty():
+		return found
+	var before: Dictionary = {}
+	for area in compute(region, city_id):
+		if area["qualifies"]:
+			before[area["key"]] = true
+	for area in compute(region, city_id, roads):
+		if area["qualifies"] and not before.has(area["key"]):
+			found.append(area)
+	return found
+
+
+static func _rasterize(region, city_id: int, window: Rect2, extra_roads: Array = []) -> Dictionary:
 	var origin_cell := Vector2i(roundi(window.position.x / CELL_KM), roundi(window.position.y / CELL_KM))
 	var w: int = maxi(1, roundi(window.size.x / CELL_KM))
 	var h: int = maxi(1, roundi(window.size.y / CELL_KM))
@@ -226,6 +247,9 @@ static func _rasterize(region, city_id: int, window: Rect2) -> Dictionary:
 		var kind: int = HIGHWAY if link.road_class == Roads.HIGHWAY else ACCESS_ROAD
 		for index in range(link.points.size() - 1):
 			_draw_segment(kinds, w, h, window, link.points[index], link.points[index + 1], kind)
+	for points in extra_roads:
+		for index in range(points.size() - 1):
+			_draw_segment(kinds, w, h, window, points[index], points[index + 1], ACCESS_ROAD)
 	return {"kinds": kinds, "w": w, "h": h, "window": window, "origin_cell": origin_cell, "label_count": 0}
 
 
@@ -407,7 +431,7 @@ static func _label_areas(grid: Dictionary) -> PackedInt32Array:
 
 ## Trace the area's outer boundary, grow it to the surrounding road
 ## centrelines and cut it by the roads and districts around it.
-static func _outline(region, city_id: int, grid: Dictionary, labels: PackedInt32Array, label: int) -> PackedVector2Array:
+static func _outline(region, city_id: int, grid: Dictionary, labels: PackedInt32Array, label: int, extra_roads: Array = []) -> PackedVector2Array:
 	var w: int = grid["w"]
 	var h: int = grid["h"]
 	var window: Rect2 = grid["window"]
@@ -432,6 +456,9 @@ static func _outline(region, city_id: int, grid: Dictionary, labels: PackedInt32
 		if not link_box.intersects(box):
 			continue
 		for strip in Geometry2D.offset_polyline(link.points, 0.004, Geometry2D.JOIN_MITER, Geometry2D.END_BUTT):
+			cutters.append(strip)
+	for points in extra_roads:
+		for strip in Geometry2D.offset_polyline(points, 0.004, Geometry2D.JOIN_MITER, Geometry2D.END_BUTT):
 			cutters.append(strip)
 	for neighborhood in region.neighborhoods:
 		if neighborhood.street_layout == null:

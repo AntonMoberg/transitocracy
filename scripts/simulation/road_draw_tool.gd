@@ -9,6 +9,9 @@ extends RefCounted
 const Roads = preload("res://scripts/simulation/road_link_data.gd")
 const Builder = preload("res://scripts/simulation/road_route_builder.gd")
 const Topology = preload("res://scripts/simulation/road_topology.gd")
+const Areas = preload("res://scripts/simulation/development_areas.gd")
+const CityPlan = preload("res://scripts/simulation/city_street_plan.gd")
+const Streets = preload("res://scripts/simulation/transit_streets.gd")
 
 const STRAIGHT := Builder.STRAIGHT
 const CURVED := Builder.CURVED
@@ -28,6 +31,14 @@ var guide := Vector2.INF # curve control point, curved mode only
 var pending: Array = [] # placed segments not yet handed to the builder
 var sent: Array = [] # segments the builder is working on
 var ghost: Dictionary = {}
+## Land the drawn arterials or collectors would enclose for the town to fill
+## in: [{polygon, area_km2, lines (rough street pattern)}].
+var enclosed: Array = []
+
+var _enclosed_key := 0
+var _wanted_key := 0
+var _wanted_at := 0
+const ENCLOSED_SETTLE_MS := 120
 
 var _boxes_revision := -1
 var _boxes: Array = [] # [link index, Rect2] for links the tool may join
@@ -40,6 +51,9 @@ func reset() -> void:
 	start_direction = Vector2.ZERO
 	guide = Vector2.INF
 	ghost = {}
+	enclosed = []
+	_enclosed_key = 0
+	_wanted_key = 0
 
 
 ## Esc: drop the curve guide first, then stop drawing.
@@ -142,6 +156,7 @@ func hover(region, world: Vector2, tolerance_km: float) -> Dictionary:
 		ghost.points = points
 		ghost.reason = "Too short." if start.distance_to(target.position) < MIN_LENGTH_KM else "Keep the road on land."
 		ghost.label = ghost.reason
+		_want_enclosed(region)
 		return ghost
 	ghost.points = points
 	var length: float = _length(points)
@@ -156,9 +171,71 @@ func hover(region, world: Vector2, tolerance_km: float) -> Dictionary:
 	elif start.distance_to(target.position) < SAME_POINT_KM:
 		ghost.reason = "Too short."
 	ghost.ok = ghost.reason.is_empty()
+	_want_enclosed(region)
 	var angle: String = "  ·  %d°" % absi(int(ghost.angle_deg)) if ghost.has("angle_deg") and start_direction != Vector2.ZERO else ""
 	ghost.label = ghost.reason if not ghost.ok else "%d m%s  ·  ≈$%s" % [roundi(length * 1000.0), angle, _short_money(ghost.estimate)]
 	return ghost
+
+
+## Recompute the land the drawn roads (placed segments and the ghost) would
+## enclose, now. The analysis takes a tenth of a second, so while drawing the
+## map asks for it through tick() once the cursor has settled.
+func refresh_enclosed(region) -> void:
+	_wanted_key = 0
+	var key: int = _drawing_key(region)
+	if key == _enclosed_key:
+		return
+	_enclosed_key = key
+	enclosed = []
+	var roads: Array = _drawn_roads()
+	if key == 0 or roads.is_empty():
+		return
+	var city_id: int = Streets.city_at(region, start)
+	if city_id < 0:
+		return
+	var plan: Dictionary = CityPlan.guide(region, city_id, start)
+	for area in Areas.preview_enclosed(region, city_id, roads):
+		enclosed.append({"polygon": area.polygon, "area_km2": area.area_km2, "lines": CityPlan.grid_lines(plan, area.polygon)})
+
+
+## Called every frame while drawing: refreshes the enclosed land once the
+## drawing has stayed put for ENCLOSED_SETTLE_MS. True when it changed.
+func tick(region) -> bool:
+	if _wanted_key == 0 or Time.get_ticks_msec() - _wanted_at < ENCLOSED_SETTLE_MS:
+		return false
+	var before: Array = enclosed
+	refresh_enclosed(region)
+	return before != enclosed
+
+
+func _want_enclosed(region) -> void:
+	var key: int = _drawing_key(region)
+	if key == _enclosed_key:
+		_wanted_key = 0
+	elif key != _wanted_key:
+		_wanted_key = key
+		_wanted_at = Time.get_ticks_msec()
+
+
+func _drawn_roads() -> Array:
+	var roads: Array = []
+	for segment in sent + pending:
+		roads.append(segment.points)
+	if ghost.get("ok", false) and ghost.get("points", PackedVector2Array()).size() >= 2 and not ghost.get("guide_only", false):
+		roads.append(ghost.points)
+	return roads
+
+
+## Identifies the drawing to about a raster cell; 0 when nothing is shown
+## (not drawing, or a class that does not frame districts).
+func _drawing_key(region) -> int:
+	if road_class != Roads.ARTERIAL and road_class != Roads.COLLECTOR or not active:
+		return 0
+	var cells: Array = []
+	for points in _drawn_roads():
+		for point in points:
+			cells.append(Vector2i((point / Areas.CELL_KM).round()))
+	return hash([cells, road_class, region.road_geometry_revision, region.neighborhoods.size()])
 
 
 ## A click: start the road, place the curve guide, or queue a segment and

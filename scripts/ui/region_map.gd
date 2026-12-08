@@ -429,6 +429,8 @@ func _process(_delta: float) -> void:
 	view_origin = Vector2.ZERO
 	view_size = size
 	if region != null:
+		if road_draw != null and road_draw.tick(region):
+			refresh_dynamic()
 		chunk_renderer.tick(world_hidden)
 		urban_layer.last_building_count = chunk_renderer.visible_buildings
 		urban_layer.last_street_count = chunk_renderer.visible_streets
@@ -1936,6 +1938,7 @@ func _draw_road_preview(pen) -> void:
 func _draw_road_draft(pen) -> void:
 	var font := get_theme_default_font()
 	var lanes: int = 2 if road_draw.road_class == "Highway" else 1
+	_draw_enclosed_land(pen, font)
 	for segment in road_draw.sent + road_draw.pending:
 		_draw_dashed_road(pen, _screen_polyline(segment.points), lanes, segment.road_class, Color("f0b85a"))
 	var ghost: Dictionary = road_draw.ghost
@@ -1974,6 +1977,29 @@ func _draw_road_draft(pen) -> void:
 		var corner: Vector2 = cursor + Vector2(14, -26)
 		pen.draw_rect(Rect2(corner - Vector2(6, 2), label_size + Vector2(12, 8)), Color("26363c", 0.88))
 		pen.draw_string(font, corner + Vector2(0, label_size.y - 2), label, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color.WHITE if ghost.ok else Color("ffb4ab"))
+
+
+## Land the road being drawn would enclose: the town fills it in with
+## streets like these once the road opens.
+func _draw_enclosed_land(pen, font) -> void:
+	for area in road_draw.enclosed:
+		var outline: PackedVector2Array = _screen_polyline(area.polygon)
+		if outline.size() < 3:
+			continue
+		if not Geometry2D.triangulate_polygon(outline).is_empty():
+			pen.draw_colored_polygon(outline, Color("f2d786", 0.20))
+		for line in area.lines:
+			pen.draw_polyline(_screen_polyline(line), Color("f2d786", 0.55), 1.0, true)
+		var closed := outline.duplicate()
+		closed.append(outline[0])
+		pen.draw_polyline(closed, Color("f2d786", 0.9), 2.0, true)
+		var middle := Vector2.ZERO
+		for point in outline:
+			middle += point / float(outline.size())
+		var label: String = "%d ha to build on" % roundi(float(area.area_km2) * 100.0)
+		var size: Vector2 = font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, 12)
+		pen.draw_rect(Rect2(middle - size * 0.5 - Vector2(5, 3), size + Vector2(10, 6)), Color("26363c", 0.8))
+		pen.draw_string(font, middle + Vector2(-size.x * 0.5, size.y * 0.5 - 3), label, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("f2d786"))
 
 
 func _draw_grade_crossings(pen) -> void:

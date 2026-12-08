@@ -41,3 +41,28 @@ static func address(point: Vector2, plan: Dictionary) -> Vector2i:
 static func base_junction(plan: Dictionary, cell: Vector2i) -> Vector2:
 	var axis: Vector2 = plan.get("axis", Vector2.RIGHT).normalized()
 	return plan.get("origin", Vector2.ZERO) + axis * (float(cell.x) * float(plan.get("column_spacing", 0.18))) + axis.orthogonal() * (float(cell.y) * float(plan.get("row_spacing", 0.09)))
+
+
+## The plan's street lines clipped to a polygon: a rough picture of the blocks
+## the land would get (the real layout bends to terrain and its frontage).
+static func grid_lines(plan: Dictionary, polygon: PackedVector2Array) -> Array[PackedVector2Array]:
+	var lines: Array[PackedVector2Array] = []
+	if polygon.size() < 3 or plan.is_empty():
+		return lines
+	var axis: Vector2 = Vector2(plan.get("axis", Vector2.RIGHT)).normalized()
+	var across: Vector2 = axis.orthogonal()
+	var origin: Vector2 = plan.get("origin", polygon[0])
+	var low := Vector2(INF, INF)
+	var high := Vector2(-INF, -INF)
+	for point in polygon:
+		var local := Vector2((point - origin).dot(axis), (point - origin).dot(across))
+		low = low.min(local)
+		high = high.max(local)
+	for family in [[axis, across, float(plan.get("column_spacing", 0.18)), low.x, high.x, low.y, high.y], [across, axis, float(plan.get("row_spacing", 0.09)), low.y, high.y, low.x, high.x]]:
+		var step: float = maxf(0.04, family[2])
+		for index in range(ceili(family[3] / step), floori(family[4] / step) + 1):
+			var base: Vector2 = origin + family[0] * (index * step)
+			var line := PackedVector2Array([base + family[1] * (family[5] - 0.1), base + family[1] * (family[6] + 0.1)])
+			for piece in Geometry2D.intersect_polyline_with_polygon(line, polygon):
+				lines.append(piece)
+	return lines
