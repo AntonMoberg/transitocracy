@@ -46,6 +46,6 @@ func run() -> Dictionary:
 	cities.assign(request.cities)
 	Planner.refresh_candidates(region, cities)
 	var payload := {}
-	for field in ["development_candidates", "development_candidate_keys", "development_candidate_cells", "development_candidate_city_ids", "urban_grid_domains", "urban_district_cells", "urban_sector_merges", "urban_sector_merge_members", "city_border_seams", "development_area_cache"]:
+	for field in ["development_candidates", "development_candidate_keys", "development_candidate_cells", "development_candidate_city_ids", "city_border_seams", "development_area_cache"]:
 		payload[field] = region.get(field)
 	return {"kind": "suggestions", "stamp": stamp, "payload": payload}

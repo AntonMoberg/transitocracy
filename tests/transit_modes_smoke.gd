@@ -29,7 +29,7 @@ func _run() -> void:
 	var flow = TripFlowCalculator.build(region)
 	TripFlowCalculator.populate_day(flow, region.generation_seed, clock.unix_seconds, clock.is_weekend())
 	var city_id: int = LineSmoke.busiest_city(region)
-	var points: Array = LineSmoke.stop_points_across(region, city_id, 6)
+	var points: Array = LineSmoke.stop_points_across(region, city_id, 6, TransitNetwork.TRAM)
 
 	# Tram: main streets only, and a second line reuses the first one's track.
 	var tram: Dictionary = TransitNetwork.plan_line(region, TransitNetwork.TRAM, points)

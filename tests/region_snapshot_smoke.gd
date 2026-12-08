@@ -17,7 +17,7 @@ func _run() -> void:
 		if not int(property["usage"]) & PROPERTY_USAGE_SCRIPT_VARIABLE:
 			continue
 		var name: String = property["name"]
-		if name in ["street_spatial_cache", "road_corridor_cache", "neighborhood_spatial_cache", "urban_district_owner_cache", "urban_valid_junction_cache"]:
+		if name in ["street_spatial_cache", "road_corridor_cache", "neighborhood_spatial_cache"]:
 			continue
 		var original = region.get(name)
 		var copied = copy.get(name)

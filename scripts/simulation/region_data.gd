@@ -78,16 +78,6 @@ var urban_route_revision: int = -1
 var street_spatial_cache: Dictionary = {}
 var road_corridor_cache: Dictionary = {}
 var neighborhood_spatial_cache: Dictionary = {}
-var urban_sector_claims: Dictionary = {}
-var urban_block_claims: Dictionary = {}
-var urban_plan_edges: Dictionary = {}
-var urban_locked_junctions: Dictionary = {}
-var urban_district_cells: Dictionary = {}
-var urban_district_owner_cache: Dictionary = {}
-var urban_valid_junction_cache: Dictionary = {}
-var urban_sector_merges: Dictionary = {}
-var urban_sector_merge_members: Dictionary = {}
-var urban_grid_domains: Dictionary = {}
 var city_border_seams: Dictionary = {}
 ## Player-drawn transit lines (see TransitNetwork); revision bumps on every change.
 var transit_lines: Array[Dictionary] = []

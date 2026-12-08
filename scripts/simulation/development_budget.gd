@@ -5,7 +5,6 @@ const RoadGraph = preload("res://scripts/simulation/road_graph.gd")
 const RoadPlanner = preload("res://scripts/simulation/road_planner.gd")
 const Roads = preload("res://scripts/simulation/road_link_data.gd")
 const StreetNetwork = preload("res://scripts/simulation/street_network.gd")
-const UrbanGraph = preload("res://scripts/simulation/urban_street_graph.gd")
 const Spatial = preload("res://scripts/simulation/street_spatial_index.gd")
 
 
@@ -161,7 +160,6 @@ static func advance_day(region, day_key: int, changed_city_ids: Array[int] = [])
 					for city_id in [seam["cities"].x, seam["cities"].y]:
 						if not changed_city_ids.has(city_id):
 							changed_city_ids.append(city_id)
-			UrbanGraph.mark_built(region, neighborhood.street_layout, opening_phase)
 		if not plan.active:
 			plan.status = "Cancelled"
 			continue

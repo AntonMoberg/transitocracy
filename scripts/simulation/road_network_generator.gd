@@ -2,7 +2,6 @@ extends RefCounted
 
 const RoadNodeData = preload("res://scripts/simulation/road_node_data.gd")
 const Roads = preload("res://scripts/simulation/road_link_data.gd")
-const UrbanGraph = preload("res://scripts/simulation/urban_street_graph.gd")
 const Planner = preload("res://scripts/simulation/terrain_route_planner.gd")
 const RoadPlanner = preload("res://scripts/simulation/road_planner.gd")
 const RoadGraph = preload("res://scripts/simulation/road_graph.gd")
@@ -47,37 +46,17 @@ static func _build_city_streets(region,progress=null) -> void:
 		region.road_nodes.append(node)
 		region.city_hub_node_ids.append(node.id)
 		region.city_highway_access_node_ids.append(-1)
-	if progress!=null: progress.report("Placing city streets",region)
-	for city in region.cities:
-		UrbanGraph.build_starting_city(region, city)
+	if progress!=null: progress.report("Founding towns",region)
+	for city_id in region.starting_city_ids:
+		load("res://scripts/world/town_founding.gd").found(region, city_id)
 
 
-## Road nodes for districts generated after the road network (a town found
-## later): each district gets its gateway node and its per-district records.
-static func add_district_nodes(region, neighborhoods: Array) -> void:
-	for neighborhood in neighborhoods:
-		if neighborhood.id < region.neighborhood_gateway_node_ids.size():
-			continue
-		var node = RoadNodeData.new()
-		node.id = region.road_nodes.size()
-		node.position_km = neighborhood.position_km
-		node.kind = "Neighborhood"
-		node.neighborhood_id = neighborhood.id
-		node.city_id = neighborhood.city_id
-		region.road_nodes.append(node)
-		region.neighborhood_gateway_node_ids.append(node.id)
-		region.neighborhood_spoke_link_ids.append(-1)
-		region.neighborhood_development_connected.append(0)
-		region.neighborhood_accessible.append(0)
-		region.accessibility.append(0.0)
-
-
-## Streets of a town found after the world was generated.
-static func build_city(region, city_id: int) -> void:
-	region.road_geometry_revision += 1
+## Found a town discovered after the world was generated: its frame of
+## arterials and its founding districts (scripts/world/town_founding.gd).
+static func build_city(region, city_id: int) -> Array:
+	var districts: Array = load("res://scripts/world/town_founding.gd").found(region, city_id)
 	region.street_spatial_cache = {}
-	UrbanGraph.build_starting_city(region, region.cities[city_id])
-	region.street_spatial_cache = {}
+	return districts
 
 
 ## Join a town found after the world was generated to the road network: from

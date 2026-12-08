@@ -99,7 +99,7 @@ func _run() -> void:
 	_check(view.visible, "the Transit drawer keeps the 3D view")
 	var tool = main.transit_tool
 	tool.start_stops()
-	var points: Array = TransitLineSmoke.stop_points_across(region, city_id, 6)
+	var points: Array = TransitLineSmoke.stop_points_across(region, city_id, 6, "Tram")
 	for point in points:
 		view.point_clicked.emit(point, false)
 	await _settle()

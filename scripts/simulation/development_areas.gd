@@ -184,6 +184,11 @@ static func _window(region, city_id: int) -> Rect2:
 			var box: Rect2 = region.jurisdictions[neighborhood.jurisdiction_id].bounds_km
 			bounds = box if not found else bounds.merge(box)
 			found = true
+	# A town being founded has only its frame of arterials yet.
+	var frame: Rect2 = region.cities[city_id].get("frame_km", Rect2())
+	if frame.has_area():
+		bounds = frame if not found else bounds.merge(frame)
+		found = true
 	if not found:
 		return Rect2()
 	bounds = bounds.grow(MARGIN_KM)

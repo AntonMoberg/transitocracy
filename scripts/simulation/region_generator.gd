@@ -21,9 +21,6 @@ static func generate_region(seed_value: int, progress=null):
 	var region = load("res://scripts/world/province_world.gd").generate(seed_value, progress)
 	if not region.generation_errors.is_empty():
 		return region
-	_seed_anchor_neighborhoods(region)
-	if not region.generation_errors.is_empty():
-		return region
 	var rng := RandomNumberGenerator.new()
 	rng.seed = seed_value
 	for neighborhood in region.neighborhoods:
@@ -31,48 +28,6 @@ static func generate_region(seed_value: int, progress=null):
 		_populate_capacity_and_occupancy(neighborhood, rng, region.cities[neighborhood.city_id]["density"])
 	StateGeography.initialize_development(region)
 	return region
-
-
-static func _seed_anchor_neighborhoods(region) -> void:
-	for city_id in region.starting_city_ids:
-		seed_city_districts(region, city_id)
-		if not region.generation_errors.is_empty():
-			return
-
-
-## Grow a town's single generated district into its founding districts on
-## the cells around its centre. Returns the districts it added.
-static func seed_city_districts(region, city_id: int) -> Array:
-	var created: Array = []
-	var target: int = int(region.cities[city_id]["initial_neighborhood_count"])
-	var center: Vector2 = region.cities[city_id]["center_km"]
-	var origin: Vector2i = StateGeography.cell_grid_at_point(region.generation_seed, center)
-	var occupied: Dictionary = {}
-	for neighborhood_id in region.cities[city_id]["neighborhood_ids"]:
-		occupied[region.neighborhoods[neighborhood_id].cell_grid] = true
-	var added := 0
-	for radius in range(1, 10):
-		for offset_y in range(-radius, radius + 1):
-			for offset_x in range(-radius, radius + 1):
-				if maxi(absi(offset_x), absi(offset_y)) != radius or added >= target - 1:
-					continue
-				var grid := origin + Vector2i(offset_x, offset_y)
-				if occupied.has(grid):
-					continue
-				var cell_center: Vector2 = StateGeography.cell_site(region.generation_seed, grid)
-				if not region.jurisdictions[region.city_jurisdiction_ids[city_id]].contains_point(cell_center):
-					continue
-				var polygon: PackedVector2Array = StateGeography.cell_polygon(region, city_id, grid)
-				if polygon.size() < 3 or StateGeography.polygon_area(polygon) < 0.4:
-					continue
-				created.append(append_neighborhood(region, city_id, polygon, grid, false))
-				occupied[grid] = true
-				added += 1
-		if added >= target - 1:
-			break
-	if added!=target-1:
-		region.generation_errors.append("Could not fit all %d starting districts for city %d." % [target,city_id])
-	return created
 
 
 static func append_neighborhood(region, city_id: int, polygon: PackedVector2Array, grid: Vector2i, populate: bool = true):

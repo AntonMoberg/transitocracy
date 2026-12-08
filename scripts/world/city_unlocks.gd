@@ -165,23 +165,15 @@ static func discover(region, city_id: int) -> Array:
 	if not region.starting_city_ids.has(city_id):
 		region.starting_city_ids.append(city_id)
 	region.city_status[city_id] = DISCOVERED
-	RegionGenerator.seed_city_districts(region, city_id)
+	var districts: Array = RoadGenerator.build_city(region, city_id)
 	if region.generation_errors.size() > errors_before:
-		# A town without room for its founding districts stays as it is.
+		# A town without room for its founding districts keeps what fitted.
 		region.generation_errors.resize(errors_before)
-	var districts: Array = []
-	for neighborhood_id in region.cities[city_id]["neighborhood_ids"]:
-		var neighborhood = region.neighborhoods[neighborhood_id]
-		RegionGenerator.populate_founding_district(region, neighborhood)
-		StateGeography.initialize_neighborhood_development(region, neighborhood)
-		districts.append(neighborhood)
 	# Laying out streets plans the buildings and empties the districts; keep the
 	# generated residents and jobs to fill the founding buildings with.
 	var founding: Dictionary = {}
 	for neighborhood in districts:
 		founding[neighborhood.id] = [neighborhood.households, neighborhood.population, neighborhood.jobs, neighborhood.housing_capacity, neighborhood.job_capacity]
-	RoadGenerator.add_district_nodes(region, districts)
-	RoadGenerator.build_city(region, city_id)
 	RoadGenerator.connect_city(region, city_id)
 	for link in region.road_links:
 		if link.id >= first_link:

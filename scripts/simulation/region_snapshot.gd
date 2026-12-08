@@ -66,14 +66,6 @@ static func _copy_region(source):
 	copy.revealed_bounds = source.revealed_bounds
 	copy.provinces = source.provinces.duplicate(true)
 	copy.road_reservations = source.road_reservations.duplicate(true)
-	copy.urban_sector_claims = source.urban_sector_claims.duplicate(true)
-	copy.urban_block_claims = source.urban_block_claims.duplicate(true)
-	copy.urban_plan_edges = source.urban_plan_edges.duplicate(true)
-	copy.urban_locked_junctions = source.urban_locked_junctions.duplicate(true)
-	copy.urban_grid_domains = source.urban_grid_domains.duplicate(true)
-	copy.urban_sector_merges = source.urban_sector_merges.duplicate(true)
-	copy.urban_sector_merge_members = source.urban_sector_merge_members.duplicate(true)
-	copy.urban_district_cells = source.urban_district_cells.duplicate(true)
 	copy.city_border_seams = source.city_border_seams.duplicate(true)
 	copy.transit_lines = source.transit_lines.duplicate(true)
 	copy.next_transit_line_id = source.next_transit_line_id
@@ -196,7 +188,7 @@ static func copy_roads(source):
 	copy.road_nodes = []
 	copy.road_links = []
 	_copy_road_network(source, copy)
-	for cache in ["street_spatial_cache", "road_corridor_cache", "urban_route_cache", "urban_valid_junction_cache"]:
+	for cache in ["street_spatial_cache", "road_corridor_cache", "urban_route_cache"]:
 		copy.set(cache, {})
 	return copy
 
@@ -256,7 +248,7 @@ static func _copy_value(value):
 			var copy = value.get_script().new()
 			for property in value.get_property_list():
 				if int(property["usage"]) & PROPERTY_USAGE_SCRIPT_VARIABLE:
-					if property["name"] in ["street_spatial_cache", "road_corridor_cache", "neighborhood_spatial_cache", "urban_district_owner_cache", "urban_valid_junction_cache", "urban_route_cache", "urban_route_revision"]:
+					if property["name"] in ["street_spatial_cache", "road_corridor_cache", "neighborhood_spatial_cache", "urban_route_cache", "urban_route_revision"]:
 						continue
 					copy.set(property["name"], _copy_value(value.get(property["name"])))
 			return copy

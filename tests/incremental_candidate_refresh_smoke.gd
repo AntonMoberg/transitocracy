@@ -37,7 +37,7 @@ func _run() -> void:
 			return
 		var actual: Dictionary = region.development_candidates[id]
 		if actual["polygon"] != expected["polygon"] or actual["frontage_link_id"] != expected["frontage_link_id"] or actual["neighborhood_id"] != expected["neighborhood_id"]:
-			_fail("Incremental refresh changed %s." % expected["key"])
+			_fail("Incremental refresh changed %s: polygon %s, frontage %s -> %s, district %s -> %s; approved in city %d" % [expected["key"], actual["polygon"] == expected["polygon"], actual["frontage_link_id"], expected["frontage_link_id"], actual["neighborhood_id"], expected["neighborhood_id"], city_id])
 			return
 	print("Affected-city candidate refresh matches a full rebuild.")
 	quit(0)

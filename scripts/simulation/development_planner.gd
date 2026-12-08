@@ -14,7 +14,6 @@ const RoadLand = preload("res://scripts/simulation/road_land.gd")
 const Character = preload("res://scripts/simulation/neighborhood_character.gd")
 const AreaGrowth = preload("res://scripts/simulation/area_growth_planner.gd")
 const Infill = preload("res://scripts/simulation/infill_director.gd")
-const UrbanGraph = preload("res://scripts/simulation/urban_street_graph.gd")
 const GridFamily = preload("res://scripts/simulation/grid_family_layout.gd")
 
 

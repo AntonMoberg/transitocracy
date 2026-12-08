@@ -44,7 +44,10 @@ func _run() -> void:
 	var target = region.neighborhoods[region.cities[region.start_city_id]["neighborhood_ids"][0]] # hidden towns have no streets
 	var original = target.street_layout
 	var center: Vector2 = original.blocks[original.blocks.size() / 2]["polygon"][0]
-	var points := PackedVector2Array([center + Vector2(-0.6, 0.0), center + Vector2(0.6, 0.0)])
+	# Cross the grid at an angle, so the road cuts through blocks rather than
+	# running along a street.
+	var across: Vector2 = Vector2(region.cities[region.start_city_id].get("street_axis", Vector2.RIGHT)).rotated(0.5) * 0.6
+	var points := PackedVector2Array([center - across, center + across])
 	var impact: Dictionary = RoadLand.preview(region, points, "Arterial")
 	var highway_impact: Dictionary = RoadLand.preview(region, points, "Highway")
 	if int(highway_impact["land_cost"]) <= int(impact["land_cost"]) or int(highway_impact["cost"]) <= 0:
