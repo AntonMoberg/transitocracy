@@ -75,9 +75,6 @@ static func _copy_region(source):
 	copy.urban_sector_merge_members = source.urban_sector_merge_members.duplicate(true)
 	copy.urban_district_cells = source.urban_district_cells.duplicate(true)
 	copy.city_border_seams = source.city_border_seams.duplicate(true)
-	copy.urban_corridors = source.urban_corridors.duplicate(true)
-	copy.rail_reservations = source.rail_reservations.duplicate(true)
-	copy.station_sites = source.station_sites.duplicate(true)
 	copy.transit_lines = source.transit_lines.duplicate(true)
 	copy.next_transit_line_id = source.next_transit_line_id
 	copy.transit_stops = source.transit_stops.duplicate(true)

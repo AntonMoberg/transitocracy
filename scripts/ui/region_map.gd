@@ -81,8 +81,6 @@ var road_snap_enabled: bool = false
 var road_draw # RoadDrawTool, shared with main
 var selected_road_link_id: int = -1
 var selected_local_street := Vector2i(-1, -1)
-var planning_preview_start: Vector2 = Vector2.INF
-var planning_preview_kind: String = ""
 var road_preview: Dictionary = {}
 var hover_world_position: Vector2 = Vector2.ZERO
 var selected_hour: int = 8
@@ -267,7 +265,7 @@ func _ready() -> void:
 	view_origin = Vector2.ZERO
 	view_size = size
 	# Terrain and world geometry retain GPU resources across camera changes.
-	# Planning overlays and interactive labels sit below navigation controls.
+	# Overlays and interactive labels sit below navigation controls.
 	terrain_layer = TerrainLayer.new()
 	terrain_layer.map = self
 	terrain_layer.z_index = 1
@@ -656,11 +654,6 @@ func set_road_preview(_start_node: int, _waypoints: PackedVector2Array, preview:
 	road_preview = preview
 	refresh_dynamic()
 
-
-func set_planning_preview(start_point: Vector2, kind: String = "") -> void:
-	planning_preview_start = start_point
-	planning_preview_kind = kind
-	refresh_dynamic()
 
 
 func set_selected_road_link(link_id: int) -> void:
@@ -1064,11 +1057,8 @@ func _draw_static_content(pen) -> void:
 	view_zoom = bake_zoom
 	view_origin = Vector2(-BAKE_MARGIN_PX, -BAKE_MARGIN_PX)
 	view_size = size + Vector2(BAKE_MARGIN_PX, BAKE_MARGIN_PX) * 2.0
-	_draw_road_corridors(pen)
 	_draw_road_projects(pen)
 	last_draw_stages_us["roads"] = Time.get_ticks_usec() - draw_started
-	if show_transit_overlay:
-		_draw_transit_overlay(pen)
 	if map_mode == "Trips":
 		_draw_hourly_flows(pen)
 	view_pan = pan
@@ -1931,10 +1921,6 @@ func _draw_road_nodes(pen) -> void:
 
 
 func _draw_road_preview(pen) -> void:
-	if planning_preview_start.is_finite():
-		var guide_color: Color = Color("9fc7f0") if planning_preview_kind == "Rail corridor" else Color("ecc679")
-		pen.draw_circle(_world_to_screen(planning_preview_start), 5.0, guide_color)
-		pen.draw_dashed_line(_world_to_screen(planning_preview_start), _world_to_screen(hover_world_position), guide_color, 2.0, 7.0, true)
 	if _drawing_roads():
 		_draw_road_draft(pen)
 	elif road_preview.get("ok", false) and road_preview.get("kind", "") == "Highway exit":
@@ -1988,27 +1974,6 @@ func _draw_road_draft(pen) -> void:
 		var corner: Vector2 = cursor + Vector2(14, -26)
 		pen.draw_rect(Rect2(corner - Vector2(6, 2), label_size + Vector2(12, 8)), Color("26363c", 0.88))
 		pen.draw_string(font, corner + Vector2(0, label_size.y - 2), label, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color.WHITE if ghost.ok else Color("ffb4ab"))
-
-
-func _draw_road_corridors(pen) -> void:
-	for corridor in region.urban_corridors:
-		var line: PackedVector2Array = _screen_polyline(corridor["points"])
-		if line.size() >= 2 and _screen_visible((line[0] + line[-1]) * 0.5, line[0].distance_to(line[-1]) * 0.5 + 20.0):
-			_draw_dashed_polyline(pen, line, Color("ecc679", 0.9), 2.0)
-
-
-func _draw_transit_overlay(pen) -> void:
-	for corridor in region.rail_reservations:
-		var line: PackedVector2Array = _screen_polyline(corridor["points"])
-		if line.size() >= 2 and _screen_visible((line[0] + line[-1]) * 0.5, line[0].distance_to(line[-1]) * 0.5 + 20.0):
-			_draw_dashed_polyline(pen, line, Color("364f73", 0.9), 4.0)
-			_draw_dashed_polyline(pen, line, Color("a9d0f2"), 2.0)
-	for station in region.station_sites:
-		var marker: Vector2 = _world_to_screen(station["point"])
-		if _screen_visible(marker, 12.0):
-			pen.draw_circle(marker, 7.0, Color("364f73"))
-			pen.draw_circle(marker, 4.5, Color("a9d0f2"))
-			pen.draw_circle(marker, 1.5, Color("253c55"))
 
 
 func _draw_grade_crossings(pen) -> void:
@@ -3451,8 +3416,6 @@ func _gui_input(event: InputEvent) -> void:
 				refresh_dynamic()
 			elif _drawing_roads() and region != null:
 				road_draw.hover(region, hover_world_position, road_snap_tolerance_km())
-				refresh_dynamic()
-			elif planning_preview_start.is_finite():
 				refresh_dynamic()
 
 

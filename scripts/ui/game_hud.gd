@@ -48,9 +48,6 @@ class Glyph extends Control:
 			"Zoning":
 				for i in range(3):
 					for j in range(3): draw_rect(Rect2(2+i*8,2+j*8,5,5),c,false,1.3)
-			"Planning":
-				draw_polyline(PackedVector2Array([Vector2(3,21),Vector2(9,5),Vector2(22,13)]),c,2,true)
-				for p in [Vector2(3,21),Vector2(9,5),Vector2(22,13)]: draw_circle(p,3,PAPER); draw_arc(p,3,0,TAU,16,c,1.5,true)
 			"Map":
 				for y in [4,10,16]: draw_polyline(PackedVector2Array([Vector2(2,y+3),Vector2(12,y-2),Vector2(23,y+3),Vector2(12,y+8),Vector2(2,y+3)]),c,1.5,true)
 			"Transit":
@@ -70,7 +67,7 @@ func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	theme = make_theme()
 	_build_footer()
-	for title in ["Roads","Transit","Zoning","Planning","Map","Statistics","Menu"]:
+	for title in ["Roads","Transit","Zoning","Map","Statistics","Menu"]:
 		_build_drawer(title)
 	_build_inspector()
 	resized.connect(_layout)
@@ -134,7 +131,7 @@ func _build_footer() -> void:
 	tools.alignment = BoxContainer.ALIGNMENT_CENTER
 	tools.add_theme_constant_override("separation",5)
 	row.add_child(tools)
-	for title in ["Roads","Transit","Zoning","Planning","Map","Statistics"]:
+	for title in ["Roads","Transit","Zoning","Map","Statistics"]:
 		var button := Button.new()
 		button.name = title
 		button.custom_minimum_size = Vector2(62,54) # six fit a 1024 px window
@@ -390,7 +387,7 @@ func _layout() -> void:
 	var available_width: float = size.x-24-(inspector_width+12 if inspector_panel.visible else 0.0)
 	for key in drawers:
 		var width: float = minf(900.0 if key=="Statistics" else (340.0 if key=="Menu" else (440.0 if key=="Transit" else 760.0)),available_width)
-		var height: float = minf({"Roads":240.0,"Transit":430.0,"Zoning":280.0,"Planning":160.0,"Map":190.0,"Statistics":420.0,"Menu":340.0}[key],size.y-FOOTER_HEIGHT-24)
+		var height: float = minf({"Roads":240.0,"Transit":430.0,"Zoning":280.0,"Map":190.0,"Statistics":420.0,"Menu":340.0}[key],size.y-FOOTER_HEIGHT-24)
 		drawers[key].position = Vector2(available_width-width+12 if key=="Menu" else 12.0,size.y-FOOTER_HEIGHT-height-12)
 		drawers[key].size = Vector2(width,height)
 	var bottom: float = FOOTER_HEIGHT+12

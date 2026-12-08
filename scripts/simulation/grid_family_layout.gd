@@ -139,16 +139,6 @@ static func _corridor_reaches_outline(region, city_id: int, corridor_id: int, fi
 			var hit = Geometry2D.segment_intersects_segment(source, target, link.points[index - 1], link.points[index])
 			if hit != null and hit.distance_to(source) > 0.06 and hit.distance_to(target) > 0.06:
 				return false
-	for reservation in region.rail_reservations:
-		var points: PackedVector2Array = reservation.get("points", PackedVector2Array())
-		for index in range(1, points.size()):
-			var edge_low: Vector2 = points[index - 1].min(points[index])
-			var edge_high: Vector2 = points[index - 1].max(points[index])
-			if edge_high.x < low.x or edge_low.x > high.x or edge_high.y < low.y or edge_low.y > high.y:
-				continue
-			var hit = Geometry2D.segment_intersects_segment(source, target, points[index - 1], points[index])
-			if hit != null and hit.distance_to(source) > 0.06 and hit.distance_to(target) > 0.06:
-				return false
 	# An older built fabric is an immutable island. Do not jump a rotated chart
 	# across it merely because both districts lie on the same geometric side.
 	var base: Dictionary = CityPlan.guide(region, city_id, Vector2.ZERO)
@@ -220,7 +210,7 @@ static func _has_road_anchor(region, chart: Dictionary, outline: PackedVector2Ar
 # Cache a flood through actual shared rotated frontage. A legacy floating
 # district cannot seed more floating districts, even if it stores a domain ID.
 static func _anchored_neighbors(region, city_id: int, base: Dictionary) -> Dictionary:
-	var stamp := hash([POLICY_VERSION,region.road_geometry_revision,region.road_links.size(),region.urban_sector_claims,region.rail_reservations])
+	var stamp := hash([POLICY_VERSION,region.road_geometry_revision,region.road_links.size(),region.urban_sector_claims])
 	var cache_key := "anchors:%d" % city_id
 	var cached: Dictionary = region.urban_grid_domains.get(cache_key,{})
 	if cached.get("stamp",-1) == stamp: return cached.anchored
@@ -426,8 +416,6 @@ static func _nearby_major_boundaries(region, outline: PackedVector2Array) -> Arr
 		if link.road_class not in [Roads.ARTERIAL, Roads.HIGHWAY]:
 			continue
 		_add_nearby_edges(edges, link.points, bounds)
-	for reservation in region.rail_reservations:
-		_add_nearby_edges(edges, reservation.get("points", PackedVector2Array()), bounds)
 	return edges
 
 

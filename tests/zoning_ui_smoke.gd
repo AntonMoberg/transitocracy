@@ -40,28 +40,11 @@ func _run() -> void:
 	var plan_center: Vector2 = candidate["center_km"]
 	main.map_mode_selector.select(0)
 	main._on_map_mode_selected(0)
-	for tool_index in [4, 5]:
-		main.road_tool_selector.select(tool_index)
-		main._on_road_tool_selected(tool_index)
-		main._on_road_empty_clicked(plan_center + Vector2(-0.2, 0.0))
-		main._on_road_empty_clicked(plan_center + Vector2(0.2, 0.0))
-	main.road_tool_selector.select(6)
-	main._on_road_tool_selected(6)
-	main._on_road_empty_clicked(plan_center)
-	deadline = Time.get_ticks_msec() + 10000
-	while (main.region.urban_corridors.is_empty() or main.region.rail_reservations.is_empty() or main.region.station_sites.is_empty()) and Time.get_ticks_msec() < deadline:
-		await process_frame
-	if main.region.urban_corridors.size() != 1 or main.region.rail_reservations.size() != 1 or main.region.station_sites.size() != 1:
-		_fail("Road planning tools did not record growth, rail, and station guides.")
-		return
-	if not main.map_view.show_transit_overlay:
-		_fail("Placing planned transit must reveal its map layer.")
-		return
 	main.map_mode_selector.select(2)
 	main._on_map_mode_selected(2)
 	candidate_id = int(main.region.development_candidate_keys.get(candidate_key, -1))
 	if candidate_id < 0:
-		_fail("Planning guides removed a connected growth proposal.")
+		_fail("The growth proposal disappeared.")
 		return
 	candidate = main.region.development_candidates[candidate_id]
 	map.zoom = 32.0

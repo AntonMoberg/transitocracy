@@ -28,7 +28,7 @@ func _run() -> void:
 		var pixels: float = map._map_scale()*map.zoom
 		var map_size: Vector2 = map.size
 		await _capture("hud_%d_overview" % resolution.x)
-		for section in ["Roads","Planning","Zoning","Map","Statistics","Menu"]:
+		for section in ["Roads","Zoning","Map","Statistics","Menu"]:
 			hud.section_buttons[section].pressed.emit()
 			for step in range(3): await process_frame
 			_check(hud.section==section and hud.drawers[section].visible,"Toolbar did not open "+section)
@@ -52,10 +52,6 @@ func _run() -> void:
 	main.road_draw.active = true
 	main._dismiss_hud()
 	_check(not main.road_draw.active and hud.section=="Roads","Escape must stop the road being drawn before closing its tools")
-	main._dismiss_hud()
-	hud.section_buttons.Planning.pressed.emit()
-	hud.tool_buttons[6].pressed.emit()
-	_check(map.road_tool=="Station site","Planning palette is not wired")
 	main._dismiss_hud()
 	hud.section_buttons.Map.pressed.emit()
 	hud.map_buttons.Traffic.button_pressed = true

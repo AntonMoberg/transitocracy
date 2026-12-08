@@ -89,9 +89,6 @@ var urban_sector_merges: Dictionary = {}
 var urban_sector_merge_members: Dictionary = {}
 var urban_grid_domains: Dictionary = {}
 var city_border_seams: Dictionary = {}
-var urban_corridors: Array[Dictionary] = []
-var rail_reservations: Array[Dictionary] = []
-var station_sites: Array[Dictionary] = []
 ## Player-drawn transit lines (see TransitNetwork); revision bumps on every change.
 var transit_lines: Array[Dictionary] = []
 var next_transit_line_id: int = 0

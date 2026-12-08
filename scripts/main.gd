@@ -48,13 +48,13 @@ const ModeChoice = preload("res://scripts/simulation/mode_choice.gd")
 const TransitTool = preload("res://scripts/game/transit_tool.gd")
 const CityView3D = preload("res://scripts/ui/city_view_3d.gd")
 const TransitNetwork = preload("res://scripts/simulation/transit_network.gd")
-## Toolbar sections and road/planning tool indices offered at each level.
-## Tools: 1 Collector, 2 Arterial, 3 Highway, 4 Growth corridor, 5 Rail corridor,
-## 6 Station site, 7 Junction, 8 Interchange, 9 Widen, 10 Demolish.
+## Toolbar sections and road tool indices offered at each level.
+## Tools: 1 Collector, 2 Arterial, 3 Highway, 4 Junction, 5 Interchange,
+## 6 Widen, 7 Demolish.
 const LEVEL_TOOLS = {
 	"State": [["Map", "Statistics"], []],
-	"Region": [["Roads", "Planning", "Map", "Statistics"], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]],
-	"City": [["Roads", "Transit", "Zoning", "Planning", "Map", "Statistics"], [1, 2, 4, 6, 7, 9, 10]],
+	"Region": [["Roads", "Map", "Statistics"], [1, 2, 3, 4, 5, 6, 7]],
+	"City": [["Roads", "Transit", "Zoning", "Map", "Statistics"], [1, 2, 4, 6, 7]],
 }
 ## Game speeds as (simulation mode, pace index). The mode is chosen for the player.
 const SPEED_PRESETS = [[MultiScaleTraffic.MINUTE, 1], [MultiScaleTraffic.HOUR, 0], [MultiScaleTraffic.DAY, 0]]
@@ -212,8 +212,6 @@ var toll_controls: VBoxContainer
 var suppress_toll_input: bool = false
 var road_status_label: Label
 var pending_road_preview: Dictionary = {}
-var planning_start_point: Vector2 = Vector2.ZERO
-var planning_has_start: bool = false
 var selected_road_link_id: int = -1
 var selected_candidate_id: int = -1
 var selected_candidate_key: String = ""
@@ -623,14 +621,14 @@ func _build_interface() -> void:
 	hud.add_child(map_mode_selector)
 	map_mode_selector.hide()
 	road_tool_selector = OptionButton.new()
-	for tool_name in ["Inspect", "Collector", "Arterial", "Highway", "Growth corridor", "Rail corridor", "Station site", "Junction", "Interchange", "Widen", "Demolish"]:
+	for tool_name in ["Inspect", "Collector", "Arterial", "Highway", "Junction", "Interchange", "Widen", "Demolish"]:
 		road_tool_selector.add_item(tool_name)
 	road_tool_selector.item_selected.connect(_on_road_tool_selected)
 	hud.add_child(road_tool_selector)
 	road_tool_selector.hide()
 	for index in range(1,road_tool_selector.item_count):
 		var title: String = road_tool_selector.get_item_text(index)
-		hud.add_tool(title,index,"Planning" if index in [4,5,6] else "Roads",Callable(self,"_choose_hud_tool"))
+		hud.add_tool(title,index,"Roads",Callable(self,"_choose_hud_tool"))
 	hud.slots.Roads.move_child(hud.slots.RoadsTools,0)
 	road_draw_selector = OptionButton.new()
 	for mode_name in [RoadRouteBuilder.STRAIGHT, RoadRouteBuilder.CURVED]:
@@ -805,7 +803,7 @@ func _build_interface() -> void:
 		row.add_child(label)
 		var input := OptionButton.new()
 		for option in {
-			"growth_focus": ["Balanced", "Near center", "Road corridors"],
+			"growth_focus": ["Balanced", "Near center"],
 			"block_design": ["Fine grid", "Long across", "Long along"],
 			"land_use_focus": ["Local mix", "Homes", "Jobs", "Mixed use"],
 			"density": ["Low", "Medium", "High"],
@@ -911,15 +909,15 @@ func _build_hud_map_controls() -> void:
 
 
 func _on_hud_section(value: String) -> void:
-	if value in ["Roads", "Zoning", "Planning"] and city_tilted:
+	if value in ["Roads", "Zoning"] and city_tilted:
 		set_3d_view(false)
 	if value != "Transit" and transit_tool.drawing:
 		transit_tool.cancel()
 	_on_map_mode_selected(2 if value=="Zoning" else 0)
 	_on_road_tool_selected(0)
 	var available: Array = LEVEL_TOOLS.get(levels.level() if region != null else "State", [[], []])[1]
-	if value in ["Roads", "Planning"]:
-		for index in ([1, 2, 6, 7, 8, 9] if value == "Roads" else [3, 4, 5]):
+	if value == "Roads":
+		for index in [1, 2, 3, 4, 5, 6, 7]:
 			if index in available or region == null:
 				_on_road_tool_selected(index)
 				break
@@ -927,7 +925,7 @@ func _on_hud_section(value: String) -> void:
 
 
 func _choose_hud_tool(index: int) -> void:
-	hud.select_section("Planning" if index in [4,5,6] else "Roads",false)
+	hud.select_section("Roads",false)
 	_on_map_mode_selected(0)
 	_on_road_tool_selected(index)
 
@@ -952,7 +950,7 @@ func _dismiss_hud() -> void:
 		road_draw_notice = ""
 		map_view.refresh_dynamic()
 		_update_road_status()
-	elif planning_has_start or not pending_road_preview.is_empty():
+	elif not pending_road_preview.is_empty():
 		_cancel_road_preview()
 	elif not hud.section.is_empty():
 		hud.select_section("")
@@ -1498,7 +1496,6 @@ func _apply_generated_region(result: Dictionary) -> void:
 	next_day_profile = null
 	road_draw = RoadDrawTool.new()
 	map_view.road_draw = road_draw
-	planning_has_start = false
 	pending_road_preview.clear()
 	selected_road_link_id = -1
 	selected_candidate_id = -1
@@ -2342,7 +2339,7 @@ func _on_map_jurisdiction_selected(area_id: int) -> void:
 func _on_road_tool_selected(index: int) -> void:
 	road_tool_selector.select(index)
 	hud.mark_tool(index)
-	var status_parent: Control = hud.slots.Planning if index in [3,4,5] else hud.slots.Roads
+	var status_parent: Control = hud.slots.Roads
 	if road_status_label.get_parent()!=status_parent: road_status_label.reparent(status_parent)
 	map_view.set_road_tool(road_tool_selector.get_item_text(index))
 	road_draw_selector.visible = road_tool_selector.get_item_text(index) in ["Collector", "Arterial", "Highway"]
@@ -2353,45 +2350,6 @@ func _on_road_tool_selected(index: int) -> void:
 	_cancel_road_preview()
 	_update_road_snapping()
 	_update_road_status()
-
-
-func _on_planning_point(point: Vector2) -> void:
-	if _region_snapshot_busy():
-		deferred_region_edits.append(Callable(self, "_on_planning_point").bind(point))
-		return
-	var city_id: int = region.city_id_at_point(point)
-	if city_id < 0:
-		road_status_label.text = "Place planning guides inside a city."
-		return
-	var tool_name: String = road_tool_selector.get_item_text(road_tool_selector.selected)
-	if tool_name == "Station site":
-		region.station_sites.append({"city_id": city_id, "point": point})
-		map_view.set_transit_overlay(true)
-		road_status_label.text = "Station site reserved for %s." % region.get_city_name(city_id)
-	elif not planning_has_start:
-		planning_start_point = point
-		planning_has_start = true
-		map_view.set_planning_preview(point, tool_name)
-		_update_road_status()
-		return
-	else:
-		var start_city: int = region.city_id_at_point(planning_start_point)
-		if start_city != city_id or point.distance_to(planning_start_point) < 0.1:
-			road_status_label.text = "Choose a second point at least 100 m away in the same city."
-			return
-		var guide: Dictionary = {"city_id": city_id, "points": PackedVector2Array([planning_start_point, point])}
-		if tool_name == "Growth corridor":
-			region.urban_corridors.append(guide)
-			road_status_label.text = "Growth corridor added for %s." % region.get_city_name(city_id)
-		else:
-			region.rail_reservations.append(guide)
-			map_view.set_transit_overlay(true)
-			road_status_label.text = "Rail corridor reserved for %s." % region.get_city_name(city_id)
-		planning_has_start = false
-		map_view.set_planning_preview(Vector2.INF)
-	DevelopmentPlanner.refresh_candidates(region, [city_id])
-	_refresh_inspector(false)
-	map_view.queue_redraw()
 
 
 func _on_road_draw_selected(_index: int) -> void:
@@ -2426,9 +2384,6 @@ func _road_class() -> String:
 func _on_road_node_clicked(node_id: int) -> void:
 	map_view.selected_local_street = Vector2i(-1, -1)
 	var tool_name: String = road_tool_selector.get_item_text(road_tool_selector.selected)
-	if tool_name in ["Growth corridor", "Rail corridor", "Station site"]:
-		_on_planning_point(region.road_nodes[node_id].position_km)
-		return
 	match tool_name:
 		"Interchange":
 			pending_road_preview = RoadPlanner.interchange_preview(region, node_id, -1, Vector2.ZERO, _current_day_key())
@@ -2449,9 +2404,6 @@ func _on_road_link_clicked(link_id: int, world_position: Vector2) -> void:
 		deferred_region_edits.append(Callable(self, "_on_road_link_clicked").bind(link_id, world_position))
 		return
 	var tool_name: String = road_tool_selector.get_item_text(road_tool_selector.selected)
-	if tool_name in ["Growth corridor", "Rail corridor", "Station site"]:
-		_on_planning_point(world_position)
-		return
 	if tool_name != "Junction":
 		hud.show_inspector()
 		map_view.selected_local_street = Vector2i(-1, -1)
@@ -2487,9 +2439,6 @@ func _on_road_empty_clicked(world_position: Vector2) -> void:
 		deferred_region_edits.append(Callable(self, "_on_road_empty_clicked").bind(world_position))
 		return
 	var tool_name: String = road_tool_selector.get_item_text(road_tool_selector.selected)
-	if tool_name in ["Growth corridor", "Rail corridor", "Station site"]:
-		_on_planning_point(world_position)
-		return
 	if tool_name == "Junction":
 		var result: Dictionary = RoadPlanner.add_junction(region, world_position)
 		road_status_label.text = "Junction added." if result["ok"] else result["reason"]
@@ -2555,9 +2504,6 @@ func _start_region_edit(request:Dictionary) -> void:
 func _cancel_road_preview() -> void:
 	road_draw.reset()
 	road_draw_notice = ""
-	planning_has_start = false
-	if map_view != null:
-		map_view.set_planning_preview(Vector2.INF)
 	pending_road_preview.clear()
 	if map_view != null:
 		map_view.set_road_preview(-1, PackedVector2Array(), {})
@@ -2609,10 +2555,6 @@ func _update_road_status() -> void:
 			road_status_label.text = "Click to place the next point  •  Esc or right click stops" + queued_text
 	elif road_tool_selector.get_item_text(road_tool_selector.selected) == "Demolish":
 		road_status_label.text = "Click an open road to preview demolition."
-	elif road_tool_selector.get_item_text(road_tool_selector.selected) in ["Growth corridor", "Rail corridor"]:
-		road_status_label.text = "Choose the other end of the planning corridor. Esc cancels." if planning_has_start else "Click the first corridor point. This guide shapes future development suggestions."
-	elif road_tool_selector.get_item_text(road_tool_selector.selected) == "Station site":
-		road_status_label.text = "Click a station site. Nearby districts receive higher growth priority."
 	else:
 		road_status_label.text = region.road_project_notice if not region.road_project_notice.is_empty() else "Draw between roads or nodes  •  Connections are included in the preview"
 
@@ -3477,7 +3419,7 @@ func set_3d_view(on: bool) -> void:
 		return
 	city_tilted = on
 	if on:
-		if hud.section in ["Roads", "Zoning", "Planning"]:
+		if hud.section in ["Roads", "Zoning"]:
 			hud.select_section("")
 		var center: Vector2 = map_view._screen_to_world(map_view.size * 0.5)
 		var width_km: float = map_view.size.x / maxf(0.001, map_view._map_scale() * map_view.zoom)

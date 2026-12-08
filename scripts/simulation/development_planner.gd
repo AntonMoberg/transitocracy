@@ -244,7 +244,7 @@ static func planning_stamp(region) -> int:
 	for candidate in region.development_candidates:
 		if int(candidate.neighborhood_id) < 0:
 			designs.append([candidate.key, candidate.get("design_variant", 0), candidate.get("character_override", "Auto")])
-	return hash([GridFamily.POLICY_VERSION, region.generation_seed, region.terrain.get_instance_id() if region.terrain != null else 0, region.road_geometry_revision, region.neighborhoods.size(), region.urban_corridors, region.rail_reservations, region.station_sites, policies, designs])
+	return hash([GridFamily.POLICY_VERSION, region.generation_seed, region.terrain.get_instance_id() if region.terrain != null else 0, region.road_geometry_revision, region.neighborhoods.size(), policies, designs])
 
 
 static func preparation_stamp(region, candidate: Dictionary, shares: Dictionary, density: Dictionary) -> int:

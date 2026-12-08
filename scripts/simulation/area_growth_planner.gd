@@ -47,14 +47,10 @@ static func proposals(region, city_filter: Array[int] = []) -> Array[Dictionary]
 	return result
 
 
-## Proposals are cached per city while its areas, planning guides and policy
+## Proposals are cached per city while its areas and policy
 ## are unchanged. Callers get their own copy of each layout.
 static func _city_proposals(region, city_id: int, rooted: PackedByteArray) -> Array[Dictionary]:
 	var guides: Array = [Areas.stamp(region, city_id), region.cities[city_id].get("urban_policy", {})]
-	for list in [region.urban_corridors, region.rail_reservations, region.station_sites]:
-		for guide in list:
-			if int(guide["city_id"]) == city_id:
-				guides.append(guide)
 	var current: int = hash(guides)
 	var cache_key := "proposals:%d" % city_id
 	var cached = region.development_area_cache.get(cache_key)
@@ -214,23 +210,9 @@ static func _priority(region, city_id: int, piece: Dictionary) -> float:
 	var polygon: PackedVector2Array = piece["polygon"]
 	var center: Vector2 = Geography._bounds(polygon).get_center()
 	var distance: float = center.distance_to(region.cities[city_id]["center_km"])
-	var corridor_bias := 0.0
-	for corridor in region.urban_corridors:
-		if int(corridor["city_id"]) != city_id:
-			continue
-		var line: PackedVector2Array = corridor["points"]
-		corridor_bias = maxf(corridor_bias, 3.0 - center.distance_to(Geometry2D.get_closest_point_to_segment(center, line[0], line[-1])))
-	for corridor in region.rail_reservations:
-		if int(corridor["city_id"]) != city_id:
-			continue
-		var line: PackedVector2Array = corridor["points"]
-		corridor_bias = maxf(corridor_bias, 2.0 - center.distance_to(Geometry2D.get_closest_point_to_segment(center, line[0], line[-1])))
-	for station in region.station_sites:
-		if int(station["city_id"]) == city_id:
-			corridor_bias = maxf(corridor_bias, 2.0 - center.distance_to(station["point"]))
 	var policy: Dictionary = region.cities[city_id].get("urban_policy", {})
 	var focus: int = int(policy.get("growth_focus", 0))
-	return corridor_bias * (5.0 if focus == 2 else 2.0) - distance * (0.8 if focus == 1 else 0.2)
+	return -distance * (0.8 if focus == 1 else 0.2)
 
 
 ## Lay out streets and blocks for one piece. Returns {layout, frontage_id};

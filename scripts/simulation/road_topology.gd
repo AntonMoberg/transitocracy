@@ -701,4 +701,3 @@ static func plan_join(region, node_id: int, arms: Array) -> Dictionary:
 		if first.is_empty() or second.is_empty(): continue
 		return {"first":first,"second":second,"joint":joint_point}
 	return {}
-

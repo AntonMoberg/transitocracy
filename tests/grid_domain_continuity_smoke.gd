@@ -137,11 +137,6 @@ func _run() -> void:
 		_fail("An angled grid crossed a highway on the shared district edge.")
 		return
 	adjacent.road_links.pop_back()
-	adjacent.rail_reservations.append({"city_id": 0, "points": boundary.points})
-	isolated = UrbanGraph.make_layout(adjacent, 0, farther_sector)["layout"]
-	if not isolated.grid_families.is_empty():
-		_fail("An angled grid crossed rail on the shared district edge.")
-		return
 	# A claimed legacy district with the same chart ID, separated by empty
 	# land, must not become a new source of diagonal grids.
 	var floating = approved_right.copy()
@@ -153,7 +148,6 @@ func _run() -> void:
 		_fail("An unanchored legacy grid propagated across more empty land.")
 		return
 	adjacent.road_links.clear()
-	adjacent.rail_reservations.clear()
 	adjacent.road_geometry_revision += 1
 	if not UrbanGraph.make_layout(adjacent,0,farther_sector).layout.grid_families.is_empty():
 		_fail("Removing the source arterial left its old chart able to seed new districts.")
@@ -189,23 +183,17 @@ func _around_arterial_bend() -> bool:
 	var boundary_points := PackedVector2Array()
 	for index in range(71):
 		boundary_points.append(Vector2(1.9,-.1+float(index)*.02))
-	for kind in [Roads.HIGHWAY,Roads.ARTERIAL,"rail"]:
-		if kind=="rail":
-			region.rail_reservations.append({"city_id":0,"points":boundary_points})
-		else:
-			var boundary = Roads.new()
-			boundary.id = region.road_links.size()
-			boundary.road_class = kind
-			boundary.points = boundary_points
-			region.road_links.append(boundary)
+	for kind in [Roads.HIGHWAY,Roads.ARTERIAL]:
+		var boundary = Roads.new()
+		boundary.id = region.road_links.size()
+		boundary.road_class = kind
+		boundary.points = boundary_points
+		region.road_links.append(boundary)
 		region.road_geometry_revision += 1
 		if not GridFamily.continue_chart(region,0,Vector2i(1,-1),continued.polygon,{}).is_empty():
 			_fail("A continuing grid crossed a physical %s inside the next district." % kind)
 			return false
-		if kind=="rail":
-			region.rail_reservations.pop_back()
-		else:
-			region.road_links.pop_back()
+		region.road_links.pop_back()
 		region.road_geometry_revision += 1
 	return true
 
