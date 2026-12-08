@@ -219,7 +219,7 @@ Because every view is bounded, the **quadtree, tile streaming, GPU upload budget
 |---|---|
 | `multiscale_traffic*.gd`, `multiscale_day_calculator`, `multiscale_week_buffer`, `compact_*`, `road_traffic_calculator`, `trip_flow_calculator`, `local_street_traffic`, `urban_routing`, `accessibility_calculator` | Merge into the three gateway-linked layers in `scripts/sim/` with a single clock and mode choice |
 | `development_planner`, `graph_growth_planner`, `development_budget` | **Automatic growth by default**, driven by demand, access and policy areas. Approval only for large projects or flagged conflicts. |
-| `road_planner`, `road_land`, `road_build_plan`, `road_preview_job` | Keep the logic; restrict tools to the level that owns each road class; add undo records |
+| `road_planner`, `road_land`, `road_build_plan`, `road_draw_tool` | Keep the logic; restrict tools to the level that owns each road class; add undo records |
 | `main.gd` (2.9k lines) | Split into `GameController` (sim and workers), `LevelStack` and one controller per level |
 | `game_hud.gd`, `development_controls.gd`, `flow_timeline.gd` | Rebuild into the shared shell (§4.3). The flow timeline becomes a sparkline component. |
 | `map_geometry`, `map_style`, `street_detail_geometry`, `interchange_geometry`, `ui/river_geometry`, `street_labels` | Keep as geometry builders for the 2D and 3D views, without tiling |

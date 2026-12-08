@@ -13,7 +13,6 @@ const GameHUD = preload("res://scripts/ui/game_hud.gd")
 const FlowTimeline = preload("res://scripts/ui/flow_timeline.gd")
 const RoadNetworkGenerator = preload("res://scripts/simulation/road_network_generator.gd")
 const RoadPlanner = preload("res://scripts/simulation/road_planner.gd")
-const RoadPreviewJob = preload("res://scripts/simulation/road_preview_job.gd")
 const RoadGraph = preload("res://scripts/simulation/road_graph.gd")
 const RoadLinkData = preload("res://scripts/simulation/road_link_data.gd")
 const RegionSnapshot = preload("res://scripts/simulation/region_snapshot.gd")
@@ -30,6 +29,7 @@ const DevelopmentBudget = preload("res://scripts/simulation/development_budget.g
 const DevelopmentControls = preload("res://scripts/ui/development_controls.gd")
 const RoadTrafficSummary = preload("res://scripts/simulation/road_traffic_summary.gd")
 const RoadRouteBuilder = preload("res://scripts/simulation/road_route_builder.gd")
+const RoadDrawTool = preload("res://scripts/simulation/road_draw_tool.gd")
 const MainMenu = preload("res://scripts/ui/main_menu.gd")
 const SpeedControls = preload("res://scripts/ui/speed_controls.gd")
 const LevelStack = preload("res://scripts/levels/level_stack.gd")
@@ -194,11 +194,8 @@ var growth_pause_toggle: CheckButton
 var road_tool_selector: OptionButton
 var road_draw_selector: OptionButton
 var road_snap_toggle: CheckBox
-var road_length_snap_toggle: CheckBox
-var crossing_selector: OptionButton
-var crossing_level_selector: OptionButton
-var crossing_controls: HFlowContainer
-var road_impact_label: Label
+var road_draw = RoadDrawTool.new()
+var road_draw_notice := ""
 var road_build_button: Button
 var road_cancel_button: Button
 var zoning_tool_message: String = "Amber dots mark suggested districts. Zoom in and click one to review and approve it."
@@ -209,17 +206,8 @@ var toll_controls: VBoxContainer
 var suppress_toll_input: bool = false
 var road_status_label: Label
 var pending_road_preview: Dictionary = {}
-var road_start_node: int = -1
-var road_start_position := Vector2.INF
-var road_preview_thread: Thread
-var road_preview_job
-var road_preview_serial := 0
-var road_preview_request: Dictionary = {}
 var planning_start_point: Vector2 = Vector2.ZERO
 var planning_has_start: bool = false
-var road_waypoints: PackedVector2Array = PackedVector2Array()
-var road_last_guide_click: bool = false
-var road_last_click_position: Vector2 = Vector2.ZERO
 var selected_road_link_id: int = -1
 var selected_candidate_id: int = -1
 var selected_candidate_key: String = ""
@@ -247,7 +235,6 @@ func _ready() -> void:
 
 func _exit_tree() -> void:
 	if development_thread != null: development_thread.wait_to_finish()
-	if road_preview_thread != null: road_preview_thread.wait_to_finish()
 	if generation_thread != null:
 		generation_thread.wait_to_finish()
 	if road_rebuild_thread != null:
@@ -266,8 +253,8 @@ func _process(delta: float) -> void:
 	_poll_generation()
 	_turn_map_with_keys(delta)
 	_poll_road_rebuild()
+	_pump_road_draws()
 	_poll_development_job()
-	_poll_road_preview()
 	_reap_finished_day_threads()
 	_reap_finished_data_threads()
 	_poll_day_worker()
@@ -461,6 +448,7 @@ func _input(event: InputEvent) -> void:
 
 func _build_interface() -> void:
 	map_view = RegionMap.new()
+	map_view.road_draw = road_draw
 	map_view.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	map_view.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	map_view.neighborhood_selected.connect(_on_neighborhood_selected)
@@ -470,7 +458,7 @@ func _build_interface() -> void:
 	map_view.road_node_clicked.connect(_on_road_node_clicked)
 	map_view.road_link_clicked.connect(_on_road_link_clicked)
 	map_view.road_empty_clicked.connect(_on_road_empty_clicked)
-	map_view.road_empty_double_clicked.connect(_on_road_empty_double_clicked)
+	map_view.road_draw_clicked.connect(_on_road_draw_clicked)
 	map_view.road_cancel_requested.connect(_cancel_road_preview)
 	map_view.embedded_controls_enabled = false
 	add_child(map_view)
@@ -640,22 +628,18 @@ func _build_interface() -> void:
 		hud.add_tool(title,index,"Planning" if index in [3,4,5] else "Roads",Callable(self,"_choose_hud_tool"))
 	hud.slots.Roads.move_child(hud.slots.RoadsTools,0)
 	road_draw_selector = OptionButton.new()
-	for mode_name in [RoadRouteBuilder.STRAIGHT, RoadRouteBuilder.CURVED, RoadRouteBuilder.MULTIPOINT]:
+	for mode_name in [RoadRouteBuilder.STRAIGHT, RoadRouteBuilder.CURVED]:
 		road_draw_selector.add_item(mode_name)
 	road_draw_selector.item_selected.connect(_on_road_draw_selected)
 	road_draw_selector.visible = false
 	road_controls.add_child(road_draw_selector)
 	road_snap_toggle = CheckBox.new()
-	road_snap_toggle.text = "Snap 5°"
+	road_snap_toggle.text = "Snapping"
+	road_snap_toggle.tooltip_text = "Join roads and junctions under the cursor and follow 15° guides"
+	road_snap_toggle.button_pressed = true
 	road_snap_toggle.toggled.connect(_on_road_snap_toggled)
 	road_snap_toggle.visible = false
 	road_controls.add_child(road_snap_toggle)
-	road_length_snap_toggle = CheckBox.new()
-	road_length_snap_toggle.text = "Snap 5 m"
-	road_length_snap_toggle.tooltip_text = "Snap the distance from the previous road point to 5 m steps"
-	road_length_snap_toggle.toggled.connect(_on_road_length_snap_toggled)
-	road_length_snap_toggle.visible = false
-	road_controls.add_child(road_length_snap_toggle)
 	road_build_button = Button.new()
 	road_build_button.text = "Build"
 	road_build_button.disabled = true
@@ -672,24 +656,6 @@ func _build_interface() -> void:
 	road_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	road_status_label.custom_minimum_size.y = 36
 	hud.slots.Roads.add_child(road_status_label)
-	crossing_controls = HFlowContainer.new()
-	crossing_controls.visible = false
-	hud.slots.Roads.add_child(crossing_controls)
-	var crossing_label := Label.new()
-	crossing_label.text = "Highway crossing"
-	crossing_controls.add_child(crossing_label)
-	crossing_selector = OptionButton.new()
-	crossing_selector.item_selected.connect(_on_crossing_selected)
-	crossing_controls.add_child(crossing_selector)
-	crossing_level_selector = OptionButton.new()
-	crossing_level_selector.add_item("Above")
-	crossing_level_selector.add_item("Below")
-	crossing_level_selector.item_selected.connect(_on_crossing_level_selected)
-	crossing_controls.add_child(crossing_level_selector)
-	road_impact_label = Label.new()
-	road_impact_label.clip_text = true
-	road_impact_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	crossing_controls.add_child(road_impact_label)
 	toll_controls = VBoxContainer.new()
 	toll_controls.add_theme_constant_override("separation", 8)
 	hud.inspector_body.add_child(toll_controls)
@@ -971,7 +937,12 @@ func _dismiss_hud() -> void:
 		return
 	if development_controls.zoning_popup.visible:
 		development_controls.zoning_popup.hide()
-	elif road_start_node!=-1 or road_start_position.is_finite() or planning_has_start or not pending_road_preview.is_empty():
+	elif road_draw.active:
+		road_draw.back()
+		road_draw_notice = ""
+		map_view.refresh_dynamic()
+		_update_road_status()
+	elif planning_has_start or not pending_road_preview.is_empty():
 		_cancel_road_preview()
 	elif not hud.section.is_empty():
 		hud.select_section("")
@@ -1426,7 +1397,7 @@ func _generate_region(seed_value: int) -> void:
 	# asynchronously so generation cannot race their shared routing helpers.
 	await get_tree().process_frame
 	await get_tree().process_frame
-	while not retired_day_threads.is_empty() or road_rebuild_thread!=null or road_preview_thread!=null or development_thread!=null:
+	while not retired_day_threads.is_empty() or road_rebuild_thread!=null or development_thread!=null:
 		await get_tree().process_frame
 	generation_start_pending=false
 	var worker := Thread.new()
@@ -1508,13 +1479,9 @@ func _apply_generated_region(result: Dictionary) -> void:
 		inspector.text = "[color=#b13f3f]Region generation failed validation.[/color]"
 		return
 	next_day_profile = null
-	road_preview_serial+=1
-	road_preview_request.clear()
-	road_start_position=Vector2.INF
-	road_start_node = -1
+	road_draw = RoadDrawTool.new()
+	map_view.road_draw = road_draw
 	planning_has_start = false
-	road_waypoints.clear()
-	road_last_guide_click = false
 	pending_road_preview.clear()
 	selected_road_link_id = -1
 	selected_candidate_id = -1
@@ -1713,7 +1680,6 @@ func _ensure_week_worker() -> void:
 
 
 func _region_snapshot_busy() -> bool:
-	if road_preview_thread != null and not road_preview_job.snapshot_ready(): return true
 	if road_rebuild_thread != null:
 		return true
 	for index in range(active_snapshot_buffers.size() - 1, -1, -1):
@@ -2284,9 +2250,8 @@ func _on_map_mode_selected(index: int) -> void:
 	road_tool_selector.visible = false
 	road_draw_selector.visible = index == 0 and road_tool_selector.get_item_text(road_tool_selector.selected) in ["Arterial", "Highway"]
 	road_snap_toggle.visible = road_draw_selector.visible
-	road_length_snap_toggle.visible = road_draw_selector.visible
-	road_build_button.visible = index == 0
-	road_cancel_button.visible = index == 0
+	road_build_button.visible = index == 0 and not road_draw_selector.visible
+	road_cancel_button.visible = index == 0 and not road_draw_selector.visible
 	flow_detail_label.visible = hud.section == "Statistics"
 	flow_detail_separator.visible = hud.section == "Statistics"
 	_cancel_road_preview()
@@ -2365,9 +2330,11 @@ func _on_road_tool_selected(index: int) -> void:
 	map_view.set_road_tool(road_tool_selector.get_item_text(index))
 	road_draw_selector.visible = road_tool_selector.get_item_text(index) in ["Arterial", "Highway"]
 	road_snap_toggle.visible = road_draw_selector.visible
-	road_length_snap_toggle.visible = road_draw_selector.visible
 	road_build_button.text = "Demolish" if road_tool_selector.get_item_text(index) == "Demolish" else "Build"
+	road_build_button.visible = not road_draw_selector.visible
+	road_cancel_button.visible = not road_draw_selector.visible
 	_cancel_road_preview()
+	_update_road_snapping()
 	_update_road_status()
 
 
@@ -2419,20 +2386,15 @@ func _on_road_snap_toggled(_enabled: bool) -> void:
 	_update_road_snapping()
 
 
-func _on_road_length_snap_toggled(_enabled: bool) -> void:
-	_update_road_snapping()
-
-
 func _update_road_snapping() -> void:
-	map_view.set_road_input_mode(_road_draw_mode(), road_snap_toggle.button_pressed, road_length_snap_toggle.button_pressed)
+	road_draw.road_class = _road_class()
+	road_draw.mode = _road_draw_mode()
+	road_draw.snapping = road_snap_toggle.button_pressed
+	map_view.set_road_input_mode(_road_draw_mode(), road_snap_toggle.button_pressed)
 
 
 func _road_draw_mode() -> String:
 	return road_draw_selector.get_item_text(road_draw_selector.selected)
-
-
-func _road_required_guides() -> int:
-	return 1 if _road_draw_mode() in [RoadRouteBuilder.CURVED, RoadRouteBuilder.MULTIPOINT] else 0
 
 
 func _road_class() -> String:
@@ -2446,21 +2408,6 @@ func _on_road_node_clicked(node_id: int) -> void:
 		_on_planning_point(region.road_nodes[node_id].position_km)
 		return
 	match tool_name:
-		"Arterial", "Highway":
-			if road_start_node == -1 or not pending_road_preview.is_empty():
-				_cancel_road_preview()
-				road_start_node = node_id
-				road_start_position = Vector2.INF
-				road_waypoints.clear()
-				road_last_guide_click = false
-				pending_road_preview.clear()
-				map_view.set_road_preview(road_start_node, road_waypoints, {},road_start_position)
-			else:
-				if road_waypoints.size() < _road_required_guides() or (_road_draw_mode() == RoadRouteBuilder.MULTIPOINT and road_waypoints.size() % 2 == 0):
-					road_status_label.text = "Place a curve guide before choosing the end." if _road_draw_mode() == RoadRouteBuilder.MULTIPOINT else "Add a curve guide before choosing the end."
-					return
-				_request_road_preview(node_id,region.road_nodes[node_id].position_km)
-			_refresh_crossing_controls()
 		"Interchange":
 			pending_road_preview = RoadPlanner.interchange_preview(region, node_id, -1, Vector2.ZERO, _current_day_key())
 			map_view.set_road_preview(-1, PackedVector2Array(), pending_road_preview)
@@ -2482,23 +2429,6 @@ func _on_road_link_clicked(link_id: int, world_position: Vector2) -> void:
 	var tool_name: String = road_tool_selector.get_item_text(road_tool_selector.selected)
 	if tool_name in ["Growth corridor", "Rail corridor", "Station site"]:
 		_on_planning_point(world_position)
-		return
-	if tool_name in ["Arterial","Highway"]:
-		if road_start_node == -1 or not pending_road_preview.is_empty():
-			_cancel_road_preview()
-			road_start_node=-2
-			var index:int=RoadGraph.link_index(region,link_id)
-			if index<0: return
-			road_start_position=RoadPlanner.closest_point(region.road_links[index].points,world_position)
-			road_waypoints.clear()
-			pending_road_preview.clear()
-			map_view.set_road_preview(road_start_node,road_waypoints,{},road_start_position)
-		else:
-			if road_waypoints.size()<_road_required_guides() or _road_draw_mode()==RoadRouteBuilder.MULTIPOINT and road_waypoints.size()%2==0:
-				road_status_label.text="Place a curve guide before choosing the end."
-				return
-			_request_road_preview(-1,world_position)
-		_update_road_status()
 		return
 	if tool_name != "Junction":
 		hud.show_inspector()
@@ -2543,95 +2473,41 @@ func _on_road_empty_clicked(world_position: Vector2) -> void:
 		road_status_label.text = "Junction added." if result["ok"] else result["reason"]
 		if result["ok"]:
 			_rebuild_after_road_change()
-	elif (tool_name == "Arterial" or tool_name == "Highway") and road_start_node != -1:
-		if _road_draw_mode() == RoadRouteBuilder.STRAIGHT or (_road_draw_mode() == RoadRouteBuilder.CURVED and road_waypoints.size() >= 1):
-			road_status_label.text = "Double click empty land to finish the arterial, or choose an existing node."
-			return
-		var point: Vector2 = RoadPlanner.snap_position(region, road_start_node, road_waypoints, world_position, _road_class(), _road_draw_mode(), road_snap_toggle.button_pressed, road_length_snap_toggle.button_pressed) if road_start_node>=0 and (road_snap_toggle.button_pressed or road_length_snap_toggle.button_pressed) else world_position
-		var placing_guide: bool = _road_draw_mode() == RoadRouteBuilder.MULTIPOINT and road_waypoints.size() % 2 == 0
-		if placing_guide:
-			var curve_start: Vector2 = road_waypoints[-1] if not road_waypoints.is_empty() else _road_start_world()
-			if point.distance_to(curve_start) < 0.02:
-				road_status_label.text = "Move the curve guide away from its start."
-				return
-		if _road_draw_mode() == RoadRouteBuilder.MULTIPOINT and road_waypoints.size() % 2 == 1:
-			if (RoadPlanner.player_route(region, road_start_node, point, _road_class(), road_waypoints, RoadRouteBuilder.MULTIPOINT) if road_start_node>=0 else RoadRouteBuilder.build_player(region,road_start_position,point,_road_class(),road_waypoints,RoadRouteBuilder.MULTIPOINT)).is_empty():
-				road_status_label.text = "This curve cannot be placed here. Adjust its guide or end."
-				return
-		road_waypoints.append(point)
-		road_last_guide_click = placing_guide
-		road_last_click_position = world_position
-		map_view.set_road_preview(road_start_node, road_waypoints, {},road_start_position)
-		_update_road_status()
 
 
-func _on_road_empty_double_clicked(world_position: Vector2) -> void:
-	if road_start_node == -1 or _road_class() != RoadLinkData.ARTERIAL:
+## Road drawing: every click starts the road, bends a curve or queues a
+## segment, and the road carries on from there (see RoadDrawTool).
+func _on_road_draw_clicked(world_position: Vector2, tolerance_km: float = -1.0) -> void:
+	if region == null:
 		return
-	var guides: PackedVector2Array = road_waypoints.duplicate()
-	var endpoint: Vector2 = world_position
-	if _road_draw_mode() == RoadRouteBuilder.MULTIPOINT:
-		if road_last_guide_click and guides.size() % 2 == 1 and road_last_click_position.distance_to(world_position) < 0.02:
-			guides.remove_at(guides.size() - 1)
-		if guides.size() % 2 == 0 and not guides.is_empty():
-			endpoint = guides[-1]
-			guides.remove_at(guides.size() - 1)
-		if guides.is_empty() or guides.size() % 2 == 0:
-			road_status_label.text = "Place a curve guide and end before finishing."
-			return
-	elif guides.size() < _road_required_guides():
-		road_status_label.text = "Add %d curve guide%s first." % [_road_required_guides(), "s" if _road_required_guides() != 1 else ""]
-		return
-	if endpoint == world_position and road_start_node>=0 and (road_snap_toggle.button_pressed or road_length_snap_toggle.button_pressed):
-		endpoint = RoadPlanner.snap_position(region, road_start_node, guides, world_position, _road_class(), _road_draw_mode(), road_snap_toggle.button_pressed, road_length_snap_toggle.button_pressed)
-	_request_road_preview(-1,endpoint,{},guides)
+	_update_road_snapping()
+	var result: Dictionary = road_draw.click(region, world_position, tolerance_km if tolerance_km > 0.0 else map_view.road_snap_tolerance_km())
+	match result.kind:
+		"error":
+			road_draw_notice = result.reason
+		"segment":
+			road_draw_notice = ""
+			_pump_road_draws()
+		_:
+			road_draw_notice = ""
+	map_view.refresh_dynamic()
 	_update_road_status()
 
 
-func _on_crossing_selected(index: int) -> void:
-	if index < 0 or index >= pending_road_preview.get("crossings", []).size():
+## Hand placed segments to the background builder, batching whatever was
+## clicked while it was busy.
+func _pump_road_draws() -> void:
+	if road_draw.pending.is_empty() or road_rebuild_thread != null or region == null:
 		return
-	crossing_level_selector.select(0 if pending_road_preview["crossings"][index]["above"] else 1)
-
-
-func _on_crossing_level_selected(index: int) -> void:
-	if pending_road_preview.is_empty() or crossing_selector.selected < 0:
+	if _region_snapshot_busy() or not development_waiting_approval.is_empty():
 		return
-	var choices: Dictionary = {}
-	for crossing in pending_road_preview["crossings"]:
-		choices[crossing["key"]] = crossing["above"]
-	var selected_crossing: Dictionary = pending_road_preview["crossings"][crossing_selector.selected]
-	choices[selected_crossing["key"]] = index == 0
-	_request_road_preview(pending_road_preview["to"],pending_road_preview["end_position"],choices,pending_road_preview["waypoints"])
-	_update_road_status()
+	_start_region_edit({"kind": "road_segments", "segments": road_draw.take_pending(), "day_key": _current_day_key()})
 
 
-func _refresh_crossing_controls() -> void:
-	var crossings: Array = pending_road_preview.get("crossings", [])
-	var selected_index: int = maxi(0, crossing_selector.selected)
-	crossing_controls.visible = pending_road_preview.get("kind", "") == "New road" and pending_road_preview.get("ok", false)
-	crossing_controls.get_child(0).visible = not crossings.is_empty()
-	crossing_selector.visible = not crossings.is_empty()
-	crossing_level_selector.visible = not crossings.is_empty()
-	crossing_selector.clear()
-	for index in range(crossings.size()):
-		crossing_selector.add_item("Crossing %d" % (index + 1))
-	if not crossings.is_empty():
-		selected_index = mini(selected_index, crossings.size() - 1)
-		crossing_selector.select(selected_index)
-		_on_crossing_selected(selected_index)
-	var impact: Dictionary = pending_road_preview.get("land_impact", {})
-	road_impact_label.text = "Land %.1f ha  •  Construction $%s  •  Structures $%s  •  Acquisition $%s  •  Demolition/site $%s  •  Local streets $%s" % [
-		float(impact.get("land_ha", 0.0)), _format_count(int(pending_road_preview.get("construction_cost", 0))),
-		_format_count(int(pending_road_preview.get("structure_cost", 0)) + int(pending_road_preview.get("terrain_impact",{}).get("cost",0)) + int(impact.get("local_bridge_cost", 0))), _format_count(int(impact.get("land_cost", 0))),
-		_format_count(int(impact.get("home_cost", 0)) + int(impact.get("job_cost", 0)) + int(impact.get("site_cost", 0))),
-		_format_count(int(impact.get("street_cost", 0)))]
+
 
 
 func _on_road_build_pressed() -> void:
-	if road_preview_thread!=null or not road_preview_request.is_empty():
-		road_status_label.text="Preparing road connection…"
-		return
 	if _region_snapshot_busy() or not development_waiting_approval.is_empty():
 		deferred_region_edits.append(Callable(self, "_on_road_build_pressed"))
 		return
@@ -2655,18 +2531,12 @@ func _start_region_edit(request:Dictionary) -> void:
 
 
 func _cancel_road_preview() -> void:
-	road_preview_serial+=1
-	road_preview_request.clear()
-	road_start_position=Vector2.INF
-	road_start_node = -1
+	road_draw.reset()
+	road_draw_notice = ""
 	planning_has_start = false
 	if map_view != null:
 		map_view.set_planning_preview(Vector2.INF)
-	road_waypoints.clear()
-	road_last_guide_click = false
 	pending_road_preview.clear()
-	if crossing_controls != null:
-		crossing_controls.visible = false
 	if map_view != null:
 		map_view.set_road_preview(-1, PackedVector2Array(), {})
 	_update_road_status()
@@ -2675,16 +2545,12 @@ func _cancel_road_preview() -> void:
 func _update_road_status() -> void:
 	if road_status_label == null or region == null:
 		return
-	if road_rebuild_thread!=null:
+	if road_rebuild_thread!=null and not road_draw_selector.visible:
 		road_build_button.disabled=true
 		road_status_label.text="Preparing construction and road access…"
 		return
 	if map_view != null and map_view.map_mode == "Zoning":
 		road_status_label.text = zoning_tool_message
-		return
-	if road_preview_thread!=null or not road_preview_request.is_empty():
-		road_build_button.disabled=true
-		road_status_label.text="Preparing road connection…"
 		return
 	var owner_id: int = int(pending_road_preview.get("owner_id", 0))
 	road_build_button.disabled = pending_road_preview.is_empty() or not pending_road_preview.get("ok", false) or (not region.dev_mode and region.jurisdictions[owner_id].treasury < float(pending_road_preview.get("cost", 0)))
@@ -2708,16 +2574,17 @@ func _update_road_status() -> void:
 			road_status_label.text += "  •  %.1f km tunnel" % float(terrain_impact["tunnel_km"])
 		if float(terrain_impact.get("earthwork_km", 0.0)) > 0.0:
 			road_status_label.text += "  •  %.1f km grading" % float(terrain_impact["earthwork_km"])
-	elif road_start_node != -1:
-		if _road_draw_mode() == RoadRouteBuilder.MULTIPOINT:
-			if _road_class() == RoadLinkData.HIGHWAY:
-				road_status_label.text = "Click a curve guide, then its end. Repeat to continue; choose an interchange to finish. Esc cancels." if road_waypoints.size() % 2 == 0 else "Click the curve end to lock it, or choose an interchange to finish. Esc cancels."
-			else:
-				road_status_label.text = "Click a curve guide, then its end. Repeat to continue; double click an end to finish. Esc cancels." if road_waypoints.size() % 2 == 0 else "Click the curve end to lock it, or double click there to finish. Esc cancels."
-		elif _road_draw_mode() == RoadRouteBuilder.CURVED:
-			road_status_label.text = "Click a curve guide, then choose an interchange to finish. Esc cancels." if _road_class() == RoadLinkData.HIGHWAY else "Click a curve guide, then choose a node or double click empty land to finish. Esc cancels."
+	elif road_draw_selector.visible:
+		var queued: int = road_draw.pending.size() + road_draw.sent.size()
+		var queued_text: String = "  •  Preparing %d segment%s" % [queued, "s" if queued != 1 else ""] if queued > 0 else ""
+		if not road_draw_notice.is_empty():
+			road_status_label.text = road_draw_notice + queued_text
+		elif not road_draw.active:
+			road_status_label.text = ("Click an interchange or road to start the highway" if _road_class() == RoadLinkData.HIGHWAY else "Click a road or junction to start") + queued_text
+		elif road_draw.mode == RoadRouteBuilder.CURVED and road_draw.guide == Vector2.INF:
+			road_status_label.text = "Click where the curve should bend  •  Esc stops" + queued_text
 		else:
-			road_status_label.text = "Choose an interchange to finish. Esc cancels." if _road_class() == RoadLinkData.HIGHWAY else "Choose a road node, or double click empty land to finish. Esc cancels."
+			road_status_label.text = "Click to place the next point  •  Esc or right click stops" + queued_text
 	elif road_tool_selector.get_item_text(road_tool_selector.selected) == "Demolish":
 		road_status_label.text = "Click an open road to preview demolition."
 	elif road_tool_selector.get_item_text(road_tool_selector.selected) in ["Growth corridor", "Rail corridor"]:
@@ -2728,46 +2595,8 @@ func _update_road_status() -> void:
 		road_status_label.text = region.road_project_notice if not region.road_project_notice.is_empty() else "Draw between roads or nodes  •  Connections are included in the preview"
 
 
-func _road_start_world() -> Vector2:
-	return region.road_nodes[road_start_node].position_km if road_start_node>=0 else road_start_position
 
 
-func _request_road_preview(to:int,end:Vector2,choices:Dictionary={},guides:PackedVector2Array=PackedVector2Array()) -> void:
-	road_preview_serial+=1
-	road_preview_request={"from":road_start_node if road_start_node>=0 else -1,"to":to,"road_class":_road_class(),"waypoints":road_waypoints.duplicate() if guides.is_empty() else guides.duplicate(),"day_key":_current_day_key(),"draw_mode":_road_draw_mode(),"end_position":end,"crossing_choices":choices.duplicate(),"start_position":_road_start_world()}
-	_start_road_preview()
-	_update_road_status()
-
-
-func _start_road_preview() -> void:
-	if road_preview_thread!=null or road_preview_request.is_empty(): return
-	road_preview_job=RoadPreviewJob.new()
-	road_preview_job.source=region
-	road_preview_job.request=road_preview_request
-	road_preview_job.serial=road_preview_serial
-	road_preview_request={}
-	var worker:=Thread.new()
-	if worker.start(road_preview_job.run,Thread.PRIORITY_NORMAL)==OK:
-		road_preview_thread=worker
-	else:
-		pending_road_preview={"ok":false,"reason":"Could not prepare road preview. Try the endpoint again."}
-
-
-func _poll_road_preview() -> void:
-	if road_preview_thread==null: return
-	if road_preview_thread.is_alive(): return
-	var result:Dictionary=road_preview_thread.wait_to_finish()
-	road_preview_thread=null
-	if result.get("serial",-1)==road_preview_serial and region!=null:
-		if result.seed==region.generation_seed and result.revision==region.road_geometry_revision:
-			pending_road_preview=result.preview
-		else:
-			pending_road_preview={"ok":false,"reason":"Road network changed. Choose the endpoint again to refresh its preview."}
-		map_view.set_road_preview(road_start_node,road_waypoints,pending_road_preview,road_start_position)
-		_refresh_crossing_controls()
-		_update_road_status()
-	_start_road_preview()
-	_update_road_status()
 
 
 func _rebuild_after_road_change(changed_city_ids: Array[int] = [], new_district_only: bool = false) -> void:
@@ -2810,8 +2639,13 @@ func _poll_road_rebuild() -> void:
 	road_rebuild_thread = null
 	if discard_road_rebuild:
 		discard_road_rebuild = false
+		road_draw.finish_sent()
 		return
 	approving_keys.clear()
+	if result.get("edit_kind","")=="road_segments":
+		road_draw.finish_sent()
+		var failures: Array = result.get("edit_outcome",{}).get("failures",[])
+		road_draw_notice = "" if failures.is_empty() else "%d segment%s not built: %s" % [failures.size(), "s" if failures.size() != 1 else "", failures[0].reason]
 	if result.get("edit_failed",false):
 		zoning_button.disabled = false
 		_update_road_status()
@@ -2849,7 +2683,7 @@ func _poll_road_rebuild() -> void:
 			selected_road_link_id=-1
 			map_view.set_selected_road_link(-1)
 	var edit_kind: String = result.get("edit_kind","")
-	if edit_kind in ["road", "parks", "approval", "approvals"]:
+	if edit_kind in ["road", "road_segments", "parks", "approval", "approvals"]:
 		undo_stack.push_region(_edit_label(result), old_data["region"], traffic_state.day_key)
 	if levels.area_id >= region.jurisdictions.size():
 		levels.reset()
@@ -3359,6 +3193,9 @@ func _edit_label(result: Dictionary) -> String:
 			if outcome.has("project"):
 				return "Fund %s" % str(outcome.project.kind).to_lower()
 			return "Road change"
+		"road_segments":
+			var built: int = int(outcome.get("built", 0))
+			return "Build %d road segment%s" % [built, "s" if built != 1 else ""]
 		"parks":
 			return "Park changes"
 		"approvals":
@@ -3636,6 +3473,9 @@ func _on_city_view_clicked(world: Vector2, double_click: bool) -> void:
 		else:
 			transit_tool.add_point(world)
 		return
+	if map_view._drawing_roads():
+		_on_road_draw_clicked(world, _city_view_tolerance_km(world))
+		return
 	var area_id: int = levels.area_at(world)
 	if double_click:
 		_on_area_activated(area_id)
@@ -3649,7 +3489,16 @@ func _on_city_view_hovered(world: Vector2, screen_position: Vector2) -> void:
 	if transit_tool.drawing:
 		transit_tool.hover(world)
 		return
+	if map_view._drawing_roads():
+		road_draw.hover(region, world, _city_view_tolerance_km(world))
+		return
 	_on_area_hovered(levels.area_at(world), screen_position)
+
+
+## The road tool's snapping reach in the tilted view: 14 px on the ground.
+func _city_view_tolerance_km(world: Vector2) -> float:
+	var screen: Vector2 = city_view.screen_of(world)
+	return maxf(0.005, city_view.world_at(screen + Vector2(14, 0)).distance_to(world))
 
 
 ## Q/E turn the 2D map and Home faces north again (the 3D view handles its own).

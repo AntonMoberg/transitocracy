@@ -14,7 +14,7 @@ signal local_street_selected(neighborhood_id: int, edge_id: int)
 signal road_node_clicked(node_id: int)
 signal road_link_clicked(link_id: int, world_position: Vector2)
 signal road_empty_clicked(world_position: Vector2)
-signal road_empty_double_clicked(world_position: Vector2)
+signal road_draw_clicked(world_position: Vector2)
 signal road_cancel_requested
 signal jurisdiction_selected(jurisdiction_id: int)
 signal overlay_changed(layer: String, enabled: bool)
@@ -78,15 +78,11 @@ var detail_level: String = "Neighborhood"
 var road_tool: String = "Inspect"
 var road_draw_mode: String = RoadRouteBuilder.STRAIGHT
 var road_snap_enabled: bool = false
-var road_length_snap_enabled: bool = false
+var road_draw # RoadDrawTool, shared with main
 var selected_road_link_id: int = -1
 var selected_local_street := Vector2i(-1, -1)
-var preview_start_node: int = -1
-var preview_start_position: Vector2 = Vector2.INF
 var planning_preview_start: Vector2 = Vector2.INF
 var planning_preview_kind: String = ""
-var preview_waypoints: PackedVector2Array = PackedVector2Array()
-var preview_frozen_route: PackedVector2Array = PackedVector2Array()
 var road_preview: Dictionary = {}
 var hover_world_position: Vector2 = Vector2.ZERO
 var selected_hour: int = 8
@@ -416,10 +412,6 @@ func set_region(new_region) -> void:
 	selected_id = -1
 	selected_candidate_id = -1
 	selected_road_link_id = -1
-	preview_start_node = -1
-	preview_start_position = Vector2.INF
-	preview_waypoints.clear()
-	preview_frozen_route.clear()
 	road_preview.clear()
 	hovered_id = -1
 	zoom = 1.0
@@ -645,19 +637,23 @@ func set_road_tool(tool_name: String) -> void:
 	refresh_dynamic()
 
 
-func set_road_input_mode(mode: String, snap_enabled: bool, length_snap_enabled: bool = false) -> void:
+func set_road_input_mode(mode: String, snap_enabled: bool) -> void:
 	road_draw_mode = mode
 	road_snap_enabled = snap_enabled
-	road_length_snap_enabled = length_snap_enabled
 	refresh_dynamic()
 
 
-func set_road_preview(start_node: int, waypoints: PackedVector2Array, preview: Dictionary, start_position:Vector2=Vector2.INF) -> void:
-	preview_start_node = start_node
-	preview_start_position=start_position
-	preview_waypoints = waypoints
+## How far from the cursor the road tool joins roads and junctions.
+func road_snap_tolerance_km() -> float:
+	return 14.0 / maxf(0.001, _map_scale() * view_zoom)
+
+
+func _drawing_roads() -> bool:
+	return map_mode == "Roads" and road_tool in ["Arterial", "Highway"] and road_draw != null
+
+
+func set_road_preview(_start_node: int, _waypoints: PackedVector2Array, preview: Dictionary, _start_position: Vector2 = Vector2.INF) -> void:
 	road_preview = preview
-	preview_frozen_route = RoadPlanner.frozen_multi_curve(region, start_node, waypoints, road_tool) if region != null and start_node >= 0 and road_draw_mode == RoadRouteBuilder.MULTIPOINT else PackedVector2Array()
 	refresh_dynamic()
 
 
@@ -1939,65 +1935,59 @@ func _draw_road_preview(pen) -> void:
 		var guide_color: Color = Color("9fc7f0") if planning_preview_kind == "Rail corridor" else Color("ecc679")
 		pen.draw_circle(_world_to_screen(planning_preview_start), 5.0, guide_color)
 		pen.draw_dashed_line(_world_to_screen(planning_preview_start), _world_to_screen(hover_world_position), guide_color, 2.0, 7.0, true)
-	if preview_start_node >= 0 or preview_start_position.is_finite():
-		var start:Vector2=region.road_nodes[preview_start_node].position_km if preview_start_node>=0 else preview_start_position
-		var points: PackedVector2Array = road_preview["points"] if road_preview.get("ok", false) else PackedVector2Array([start])
-		if not road_preview.get("ok", false):
-			var multi_curve: bool = road_draw_mode == RoadRouteBuilder.MULTIPOINT
-			var awaiting_guide: bool = multi_curve and preview_waypoints.size() % 2 == 0
-			if multi_curve and not preview_frozen_route.is_empty():
-				points = preview_frozen_route
-			var snap_guide: Dictionary = RoadPlanner.snap_guidance(region, preview_start_node, preview_waypoints, hover_world_position, road_tool, road_draw_mode, road_snap_enabled, road_length_snap_enabled) if preview_start_node>=0 and (road_snap_enabled or road_length_snap_enabled) else {}
-			var ghost: Vector2 = snap_guide.get("position", hover_world_position)
-			var guide_origin: Vector2 = preview_waypoints[-1] if not preview_waypoints.is_empty() else start
-			var ray: Vector2 = ghost - guide_origin
-			if ray.length() > 0.001:
-				pen.draw_dashed_line(_world_to_screen(guide_origin), _world_to_screen(ghost), Color("a9d4ee", 0.6), 1.0, 6.0, true)
-				if not snap_guide.is_empty():
-					if road_snap_enabled and snap_guide["has_reference"] and (preview_waypoints.is_empty() or multi_curve):
-						var reference: Vector2 = snap_guide["reference"]
-						pen.draw_line(_world_to_screen(guide_origin - reference * 0.12), _world_to_screen(guide_origin), Color("85d4ff"), 3.0, true)
-					pen.draw_string(get_theme_default_font(), _world_to_screen(ghost) + Vector2(10, -8), snap_guide["label"], HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("d1eaff"))
-			if (multi_curve and not awaiting_guide) or (road_draw_mode == RoadRouteBuilder.CURVED and not preview_waypoints.is_empty()):
-				var curved: PackedVector2Array
-				if preview_start_node<0:
-					curved=RoadRouteBuilder.build_player(region,start,ghost,road_tool,preview_waypoints,road_draw_mode)
-				else:
-					curved=RoadPlanner.multi_curve_preview(region,preview_start_node,preview_waypoints,ghost,road_tool,preview_frozen_route) if multi_curve else RoadPlanner.player_route(region,preview_start_node,ghost,road_tool,preview_waypoints,road_draw_mode)
-				if not curved.is_empty():
-					points = curved
-				elif not multi_curve:
-					points.append_array(preview_waypoints)
-					points.append(ghost)
-			elif not multi_curve:
-				points.append(ghost)
-		var preview_lanes: int = int(road_preview.get("lanes", 2 if road_tool == "Highway" else 1))
-		if road_preview.has("build_plan"):
-			for reused in road_preview.build_plan.reused_intervals:
-				pen.draw_polyline(_screen_polyline(reused.points),Color("91c9ac",.8),4.0,true)
-			for work in road_preview.build_plan.work:
-				_draw_dashed_road(pen,_screen_polyline(work.points),preview_lanes,work.road_class,Color("f4dd91"))
-			for action in road_preview.build_plan.junction_actions:
-				for node in road_preview.build_plan.nodes:
-					if node.id==action.node_id: pen.draw_arc(_world_to_screen(node.point),7.0,0,TAU,24,Color("f4dd91"),2.0,true)
-		else:
-			_draw_dashed_road(pen, _screen_polyline(points), preview_lanes, road_tool, Color("f4dd91"))
-		for span in road_preview.get("terrain_impact", {}).get("spans", []):
-			var color: Color = Color("8ed6e8") if span["kind"] == "Bridge" else (Color("bd9ee9") if span["kind"] == "Tunnel" else Color("e7b984"))
-			pen.draw_polyline(_screen_polyline(span["points"]), color, 5.0, true)
-		if road_draw_mode == RoadRouteBuilder.MULTIPOINT and not road_preview.get("ok", false):
-			for index in range(preview_waypoints.size()):
-				pen.draw_circle(_world_to_screen(preview_waypoints[index]), 4.0, Color("85d4ff") if index % 2 == 0 else Color("f4dd91"))
-		for crossing in road_preview.get("crossings", []):
-			var screen_point: Vector2 = _world_to_screen(crossing["point"])
-			pen.draw_circle(screen_point, 8.0, Color("20354b"))
-			pen.draw_string(get_theme_default_font(), screen_point + Vector2(12, 4), "Above" if crossing["above"] else "Below", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("fff0b0"))
+	if _drawing_roads():
+		_draw_road_draft(pen)
 	elif road_preview.get("ok", false) and road_preview.get("kind", "") == "Highway exit":
 		pen.draw_arc(_world_to_screen(road_preview["position_km"]), 10.0, 0.0, TAU, 24, Color("f4dd91"), 2.0, true)
 	elif road_preview.get("ok", false) and road_preview.get("kind", "") == "Demolish":
 		for link in region.road_links:
 			if link.id == road_preview["target_link_id"]:
 				_draw_dashed_road(pen, _screen_polyline(link.points), link.lanes_per_direction, link.road_class, Color("f06464"))
+
+
+## The road being drawn: queued segments, the ghost under the cursor with its
+## length and estimated cost, and the junction or road it would join.
+func _draw_road_draft(pen) -> void:
+	var font := get_theme_default_font()
+	var lanes: int = 2 if road_draw.road_class == "Highway" else 1
+	for segment in road_draw.sent + road_draw.pending:
+		_draw_dashed_road(pen, _screen_polyline(segment.points), lanes, segment.road_class, Color("f0b85a"))
+	var ghost: Dictionary = road_draw.ghost
+	if road_draw.active:
+		pen.draw_circle(_world_to_screen(road_draw.start), 5.0, Color("26363c"))
+		pen.draw_circle(_world_to_screen(road_draw.start), 3.5, Color.WHITE)
+	if road_draw.guide != Vector2.INF:
+		pen.draw_dashed_line(_world_to_screen(road_draw.start), _world_to_screen(road_draw.guide), Color("85d4ff", 0.8), 1.5, 6.0, true)
+		pen.draw_circle(_world_to_screen(road_draw.guide), 4.0, Color("85d4ff"))
+	if ghost.is_empty():
+		return
+	var color: Color = Color("7fd0a8") if ghost.ok else Color("e86a5f")
+	var points: PackedVector2Array = ghost.points
+	if points.size() >= 2:
+		if ghost.get("guide_only", false):
+			pen.draw_dashed_line(_world_to_screen(points[0]), _world_to_screen(points[-1]), Color("85d4ff", 0.8), 1.5, 6.0, true)
+		else:
+			pen.draw_polyline(_screen_polyline(points), Color(color, 0.85), maxf(4.0, _road_outer_half_width(lanes, road_draw.road_class) * 2.0), true)
+	var cursor: Vector2 = _world_to_screen(ghost.cursor)
+	match String(ghost.snap):
+		"node":
+			pen.draw_arc(cursor, 8.0, 0.0, TAU, 24, Color("26363c"), 3.0, true)
+			pen.draw_arc(cursor, 8.0, 0.0, TAU, 24, color, 2.0, true)
+		"road":
+			pen.draw_circle(cursor, 5.0, color)
+		"guide":
+			var origin: Vector2 = road_draw.guide if road_draw.guide != Vector2.INF else road_draw.start
+			var axis: Vector2 = (ghost.cursor - origin).normalized()
+			pen.draw_dashed_line(_world_to_screen(origin - axis * 0.3), _world_to_screen(ghost.cursor + axis * 0.3), Color("85d4ff", 0.55), 1.0, 5.0, true)
+			pen.draw_circle(cursor, 3.0, color)
+		_:
+			pen.draw_circle(cursor, 3.0, color)
+	var label: String = String(ghost.get("label", ""))
+	if not label.is_empty():
+		var label_size: Vector2 = font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, 13)
+		var corner: Vector2 = cursor + Vector2(14, -26)
+		pen.draw_rect(Rect2(corner - Vector2(6, 2), label_size + Vector2(12, 8)), Color("26363c", 0.88))
+		pen.draw_string(font, corner + Vector2(0, label_size.y - 2), label, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color.WHITE if ghost.ok else Color("ffb4ab"))
 
 
 func _draw_road_corridors(pen) -> void:
@@ -3353,6 +3343,12 @@ func _gui_input(event: InputEvent) -> void:
 					pointer_double_clicked = false
 					accept_event()
 					return
+				if pointer_down and not pointer_dragged and _drawing_roads():
+					road_draw_clicked.emit(_screen_to_world(mouse_button.position))
+					pointer_down = false
+					pointer_double_clicked = false
+					accept_event()
+					return
 				if pointer_down and not pointer_dragged:
 					if pointer_double_clicked and area_resolver.is_valid() and (map_mode != "Roads" or road_tool == "Inspect"):
 						var activated: int = area_resolver.call(_screen_to_world(mouse_button.position))
@@ -3401,10 +3397,7 @@ func _gui_input(event: InputEvent) -> void:
 							if road_area_id >= 0:
 								jurisdiction_selected.emit(road_area_id)
 							else:
-								if pointer_double_clicked and road_tool in ["Arterial", "Highway"]:
-									road_empty_double_clicked.emit(_screen_to_world(mouse_button.position))
-								else:
-									road_empty_clicked.emit(_screen_to_world(mouse_button.position))
+								road_empty_clicked.emit(_screen_to_world(mouse_button.position))
 					else:
 						var neighborhood_id: int = _hit_test(mouse_button.position)
 						if neighborhood_id >= 0:
@@ -3456,7 +3449,10 @@ func _gui_input(event: InputEvent) -> void:
 			if new_hover != hovered_id:
 				hovered_id = new_hover
 				refresh_dynamic()
-			elif preview_start_node >= 0 or preview_start_position.is_finite() or planning_preview_start.is_finite():
+			elif _drawing_roads() and region != null:
+				road_draw.hover(region, hover_world_position, road_snap_tolerance_km())
+				refresh_dynamic()
+			elif planning_preview_start.is_finite():
 				refresh_dynamic()
 
 

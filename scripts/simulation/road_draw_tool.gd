@@ -1,0 +1,239 @@
+extends RefCounted
+## Continuous road drawing: click a road or junction to start, then click each
+## next point. Every click queues one segment for construction at once and the
+## road carries on from that point until Esc or a right click ends it. The
+## ghost under the cursor is plain geometry so it follows the mouse; costs,
+## land and joins are settled by the background builder when the segment is
+## queued (RoadRebuild "road_segments").
+
+const Roads = preload("res://scripts/simulation/road_link_data.gd")
+const Builder = preload("res://scripts/simulation/road_route_builder.gd")
+const Topology = preload("res://scripts/simulation/road_topology.gd")
+
+const STRAIGHT := Builder.STRAIGHT
+const CURVED := Builder.CURVED
+const ANGLE_STEP := PI / 12.0 # 15° guides, as in city builders
+const ANGLE_MAGNET := 0.07 # within ~4° of a guide the cursor locks onto it
+const MIN_LENGTH_KM := 0.1
+const SAME_POINT_KM := 0.002
+
+var road_class: String = Roads.ARTERIAL
+var mode: String = STRAIGHT
+var snapping := true
+var active := false # a start point is placed
+var start := Vector2.INF
+var start_node := -1 # existing road node the chain starts from, if any
+var start_direction := Vector2.ZERO # heading the last placed segment ended with
+var guide := Vector2.INF # curve control point, curved mode only
+var pending: Array = [] # placed segments not yet handed to the builder
+var sent: Array = [] # segments the builder is working on
+var ghost: Dictionary = {}
+
+var _boxes_revision := -1
+var _boxes: Array = [] # [link index, Rect2] for links the tool may join
+
+
+func reset() -> void:
+	active = false
+	start = Vector2.INF
+	start_node = -1
+	start_direction = Vector2.ZERO
+	guide = Vector2.INF
+	ghost = {}
+
+
+## Esc: drop the curve guide first, then stop drawing.
+func back() -> void:
+	if guide != Vector2.INF:
+		guide = Vector2.INF
+	else:
+		reset()
+
+
+func take_pending() -> Array:
+	var segments: Array = pending
+	pending = []
+	sent.append_array(segments)
+	return segments
+
+
+func finish_sent() -> void:
+	sent.clear()
+
+
+## Ends of placed segments still waiting for construction, so the next road
+## can join them before they exist in the network.
+func waiting_ends() -> PackedVector2Array:
+	var ends := PackedVector2Array()
+	for segment in pending + sent:
+		ends.append(segment.start)
+		ends.append(segment.end)
+	return ends
+
+
+## The point the cursor joins: an existing junction, a placed end, a point on
+## a road, or free land (with 15° guides relative to the previous segment).
+func snap(region, world: Vector2, tolerance_km: float) -> Dictionary:
+	var best: Dictionary = {"position": world, "kind": "free", "node": -1, "link_id": -1}
+	var best_distance: float = tolerance_km * 1.25 # junctions pull a bit harder than road sides
+	for node in region.road_nodes:
+		if node.is_urban_street or node.position_km.distance_to(world) >= best_distance:
+			continue
+		best_distance = node.position_km.distance_to(world)
+		best = {"position": node.position_km, "kind": "node", "node": node.id, "link_id": -1}
+	for point in waiting_ends():
+		if point.distance_to(world) < best_distance:
+			best_distance = point.distance_to(world)
+			best = {"position": point, "kind": "node", "node": -1, "link_id": -1}
+	if best.kind != "free":
+		return best
+	_refresh_boxes(region)
+	best_distance = tolerance_km
+	for entry in _boxes:
+		if not entry[1].grow(tolerance_km).has_point(world):
+			continue
+		var link = region.road_links[entry[0]]
+		var near: Dictionary = Topology.project(link.points, world)
+		if near.distance < best_distance:
+			best_distance = near.distance
+			best = {"position": near.point, "kind": "road", "node": -1, "link_id": link.id}
+	if best.kind != "free" or not active or not snapping:
+		return best
+	var delta: Vector2 = world - _origin()
+	if delta.length() < 0.001:
+		return best
+	var axis: Vector2 = start_direction if start_direction != Vector2.ZERO else Vector2.RIGHT
+	var relative: float = axis.angle_to(delta)
+	var snapped: float = roundf(relative / ANGLE_STEP) * ANGLE_STEP
+	if absf(relative - snapped) < ANGLE_MAGNET:
+		best.position = _origin() + axis.rotated(snapped) * delta.length()
+		best.kind = "guide"
+		best["angle_deg"] = roundi(rad_to_deg(snapped))
+	return best
+
+
+## Recompute the ghost for the cursor. Cheap enough to run on every mouse move.
+func hover(region, world: Vector2, tolerance_km: float) -> Dictionary:
+	var target: Dictionary = snap(region, world, tolerance_km)
+	ghost = {"cursor": target.position, "snap": target.kind, "ok": false, "points": PackedVector2Array(), "label": "", "reason": ""}
+	if target.has("angle_deg"):
+		ghost["angle_deg"] = target.angle_deg
+	if not active:
+		ghost.ok = target.kind in ["node", "road"]
+		ghost.reason = "" if ghost.ok else "Start on a road or junction."
+		ghost.label = "Click to start" if ghost.ok else ghost.reason
+		return ghost
+	if mode == CURVED and guide == Vector2.INF:
+		ghost.points = PackedVector2Array([start, target.position])
+		ghost.ok = start.distance_to(target.position) >= 0.02
+		ghost.guide_only = true
+		ghost.label = "Click to bend the curve here"
+		return ghost
+	var end_node: int = target.node
+	var anchors := PackedVector2Array([guide]) if mode == CURVED else PackedVector2Array()
+	var start_tangent: Vector2 = Topology.continuation(region, start_node) if start_node >= 0 else Vector2.ZERO
+	var end_tangent: Vector2 = -Topology.continuation(region, end_node) if end_node >= 0 else Vector2.ZERO
+	if road_class == Roads.HIGHWAY:
+		start_tangent = Vector2.ZERO
+		end_tangent = Vector2.ZERO
+	var points: PackedVector2Array = Builder.build_player(region, start, target.position, road_class, anchors, mode, start_tangent, end_tangent)
+	if points.size() < 2:
+		points = PackedVector2Array([start, target.position]) if mode == STRAIGHT else _rough_curve(start, guide, target.position)
+		ghost.points = points
+		ghost.reason = "Too short." if start.distance_to(target.position) < MIN_LENGTH_KM else "Keep the road on land."
+		ghost.label = ghost.reason
+		return ghost
+	ghost.points = points
+	var length: float = _length(points)
+	var lanes: int = 2 if road_class == Roads.HIGHWAY else 1
+	ghost["length_km"] = length
+	ghost["estimate"] = roundi(length * lanes * Roads.construction_cost(road_class))
+	ghost["end_node"] = end_node
+	if length < MIN_LENGTH_KM:
+		ghost.reason = "Too short."
+	elif road_class == Roads.HIGHWAY and target.kind == "free":
+		ghost.reason = "Finish the highway on a road or interchange."
+	elif start.distance_to(target.position) < SAME_POINT_KM:
+		ghost.reason = "Too short."
+	ghost.ok = ghost.reason.is_empty()
+	var angle: String = "  ·  %d°" % absi(int(ghost.angle_deg)) if ghost.has("angle_deg") and start_direction != Vector2.ZERO else ""
+	ghost.label = ghost.reason if not ghost.ok else "%d m%s  ·  ≈$%s" % [roundi(length * 1000.0), angle, _short_money(ghost.estimate)]
+	return ghost
+
+
+## A click: start the road, place the curve guide, or queue a segment and
+## carry on from its end. Returns {"kind": started|guide|segment|error, ...}.
+func click(region, world: Vector2, tolerance_km: float) -> Dictionary:
+	var target: Dictionary = snap(region, world, tolerance_km)
+	hover(region, world, tolerance_km)
+	if not active:
+		if not ghost.ok:
+			return {"kind": "error", "reason": ghost.reason}
+		active = true
+		start = target.position
+		start_node = target.node
+		start_direction = Topology.continuation(region, start_node) if start_node >= 0 else Vector2.ZERO
+		ghost = {}
+		return {"kind": "started"}
+	if mode == CURVED and guide == Vector2.INF:
+		if not ghost.ok:
+			return {"kind": "error", "reason": "Move the curve guide away from its start."}
+		guide = target.position
+		return {"kind": "guide"}
+	if not ghost.ok:
+		return {"kind": "error", "reason": ghost.reason}
+	var points: PackedVector2Array = ghost.points
+	var segment: Dictionary = {"start": start, "end": target.position, "guides": PackedVector2Array([guide]) if mode == CURVED else PackedVector2Array(),
+		"mode": mode, "road_class": road_class, "points": points, "estimate": int(ghost.estimate)}
+	pending.append(segment)
+	start_direction = (points[-1] - points[-2]).normalized()
+	if road_class == Roads.HIGHWAY:
+		reset()
+	else:
+		start = target.position
+		start_node = target.node
+		guide = Vector2.INF
+	ghost = {}
+	return {"kind": "segment", "segment": segment}
+
+
+func _origin() -> Vector2:
+	return guide if guide != Vector2.INF else start
+
+
+func _refresh_boxes(region) -> void:
+	if _boxes_revision == region.road_geometry_revision and _boxes.size() <= region.road_links.size():
+		return
+	_boxes_revision = region.road_geometry_revision
+	_boxes.clear()
+	for index in range(region.road_links.size()):
+		var link = region.road_links[index]
+		if link.managed_neighborhood_id >= 0 or link.points.size() < 2:
+			continue
+		var box := Rect2(link.points[0], Vector2.ZERO)
+		for point in link.points:
+			box = box.expand(point)
+		_boxes.append([index, box])
+
+
+static func _rough_curve(a: Vector2, control: Vector2, b: Vector2) -> PackedVector2Array:
+	var points := PackedVector2Array()
+	for step in range(17):
+		var t: float = float(step) / 16.0
+		points.append(a.lerp(control, t).lerp(control.lerp(b, t), t))
+	return points
+
+
+static func _length(points: PackedVector2Array) -> float:
+	var total := 0.0
+	for index in range(1, points.size()):
+		total += points[index - 1].distance_to(points[index])
+	return total
+
+
+static func _short_money(value: int) -> String:
+	if value >= 1000000:
+		return "%.1fM" % (value / 1000000.0)
+	if value >= 1000:
+		return "%dk" % roundi(value / 1000.0)
+	return str(value)

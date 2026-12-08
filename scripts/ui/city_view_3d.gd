@@ -80,6 +80,8 @@ var transit_key := 0
 var transit_node: Node3D
 var draft_key := 0
 var draft_node: Node3D
+var road_draft_key := 0
+var road_draft_node: Node3D
 var info_key := -1
 var info_node: Node3D
 var flow_key := -1
@@ -253,7 +255,7 @@ func clear() -> void:
 		chunk.node.queue_free()
 	chunks.clear()
 	pending.clear()
-	for node in [static_node, roads_node, transit_node, draft_node, street_node, labels_node, info_node, flow_node, traffic_node]:
+	for node in [static_node, roads_node, transit_node, draft_node, road_draft_node, street_node, labels_node, info_node, flow_node, traffic_node]:
 		if node != null:
 			node.queue_free()
 	street_node = null
@@ -265,6 +267,7 @@ func clear() -> void:
 	roads_node = null
 	transit_node = null
 	draft_node = null
+	road_draft_node = null
 	info_node = null
 	info_key = -1
 	flow_node = null
@@ -275,6 +278,7 @@ func clear() -> void:
 	roads_key = 0
 	transit_key = 0
 	draft_key = 0
+	road_draft_key = 0
 	built_buildings = 0
 
 
@@ -466,8 +470,10 @@ func _process(delta: float) -> void:
 		line_scale_step = step
 		transit_key = key
 		draft_key = 0
+		road_draft_key = 0
 		_replace("transit_node", _build_transit(host.region))
 	_sync_draft()
+	_sync_road_draft()
 	if map != null and map.info_revision != info_key:
 		info_key = map.info_revision
 		_replace("info_node", _build_info(map.info_overlay))
@@ -1269,6 +1275,65 @@ func _sync_draft() -> void:
 			_disc(marks, hover, 6.0 * scale, 2.3 * scale, Color.WHITE)
 		_add_mesh(node, marks, "transit")
 	_replace("draft_node", node)
+
+
+## Roads under construction, and the road being drawn: its queued segments
+## and the ghost under the cursor (green, or red where it cannot be built).
+func _sync_road_draft() -> void:
+	if map == null or host == null or host.region == null:
+		return
+	var region = host.region
+	var tool = map.road_draw if map._drawing_roads() else null
+	var ghost: Dictionary = tool.ghost if tool != null else {}
+	var key: int = hash([region.road_projects.size(), region.road_geometry_revision, line_scale_step,
+		tool.pending.size() if tool != null else -1, tool.sent.size() if tool != null else -1,
+		ghost.get("points", PackedVector2Array()), ghost.get("ok", false), tool.start if tool != null else Vector2.INF,
+		tool.guide if tool != null else Vector2.INF])
+	if key == road_draft_key:
+		return
+	road_draft_key = key
+	var node := Node3D.new()
+	node.name = "RoadDraft"
+	var batch := Batch.new()
+	var scale: float = _line_scale()
+	for project in region.road_projects:
+		if project.kind != "New road" or project.points.size() < 2:
+			continue
+		var width: float = 18.0 if project.road_class == Roads.HIGHWAY else 12.0
+		_ribbon(batch, project.points, width, 0.6, Color("c9a46a"))
+		_dashes(batch, project.points, maxf(2.0, width * 0.2), 0.8, Color("f0d38d"), 14.0 * scale)
+	if tool != null:
+		var width: float = 18.0 if tool.road_class == Roads.HIGHWAY else 12.0
+		for segment in tool.sent + tool.pending:
+			_ribbon(batch, segment.points, width, 0.9, Color("f0b85a", 0.9))
+		var points: PackedVector2Array = ghost.get("points", PackedVector2Array())
+		if points.size() >= 2:
+			var color: Color = Color("7fd0a8") if ghost.get("ok", false) else Color("e86a5f")
+			_ribbon(batch, points, 4.0 * scale if ghost.get("guide_only", false) else width, 1.2, color)
+		if tool.active:
+			_disc(batch, tool.start, 9.0 * scale, 1.4, Color("26363c"))
+			_disc(batch, tool.start, 6.0 * scale, 1.5, Color.WHITE)
+		if tool.guide != Vector2.INF:
+			_disc(batch, tool.guide, 6.0 * scale, 1.5, Color("85d4ff"))
+		if ghost.has("cursor"):
+			_disc(batch, ghost.cursor, 7.0 * scale, 1.6, Color("7fd0a8") if ghost.get("ok", false) else Color("e86a5f"))
+	_add_mesh(node, batch, "transit")
+	_replace("road_draft_node", node)
+
+
+## Short centre-line dashes along a path, every `spacing_m` metres.
+func _dashes(batch: Batch, path: PackedVector2Array, width_m: float, height: float, color: Color, spacing_m: float) -> void:
+	var travelled := 0.0
+	for index in range(1, path.size()):
+		var a: Vector2 = path[index - 1]
+		var b: Vector2 = path[index]
+		var length_m: float = a.distance_to(b) * 1000.0
+		var offset: float = fmod(spacing_m - fmod(travelled, spacing_m), spacing_m)
+		while offset < length_m:
+			var dash_end: float = minf(length_m, offset + spacing_m * 0.5)
+			_ribbon(batch, PackedVector2Array([a.lerp(b, offset / length_m), a.lerp(b, dash_end / length_m)]), width_m, height, color, PackedFloat32Array(), false)
+			offset += spacing_m
+		travelled += length_m
 
 
 ## 1 up close; doubles with each doubling of camera distance past 2 km.

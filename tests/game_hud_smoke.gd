@@ -49,9 +49,9 @@ func _run() -> void:
 	hud.section_buttons.Roads.pressed.emit()
 	hud.tool_buttons[2].pressed.emit()
 	_check(map.road_tool=="Highway" and main.road_tool_selector.selected==2,"Highway palette is not wired")
-	main.road_start_node = 0
+	main.road_draw.active = true
 	main._dismiss_hud()
-	_check(main.road_start_node==-1 and hud.section=="Roads","Escape must cancel the unfinished route before closing its tools")
+	_check(not main.road_draw.active and hud.section=="Roads","Escape must stop the road being drawn before closing its tools")
 	main._dismiss_hud()
 	hud.section_buttons.Planning.pressed.emit()
 	hud.tool_buttons[5].pressed.emit()

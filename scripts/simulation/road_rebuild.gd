@@ -55,6 +55,8 @@ static func edit(source_region, previous_state, unix_seconds:int, previous_flow,
 	var new_district:=false
 	if request.kind=="parks":
 		outcome=load("res://scripts/simulation/municipal_parks.gd").commit(region,request.preview)
+	elif request.kind=="road_segments":
+		outcome=_build_segments(region,request.segments,request.day_key)
 	elif request.kind=="approvals":
 		var approved:=0
 		var reason:=""
@@ -78,7 +80,7 @@ static func edit(source_region, previous_state, unix_seconds:int, previous_flow,
 	else:
 		var planner=preload("res://scripts/simulation/road_planner.gd")
 		outcome=planner.demolish(region,request.preview.target_link_id) if request.preview.get("kind","")==planner.DEMOLISH else planner.commit(region,request.preview,request.day_key)
-	if not outcome.get("ok",false): return {"edit_failed":true,"reason":outcome.get("reason","Edit failed."),"edit_kind":request.kind}
+	if not outcome.get("ok",false): return {"edit_failed":true,"edit_outcome":outcome,"reason":outcome.get("reason","Edit failed."),"edit_kind":request.kind}
 	var edit_us:=Time.get_ticks_usec()-start
 	var is_approval: bool = request.kind in ["approval", "approvals"]
 	var result:=build(region,previous_state,unix_seconds,cities,previous_flow,new_district,true,not is_approval and request.kind!="parks",request.kind=="parks")
@@ -113,3 +115,30 @@ static func _can_reuse_empty_district_flow(region, previous_state, previous_flow
 		if previous_state.link_ids[link_index] != region.road_links[link_index].id:
 			return false
 	return true
+
+
+## Segments drawn with the road tool, in click order. Each joins the junction
+## or road under its ends, including ends of segments queued just before it.
+static func _build_segments(region,segments:Array,day_key:int) -> Dictionary:
+	var planner=preload("res://scripts/simulation/road_planner.gd")
+	var built:=0
+	var cost:=0
+	var failures:=[]
+	for segment in segments:
+		var from:int=_node_at(region,segment.start)
+		var to:int=_node_at(region,segment.end)
+		var preview:Dictionary=planner.link_preview(region,from,to,segment.road_class,segment.guides,day_key,segment.mode,segment.end,{},segment.start)
+		var result:Dictionary=planner.commit(region,preview,day_key) if preview.get("ok",false) else preview
+		if result.get("ok",false):
+			built+=1
+			cost+=int(preview.cost)
+		else:
+			failures.append({"segment":segment,"reason":result.get("reason","This road cannot be built here.")})
+	var reason:String=failures[0].reason if not failures.is_empty() else ""
+	return {"ok":built>0,"reason":reason,"built":built,"cost":cost,"failures":failures}
+
+
+static func _node_at(region,point:Vector2) -> int:
+	for node in region.road_nodes:
+		if not node.is_urban_street and node.position_km.distance_to(point)<0.002: return node.id
+	return -1

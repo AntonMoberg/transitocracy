@@ -179,6 +179,30 @@ static func _copy_region(source):
 		j.daily_transit_expense = original.daily_transit_expense
 		j.last_fiscal_change = original.last_fiscal_change
 		copy.jurisdictions.append(j)
+	_copy_road_network(source, copy)
+	copy.road_projects = []
+	for original in source.road_projects:
+		copy.road_projects.append(_copy_value(original))
+	return copy
+
+
+## A scratch region for road previews: its road nodes and links are private
+## copies, everything else is shared with the source and must only be read.
+## Copying the whole region took about 0.35 s per preview.
+static func copy_roads(source):
+	var copy = RegionData.new()
+	for property in source.get_property_list():
+		if int(property["usage"]) & PROPERTY_USAGE_SCRIPT_VARIABLE:
+			copy.set(property["name"], source.get(property["name"]))
+	copy.road_nodes = []
+	copy.road_links = []
+	_copy_road_network(source, copy)
+	for cache in ["street_spatial_cache", "road_corridor_cache", "urban_route_cache", "urban_valid_junction_cache"]:
+		copy.set(cache, {})
+	return copy
+
+
+static func _copy_road_network(source, copy) -> void:
 	for original in source.road_nodes:
 		var node = RoadNodeData.new()
 		node.id = original.id
@@ -217,10 +241,6 @@ static func _copy_region(source):
 		link.border_city_ids = original.border_city_ids
 		link.border_seam_key = original.border_seam_key
 		copy.road_links.append(link)
-	copy.road_projects = []
-	for original in source.road_projects:
-		copy.road_projects.append(_copy_value(original))
-	return copy
 
 
 static func release_retired_data(payload: Dictionary) -> void:
