@@ -29,6 +29,8 @@ const MIN_AREA_KM2 = 0.06
 const MAX_AREA_KM2 = 6.0
 const SIMPLIFY_KM = 0.02
 
+const POCKET_LEFT_OPEN = -2
+
 const OPEN = 0
 const ACCESS_ROAD = 1
 const HIGHWAY = 2
@@ -218,6 +220,43 @@ static func preview_enclosed(region, city_id: int, roads: Array) -> Array[Dictio
 		if area["qualifies"] and not before.has(area["key"]):
 			found.append(area)
 	return found
+
+
+## Land that arterials and collectors under construction will enclose once
+## they open: [{city_id, polygon, area_km2, open_day_key}]. Cached until the
+## projects or the network change. The analysis takes a tenth of a second, so
+## the background workers refresh it and the map reads it with refresh off
+## (getting the last plots, possibly a day old).
+static func pending_road_plots(region, refresh: bool = true) -> Array:
+	var roads_by_city: Dictionary = {}
+	var opening_by_city: Dictionary = {}
+	var ids: Array = []
+	for project in region.road_projects:
+		if project.kind != "New road" or project.road_class not in [Roads.ARTERIAL, Roads.COLLECTOR] or project.points.size() < 2:
+			continue
+		var city_id: int = region.city_id_at_point(project.points[project.points.size() / 2])
+		if city_id < 0:
+			city_id = region.city_id_at_point(project.points[0])
+		if city_id < 0:
+			continue
+		ids.append(project.id)
+		if not roads_by_city.has(city_id):
+			roads_by_city[city_id] = []
+			opening_by_city[city_id] = 0
+		roads_by_city[city_id].append(project.points)
+		opening_by_city[city_id] = maxi(int(opening_by_city[city_id]), project.open_day_key)
+	var key: int = hash([ids, region.road_geometry_revision, region.road_links.size(), region.neighborhoods.size()])
+	var cached = region.development_area_cache.get("pending_plots")
+	if cached is Dictionary and (int(cached["key"]) == key or not refresh):
+		return cached["plots"] if not ids.is_empty() else []
+	if not refresh:
+		return []
+	var plots: Array = []
+	for city_id in roads_by_city:
+		for area in preview_enclosed(region, city_id, roads_by_city[city_id]):
+			plots.append({"city_id": city_id, "polygon": area["polygon"], "area_km2": area["area_km2"], "open_day_key": opening_by_city[city_id]})
+	region.development_area_cache["pending_plots"] = {"key": key, "plots": plots}
+	return plots
 
 
 static func _rasterize(region, city_id: int, window: Rect2, extra_roads: Array = []) -> Dictionary:
@@ -425,6 +464,41 @@ static func _label_areas(grid: Dictionary) -> PackedInt32Array:
 				labels[next] = label
 				next_frontier.append(next)
 		frontier = next_frontier
+	# Pockets too narrow to seed an area (a strip between a new road and the
+	# town) become areas of their own when barriers close them in on every
+	# side, so the town grows up to its roads without leaving gaps. Open land
+	# that runs on past the window or into another area stays out.
+	for start in range(size):
+		if labels[start] >= 0 or kinds[start] != OPEN:
+			continue
+		labels[start] = count
+		queue.clear()
+		queue.append(start)
+		var enclosed := true
+		var cursor := 0
+		while cursor < queue.size():
+			var index: int = queue[cursor]
+			cursor += 1
+			var x: int = index % w
+			if x == 0 or x == w - 1 or index < w or index >= size - w:
+				enclosed = false
+			for next in [index - 1 if x > 0 else -1, index + 1 if x < w - 1 else -1, index - w, index + w]:
+				if next < 0 or next >= size:
+					continue
+				if kinds[next] == OUTSIDE or kinds[next] == OPEN and labels[next] >= 0 and labels[next] != count:
+					enclosed = false
+				if kinds[next] != OPEN or labels[next] >= 0:
+					continue
+				labels[next] = count
+				queue.append(next)
+		if enclosed and queue.size() * CELL_KM * CELL_KM >= MIN_AREA_KM2:
+			count += 1
+		else:
+			for index in queue:
+				labels[index] = POCKET_LEFT_OPEN
+	for index in range(size):
+		if labels[index] == POCKET_LEFT_OPEN:
+			labels[index] = -1
 	grid["label_count"] = count
 	return labels
 
@@ -491,9 +565,21 @@ static func _outline(region, city_id: int, grid: Dictionary, labels: PackedInt32
 	if best.size() < 3:
 		return best
 	var city = region.jurisdictions[region.city_jurisdiction_ids[city_id]]
-	if not _leaves_city(best, city):
-		return best
-	return _largest(Geometry2D.intersect_polygons(best, city.polygon_km))
+	if _leaves_city(best, city):
+		best = _largest(Geometry2D.intersect_polygons(best, city.polygon_km))
+	return _without_repeats(best)
+
+
+## Drop points within a metre of the one before: clipping leaves such pairs,
+## and they break triangulation at world coordinates.
+static func _without_repeats(polygon: PackedVector2Array) -> PackedVector2Array:
+	var result := PackedVector2Array()
+	for point in polygon:
+		if result.is_empty() or result[result.size() - 1].distance_to(point) > 0.001:
+			result.append(point)
+	while result.size() > 3 and result[0].distance_to(result[result.size() - 1]) <= 0.001:
+		result.remove_at(result.size() - 1)
+	return result if result.size() >= 3 else PackedVector2Array()
 
 
 static func _leaves_city(polygon: PackedVector2Array, city) -> bool:

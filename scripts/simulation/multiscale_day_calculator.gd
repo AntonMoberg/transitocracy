@@ -31,6 +31,7 @@ static func advance_day(region, day_key: int, previous_flow, previous_state) -> 
 		if not project_roads_changed:
 			refresh_city_ids = changed_city_ids
 		DevelopmentPlanner.refresh_candidates(region, refresh_city_ids)
+		preload("res://scripts/simulation/development_areas.gd").pending_road_plots(region) # for the map
 		region.city_od_candidates.clear()
 		AccessibilityCalculator.recalculate(region)
 	elif previous_flow != null and previous_state != null:

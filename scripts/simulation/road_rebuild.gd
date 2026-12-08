@@ -17,6 +17,7 @@ static func build(source_region, previous_state, unix_seconds: int, changed_city
 	stages_us["copy"] = Time.get_ticks_usec() - started
 	started = Time.get_ticks_usec()
 	if refresh_suggestions: DevelopmentPlanner.refresh_candidates(region, changed_city_ids)
+	preload("res://scripts/simulation/development_areas.gd").pending_road_plots(region) # for the map
 	stages_us["candidates"] = Time.get_ticks_usec() - started
 	started = Time.get_ticks_usec()
 	var reuse_flow: bool = new_district_only and _can_reuse_empty_district_flow(region, previous_state, previous_flow, unix_seconds)

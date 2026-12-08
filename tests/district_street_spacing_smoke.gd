@@ -66,8 +66,9 @@ func _run() -> void:
 						quit(1)
 						return
 			checked += 1
-	# Only enclosed land is suggested, so a fresh world has fewer districts.
-	if checked < 8:
+	# Only enclosed land is suggested, and gaps beside the town (too small to
+	# check here) take proposal slots first, so the sample is modest.
+	if checked < 6:
 		push_error("Expected a broad sample of new districts, got %d." % checked)
 		quit(1)
 		return

@@ -67,11 +67,21 @@ static func _city_proposals(region, city_id: int, rooted: PackedByteArray) -> Ar
 
 static func _plan_city(region, city_id: int, rooted: PackedByteArray) -> Array[Dictionary]:
 	var ranked: Array[Dictionary] = []
+	var keys: Dictionary = {}
 	for area in Areas.compute(region, city_id):
 		if not area["qualifies"]:
 			continue
 		var chart: Dictionary = area_chart(region, city_id, area)
 		for piece in split(area, chart):
+			# Pieces of two areas (a strip beside a road and the land past it)
+			# can share a chart tile. Areas come largest first, so the larger
+			# one keeps the plain key.
+			var base: String = piece["key"]
+			var repeat := 1
+			while keys.has(piece["key"]):
+				piece["key"] = "%s:%d" % [base, repeat]
+				repeat += 1
+			keys[piece["key"]] = true
 			piece["priority"] = _priority(region, city_id, piece)
 			ranked.append(piece)
 	ranked.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
@@ -197,7 +207,8 @@ static func split(area: Dictionary, chart: Dictionary) -> Array[Dictionary]:
 			break
 	var result: Array[Dictionary] = []
 	for piece in pieces:
-		if float(piece["area_km2"]) < Areas.MIN_AREA_KM2:
+		piece["polygon"] = Areas._without_repeats(piece["polygon"])
+		if float(piece["area_km2"]) < Areas.MIN_AREA_KM2 or piece["polygon"].size() < 3:
 			continue
 		piece["chart"] = chart
 		piece["area_key"] = area["key"]

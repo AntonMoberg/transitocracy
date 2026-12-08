@@ -42,7 +42,7 @@ func _run(seed_value: int) -> void:
 			if not neighborhood.initially_developed:
 				continue
 			var layout = neighborhood.street_layout
-			if layout == null or layout.blocks.is_empty() or Geometry2D.triangulate_polygon(layout.polygon).is_empty():
+			if layout == null or layout.blocks.is_empty() or Geometry2D.triangulate_polygon(_local(layout.polygon)).is_empty():
 				errors.append("seed %d: district %d of %s has no valid street layout" % [seed_value, neighborhood_id, region.cities[city_id].name])
 				continue
 			if rooted[neighborhood_id] == 0:
@@ -61,3 +61,12 @@ func _run(seed_value: int) -> void:
 ## Origin-shifted, so float32 coordinates near 1,200 km keep their precision.
 func _area(polygon: PackedVector2Array) -> float:
 	return preload("res://scripts/simulation/state_geography.gd").polygon_area(polygon)
+
+
+## Relative to the first point: float32 world coordinates (around 1,200 km)
+## are too coarse to triangulate metre-scale detail.
+func _local(polygon: PackedVector2Array) -> PackedVector2Array:
+	var result := PackedVector2Array()
+	for point in polygon:
+		result.append(point - polygon[0])
+	return result

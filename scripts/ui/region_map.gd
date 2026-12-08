@@ -1100,6 +1100,7 @@ func _draw_dynamic_content(pen) -> void:
 	last_draw_stages_us["labels"] = Time.get_ticks_usec() - draw_started
 	_draw_jurisdiction_key(pen)
 	if map_mode == "Roads":
+		_draw_growth_plots(pen)
 		if road_tool != "Inspect":
 			_draw_road_nodes(pen)
 		_draw_road_preview(pen)
@@ -1892,6 +1893,11 @@ func get_road_traffic_metrics(link_index: int, link) -> Dictionary:
 ## to a road end, the town's street grid.
 const GUIDE_COLORS := {"angle": Color("85d4ff"), "extend": Color("9be7c4"), "square": Color("c7b3ff"), "grid": Color("f2d786")}
 const NODE_HINT_PX := 140.0
+const DevelopmentAreasScript = preload("res://scripts/simulation/development_areas.gd")
+const InfillDirectorScript = preload("res://scripts/simulation/infill_director.gd")
+var _growth_labels: Dictionary = {}
+var _growth_labels_day := -1
+var _growth_labels_count := -1
 const GUIDE_REACH_PX := 420.0
 
 
@@ -1930,6 +1936,57 @@ func _draw_road_nodes(pen) -> void:
 		pen.draw_circle(position_on_screen, radius, Color("f2d786") if node.is_interchange else Color("c8d5df"))
 		if node.is_interchange and not overview:
 			pen.draw_arc(position_on_screen, radius + 4.0, 0.0, TAU, 24, Color("f2d786", 0.8), 1.0, true)
+
+
+## Where the town will grow next, in the Roads view: land enclosed by roads
+## still under construction ("when the road opens"), and enclosed land whose
+## district starts after a countdown. Closes the loop from drawing a road to a
+## new district.
+func _draw_growth_plots(pen) -> void:
+	var font := get_theme_default_font()
+	for plot in DevelopmentAreasScript.pending_road_plots(region, false):
+		var days: int = maxi(0, int(plot.open_day_key) - region.current_day_key)
+		_draw_plot(pen, font, plot.polygon, "Road opens in %d day%s" % [days, "" if days == 1 else "s"] if days > 0 else "Road opening", Color("f2d786"), true)
+	var labels_key: int = hash([region.development_candidates.size(), region.infill_state, region.growth_paused])
+	if _growth_labels_day != region.current_day_key or _growth_labels_count != labels_key:
+		_growth_labels_day = region.current_day_key
+		_growth_labels_count = labels_key
+		_growth_labels.clear()
+	for candidate in region.development_candidates:
+		if int(candidate["neighborhood_id"]) >= 0 or not candidate.has("area_piece") or int(candidate["frontage_link_id"]) < 0:
+			continue
+		if not _growth_labels.has(candidate["key"]):
+			_growth_labels[candidate["key"]] = InfillDirectorScript.describe(region, candidate)
+		var label: String = _growth_labels[candidate["key"]]
+		if label.is_empty() or label == "Rejected":
+			continue
+		_draw_plot(pen, font, candidate["polygon"], label, Color("e4bd70"), false)
+
+
+func _draw_plot(pen, font, polygon_km: PackedVector2Array, label: String, tint: Color, dashed: bool) -> void:
+	var outline: PackedVector2Array = _screen_polyline(polygon_km)
+	if outline.size() < 3:
+		return
+	var box := Rect2(outline[0], Vector2.ZERO)
+	for point in outline:
+		box = box.expand(point)
+	if not box.intersects(Rect2(Vector2.ZERO, size)) or box.size.x < 10.0 and box.size.y < 10.0:
+		return
+	if not Geometry2D.triangulate_polygon(outline).is_empty():
+		pen.draw_colored_polygon(outline, Color(tint, 0.13))
+	var closed := outline.duplicate()
+	closed.append(outline[0])
+	if dashed:
+		for index in range(closed.size() - 1):
+			pen.draw_dashed_line(closed[index], closed[index + 1], Color(tint, 0.9), 1.5, 7.0, true)
+	else:
+		pen.draw_polyline(closed, Color(tint, 0.75), 1.5, true)
+	if box.size.x < 90.0 or box.size.y < 26.0:
+		return
+	var label_size: Vector2 = font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, 12)
+	var middle: Vector2 = box.get_center()
+	pen.draw_rect(Rect2(middle - label_size * 0.5 - Vector2(5, 3), label_size + Vector2(10, 6)), Color("26363c", 0.78))
+	pen.draw_string(font, middle + Vector2(-label_size.x * 0.5, label_size.y * 0.5 - 3), label, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, tint)
 
 
 ## While a road tool is active, junctions stay out of the way as in city

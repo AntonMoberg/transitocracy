@@ -6,6 +6,9 @@ const RegionGenerator = preload("res://scripts/simulation/region_generator.gd")
 const RoadNetworkGenerator = preload("res://scripts/simulation/road_network_generator.gd")
 const RoadDrawTool = preload("res://scripts/simulation/road_draw_tool.gd")
 const InfillSmoke = preload("res://tests/infill_growth_smoke.gd")
+const RoadProject = preload("res://scripts/simulation/road_project_data.gd")
+const Areas = preload("res://scripts/simulation/development_areas.gd")
+const Infill = preload("res://scripts/simulation/infill_director.gd")
 
 
 func _initialize() -> void:
@@ -72,6 +75,37 @@ func _initialize() -> void:
 		_fail("Highways do not frame land for districts.")
 		return
 	print("A drawn loop lights up %.2f km² with %d street lines (%.0f ms)." % [lit.area_km2, lit.lines.size(), ms])
+	# Placed: the loop is under construction and its land stays marked.
+	for index in range(4):
+		var project = RoadProject.new()
+		project.id = 900 + index
+		project.kind = RoadProject.NEW_LINK
+		project.road_class = "Arterial"
+		project.points = PackedVector2Array([corners[index], corners[(index + 1) % 4]])
+		project.open_day_key = region.current_day_key + 5
+		region.road_projects.append(project)
+	var plots: Array = Areas.pending_road_plots(region)
+	var marked := false
+	for plot in plots:
+		marked = marked or frame.grow(0.1).has_point(_middle(plot.polygon)) and int(plot.open_day_key) == region.current_day_key + 5
+	if not marked:
+		_fail("Land enclosed by roads under construction is not marked: %s" % [plots])
+		return
+	# Opened: the plot gives way to suggestions with a countdown.
+	region.road_projects.clear()
+	InfillSmoke._draw_loop(region, frame)
+	load("res://scripts/simulation/development_planner.gd").refresh_candidates(region)
+	if not Areas.pending_road_plots(region).is_empty():
+		_fail("Plots of opened roads are still marked as waiting for them.")
+		return
+	var counting := 0
+	for candidate in region.development_candidates:
+		if candidate.has("area_piece") and frame.grow(0.1).has_point(candidate["center_km"]) and Infill.describe(region, candidate).begins_with("Starts in"):
+			counting += 1
+	if counting == 0:
+		_fail("No suggestion inside the opened loop counts down.")
+		return
+	print("Under construction the land is marked; once open, %d suggestion(s) count down." % counting)
 	quit(0)
 
 
