@@ -14,19 +14,24 @@ const MERGE_KM = 0.0015 # junctions closer than this are the same place
 ## Buses prefer through streets a little, so lines don't zig-zag through blocks
 ## unless a stop asks for it.
 const CLASS_FACTOR = {Roads.LOCAL: 1.15}
+## Graph kinds: every street (buses) or arterials and collectors only (tram tracks).
+const ALL = "all"
+const MAIN = "main"
 
 
 ## The street graph of one city: {points, edges: [{a, b, path, length, cost}],
 ## adjacency: node -> [edge ids], cells: Vector2i -> [edge ids]}.
-static func graph(region, city_id: int) -> Dictionary:
+## kind MAIN leaves out local streets.
+static func graph(region, city_id: int, kind: String = ALL) -> Dictionary:
 	var key: int = _revision(region)
 	var cache: Dictionary = region.get_meta("transit_streets") if region.has_meta("transit_streets") else {}
 	if cache.get("key", -1) != key:
 		cache = {"key": key, "cities": {}}
 		region.set_meta("transit_streets", cache)
-	if not cache.cities.has(city_id):
-		cache.cities[city_id] = _build(region, city_id)
-	return cache.cities[city_id]
+	var cache_key: String = "%d:%s" % [city_id, kind]
+	if not cache.cities.has(cache_key):
+		cache.cities[cache_key] = _build(region, city_id, kind == MAIN)
+	return cache.cities[cache_key]
 
 
 static func _revision(region) -> int:
@@ -39,7 +44,7 @@ static func _revision(region) -> int:
 	return hash([region.road_geometry_revision, region.road_links.size(), region.neighborhoods.size(), phases, closed])
 
 
-static func _build(region, city_id: int) -> Dictionary:
+static func _build(region, city_id: int, main_only: bool = false) -> Dictionary:
 	var result := {"points": PackedVector2Array(), "edges": [], "adjacency": [], "cells": {}, "lookup": {}, "legs": {}}
 	for link in region.road_links:
 		if link.road_class == Roads.HIGHWAY or link.points.size() < 2:
@@ -55,6 +60,8 @@ static func _build(region, city_id: int) -> Dictionary:
 		var built: int = neighborhood.development_plan.completed_phase
 		for edge_id in range(layout.edges.size()):
 			if layout.phases[edge_id] > built or layout.closed_edges.has(edge_id):
+				continue
+			if main_only and layout.classes[edge_id] == Roads.LOCAL:
 				continue
 			var path: PackedVector2Array
 			if layout.edge_paths.has(edge_id):

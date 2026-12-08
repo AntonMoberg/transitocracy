@@ -3,6 +3,7 @@ extends Control
 signal section_selected(section: String)
 signal inspector_closed
 signal safe_area_changed(insets: Vector4)
+signal info_view_selected(view: String)
 
 const PAPER = Color("f7f8f3")
 const INK = Color("344957")
@@ -29,6 +30,10 @@ var undo_button: Button
 var breadcrumb: Control
 var minimap: Control
 var hover_card: Control
+## Info view toggles under the breadcrumb, with the active view's legend.
+var info_bar: VBoxContainer
+var info_buttons: Dictionary = {}
+var info_legend: VBoxContainer
 
 
 class Glyph extends Control:
@@ -247,6 +252,80 @@ func attach_navigation(crumbs: Control, overview: Control, card: Control) -> voi
 	_layout()
 
 
+## One toggle per info view (key hint in the tooltip); pressing the active one
+## turns it off. The legend of the active view sits underneath.
+func build_info_bar(views: Array, tips: Dictionary, keys: Array) -> void:
+	info_bar = VBoxContainer.new()
+	info_bar.name = "InfoViews"
+	info_bar.add_theme_constant_override("separation", 6)
+	info_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(info_bar)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 4)
+	info_bar.add_child(row)
+	for index in range(views.size()):
+		var view: String = views[index]
+		var button := Button.new()
+		button.text = view
+		button.toggle_mode = true
+		button.focus_mode = Control.FOCUS_NONE
+		button.tooltip_text = "%s  •  key %s" % [tips[view], OS.get_keycode_string(keys[index])]
+		button.add_theme_font_size_override("font_size", 13)
+		button.pressed.connect(func() -> void: info_view_selected.emit(view if button.button_pressed else ""))
+		row.add_child(button)
+		info_buttons[view] = button
+	var legend_panel := PanelContainer.new()
+	legend_panel.add_theme_stylebox_override("panel", style(PAPER, 8))
+	legend_panel.visible = false
+	info_bar.add_child(legend_panel)
+	info_legend = VBoxContainer.new()
+	info_legend.add_theme_constant_override("separation", 3)
+	legend_panel.add_child(info_legend)
+	info_bar.resized.connect(_layout)
+	_layout()
+
+
+## Mark the active view and show its legend ({title, entries: [[colour, text]], note}).
+func show_info_view(view: String, legend: Dictionary) -> void:
+	if info_bar == null:
+		return
+	for key in info_buttons:
+		info_buttons[key].set_pressed_no_signal(key == view)
+	for child in info_legend.get_children():
+		info_legend.remove_child(child)
+		child.queue_free()
+	info_legend.get_parent().visible = not view.is_empty() and not legend.is_empty()
+	if legend.is_empty():
+		return
+	var title := Label.new()
+	title.text = String(legend.title).to_upper()
+	title.add_theme_font_size_override("font_size", 11)
+	title.add_theme_color_override("font_color", ACCENT)
+	info_legend.add_child(title)
+	for entry in legend.entries:
+		var line := HBoxContainer.new()
+		line.add_theme_constant_override("separation", 6)
+		var swatch := ColorRect.new()
+		swatch.color = Color(entry[0], 1.0)
+		swatch.custom_minimum_size = Vector2(14, 14)
+		line.add_child(swatch)
+		var text := Label.new()
+		text.text = String(entry[1])
+		text.add_theme_font_size_override("font_size", 12)
+		line.add_child(text)
+		info_legend.add_child(line)
+	if not String(legend.get("note", "")).is_empty():
+		var note := Label.new()
+		note.text = legend.note
+		note.add_theme_font_size_override("font_size", 11)
+		note.add_theme_color_override("font_color", MUTED)
+		note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		note.custom_minimum_size.x = 180
+		info_legend.add_child(note)
+	info_legend.get_parent().reset_size()
+	info_bar.reset_size()
+
+
 ## Shows only the toolbar sections that belong to the current level.
 func set_sections(available: Array) -> void:
 	for key in section_buttons:
@@ -320,6 +399,9 @@ func _layout() -> void:
 	if breadcrumb != null:
 		breadcrumb.position = Vector2(12, 12)
 		top += breadcrumb.size.y + 8
+	if info_bar != null:
+		info_bar.position = Vector2(12, top)
+		info_bar.size = info_bar.get_combined_minimum_size()
 	if minimap != null:
 		minimap.position = Vector2(12, size.y - FOOTER_HEIGHT - 12 - minimap.size.y)
 		minimap.visible = section.is_empty() or section == "Menu"

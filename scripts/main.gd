@@ -39,6 +39,7 @@ const FocusMask = preload("res://scripts/ui/focus_mask.gd")
 const UndoStack = preload("res://scripts/game/undo_stack.gd")
 const UndoRebuild = preload("res://scripts/simulation/undo_rebuild.gd")
 const AreaSummaries = preload("res://scripts/game/area_summaries.gd")
+const InfoViews = preload("res://scripts/game/info_views.gd")
 const SummaryPanel = preload("res://scripts/ui/summary_panel.gd")
 const ModeChoice = preload("res://scripts/simulation/mode_choice.gd")
 const TransitTool = preload("res://scripts/game/transit_tool.gd")
@@ -102,6 +103,9 @@ var flow_timeline
 var levels
 var summaries
 var transit_tool
+## The active info view (InfoViews), and whether it switched the road traffic colours on.
+var info_view := ""
+var info_traffic_roads := false
 var city_view
 var view_toggle: Button
 var smoothed_day_rate := 0.0
@@ -403,6 +407,12 @@ func _input(event: InputEvent) -> void:
 			_set_speed(1)
 		KEY_3, KEY_KP_3:
 			_set_speed(2)
+		KEY_4, KEY_5, KEY_6, KEY_7, KEY_KP_4, KEY_KP_5, KEY_KP_6, KEY_KP_7:
+			var index: int = InfoViews.KEYS.find(key_event.keycode)
+			if index < 0:
+				index = [KEY_KP_4, KEY_KP_5, KEY_KP_6, KEY_KP_7].find(key_event.keycode)
+			var view: String = InfoViews.VIEWS[index]
+			set_info_view("" if view == info_view else view)
 		KEY_V:
 			if levels.level() == "City" and region != null:
 				set_3d_view(not city_view.visible)
@@ -457,6 +467,8 @@ func _build_interface() -> void:
 	minimap.point_chosen.connect(_on_minimap_point)
 	hover_card = HoverCard.new()
 	hud.attach_navigation(breadcrumb, minimap, hover_card)
+	hud.build_info_bar(InfoViews.VIEWS, InfoViews.TIPS, InfoViews.KEYS)
+	hud.info_view_selected.connect(set_info_view)
 	focus_mask = FocusMask.new()
 	focus_mask.map = map_view
 	map_view.add_child(focus_mask)
@@ -3147,6 +3159,7 @@ func _navigate_to(area_id: int, animate: bool = true) -> void:
 	if map_view.detail_level != _map_detail_level():
 		map_view.set_detail_level(_map_detail_level())
 	view_toggle.visible = levels.level() == "City"
+	refresh_info_view()
 	if city_view.visible:
 		if levels.level() == "City":
 			city_view.show_city(region.city_jurisdiction_ids.find(area_id), bounds.get_center(), maxf(bounds.size.x, bounds.size.y))
@@ -3314,6 +3327,7 @@ func _record_area_summaries() -> void:
 			summary_panel.show_area(selected_jurisdiction_id)
 		hover_card_area_id = -1
 		transit_tool.refresh_lines()
+		refresh_info_view()
 	last_day_traffic_profile = traffic_profile
 
 
@@ -3366,7 +3380,36 @@ func _on_transit_changed() -> void:
 	_discard_pending_day()
 	transit_tool.refresh_lines()
 	_refresh_fiscal_controls()
+	refresh_info_view()
 	map_view.queue_redraw()
+
+
+# --- Info views ---------------------------------------------------------------
+
+## Colour the current level's areas by one figure (InfoViews), or "" for none.
+## Traffic also colours the roads by how full they are.
+func set_info_view(view: String) -> void:
+	if view == info_view:
+		hud.show_info_view(info_view, map_view.info_overlay.get("legend", {}))
+		return
+	if info_view == InfoViews.TRAFFIC and info_traffic_roads:
+		map_view.set_overlay("Traffic", false)
+	info_traffic_roads = false
+	info_view = view
+	if view == InfoViews.TRAFFIC and not map_view.show_traffic_overlay:
+		map_view.set_overlay("Traffic", true)
+		info_traffic_roads = true
+	refresh_info_view()
+
+
+func refresh_info_view() -> void:
+	if map_view == null or hud == null:
+		return
+	var overlay: Dictionary = {}
+	if region != null and not info_view.is_empty():
+		overlay = InfoViews.build(info_view, region, summaries, levels.area_id, levels.children(levels.area_id))
+	map_view.set_info_overlay(overlay)
+	hud.show_info_view(info_view, overlay.get("legend", {}))
 
 
 # --- 3D city view -------------------------------------------------------------

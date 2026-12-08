@@ -1,0 +1,125 @@
+extends SceneTree
+## Tram and metro lines: trams lay track on main streets and share it, metro legs
+## run straight in tunnel or on viaduct (priced differently), metro can cross into a
+## neighboring city, and congestion slows buses most, trams a little, metro not at all.
+
+const RegionGenerator = preload("res://scripts/simulation/region_generator.gd")
+const RoadNetworkGenerator = preload("res://scripts/simulation/road_network_generator.gd")
+const AccessibilityCalculator = preload("res://scripts/simulation/accessibility_calculator.gd")
+const NeighborhoodDynamics = preload("res://scripts/simulation/neighborhood_dynamics.gd")
+const TripFlowCalculator = preload("res://scripts/simulation/trip_flow_calculator.gd")
+const CalendarClock = preload("res://scripts/simulation/calendar_clock.gd")
+const TransitNetwork = preload("res://scripts/simulation/transit_network.gd")
+const TransitStreets = preload("res://scripts/simulation/transit_streets.gd")
+const TransitTool = preload("res://scripts/game/transit_tool.gd")
+const LineSmoke = preload("res://tests/transit_line_smoke.gd")
+var failures := 0
+
+
+func _initialize() -> void:
+	call_deferred("_run")
+
+
+func _run() -> void:
+	var region = RegionGenerator.generate_region(1729)
+	RoadNetworkGenerator.generate(region)
+	AccessibilityCalculator.recalculate(region)
+	NeighborhoodDynamics.initialize(region)
+	var clock = CalendarClock.new()
+	var flow = TripFlowCalculator.build(region)
+	TripFlowCalculator.populate_day(flow, region.generation_seed, clock.unix_seconds, clock.is_weekend())
+	var city_id: int = LineSmoke.busiest_city(region)
+	var points: Array = LineSmoke.stop_points_across(region, city_id, 6)
+
+	# Tram: main streets only, and a second line reuses the first one's track.
+	var tram: Dictionary = TransitNetwork.plan_line(region, TransitNetwork.TRAM, points)
+	_check(tram.ok, "a tram line can be planned across the city (%s)" % tram.get("reason", ""))
+	if not tram.ok:
+		quit(1)
+		return
+	_check(absf(float(tram.line.track_km) - float(tram.line.length_km)) < 0.05 * float(tram.line.length_km), "a first tram lays track along its whole length (%.2f of %.2f km)" % [tram.line.track_km, tram.line.length_km])
+	var main_graph: Dictionary = TransitStreets.graph(region, city_id, TransitStreets.MAIN)
+	var all_graph: Dictionary = TransitStreets.graph(region, city_id)
+	_check(main_graph.edges.size() < all_graph.edges.size(), "tram streets leave out local streets (%d of %d)" % [main_graph.edges.size(), all_graph.edges.size()])
+	for edge in main_graph.edges:
+		if edge["class"] == "Local":
+			_check(false, "a local street is in the tram graph")
+			break
+	var first_tram: Dictionary = TransitNetwork.add_line(region, tram.line, 0)
+	var again: Dictionary = TransitNetwork.plan_line(region, TransitNetwork.TRAM, points)
+	_check(again.ok and float(again.line.track_km) < 0.1 * float(again.line.length_km), "a second tram on the same streets reuses the track (%.2f km new)" % float(again.line.get("track_km", -1.0)))
+	_check(TransitNetwork.build_cost(again.line) < TransitNetwork.build_cost(first_tram), "shared track makes the second tram cheaper")
+	TransitNetwork.remove_line(region, int(first_tram.id))
+
+	# Metro: straight legs, tunnel dearer than viaduct.
+	var legs: int = points.size() - 1
+	var tunnel_kinds: Array = []
+	var viaduct_kinds: Array = []
+	for _leg in range(legs):
+		tunnel_kinds.append(TransitNetwork.TUNNEL)
+		viaduct_kinds.append(TransitNetwork.ELEVATED)
+	var tunnel: Dictionary = TransitNetwork.plan_line(region, TransitNetwork.METRO, points, false, 6.0, tunnel_kinds)
+	var viaduct: Dictionary = TransitNetwork.plan_line(region, TransitNetwork.METRO, points, false, 6.0, viaduct_kinds)
+	_check(tunnel.ok and viaduct.ok, "metro lines can be planned (%s)" % tunnel.get("reason", ""))
+	if tunnel.ok and viaduct.ok:
+		var straight := 0.0
+		for index in range(1, tunnel.line.stop_points.size()):
+			straight += tunnel.line.stop_points[index - 1].distance_to(tunnel.line.stop_points[index])
+		_check(absf(straight - float(tunnel.line.length_km)) < 0.001, "metro runs straight between stations")
+		_check(tunnel.line.path_points.size() == tunnel.line.stop_points.size(), "metro path is just its stations")
+		_check(TransitNetwork.build_cost(viaduct.line) < TransitNetwork.build_cost(tunnel.line) * 0.6, "a viaduct is much cheaper than a tunnel")
+		var mixed_kinds: Array = tunnel_kinds.duplicate()
+		mixed_kinds[0] = TransitNetwork.ELEVATED
+		var mixed: Dictionary = TransitNetwork.plan_line(region, TransitNetwork.METRO, points, false, 6.0, mixed_kinds)
+		var split: Dictionary = TransitNetwork.metro_cost(mixed.line)
+		_check(split.elevated_km > 0.0 and split.tunnel_km > 0.0, "construction is chosen per leg")
+		var bus: Dictionary = TransitNetwork.plan_line(region, TransitNetwork.BUS, points, false, 6.0)
+		var bus_preview: Dictionary = TransitTool.predict(region, flow, bus.line)
+		var metro_preview: Dictionary = TransitTool.predict(region, flow, tunnel.line)
+		print("Same stops every 6 min: bus %.0f riders, metro %.0f riders" % [bus_preview.riders, metro_preview.riders])
+		_check(metro_preview.riders > bus_preview.riders, "a metro on the same stops draws more riders than a bus")
+
+	# Metro may cross into a neighboring city; buses may not.
+	var neighbor: int = _nearest_city(region, city_id)
+	var here: Dictionary = TransitNetwork.snap_stop(region, region.cities[city_id]["center_km"], -1, TransitNetwork.METRO)
+	var there: Dictionary = TransitNetwork.snap_stop(region, region.cities[neighbor]["center_km"], city_id, TransitNetwork.METRO)
+	_check(not here.is_empty() and not there.is_empty() and int(there.city_id) == neighbor, "metro stations snap in either city")
+	if not here.is_empty() and not there.is_empty():
+		var crossing: Dictionary = TransitNetwork.plan_line(region, TransitNetwork.METRO, [here.point, there.point])
+		_check(crossing.ok and crossing.line.city_ids.size() == 2, "a metro line can join two cities (%s)" % crossing.get("reason", ""))
+		_check(not TransitNetwork.plan_line(region, TransitNetwork.BUS, [here.point, there.point]).ok, "a bus line stays in one city")
+
+	# Congestion slows street-running lines.
+	var bus_line: Dictionary = {"mode": TransitNetwork.BUS, "city_id": city_id}
+	var tram_line: Dictionary = {"mode": TransitNetwork.TRAM, "city_id": city_id}
+	var metro_line: Dictionary = {"mode": TransitNetwork.METRO, "city_id": city_id}
+	var free_bus: float = TransitNetwork.line_speed(region, bus_line)
+	region.set_meta("city_peak_road_use", {city_id: 1.4})
+	var jammed_bus: float = TransitNetwork.line_speed(region, bus_line)
+	var jammed_tram: float = TransitNetwork.line_speed(region, tram_line)
+	print("Jammed speeds: bus %.1f, tram %.1f, metro %.1f km/h" % [jammed_bus, jammed_tram, TransitNetwork.line_speed(region, metro_line)])
+	_check(jammed_bus < free_bus * 0.7, "congestion slows buses")
+	_check(jammed_tram / TransitNetwork.MODES.Tram.speed_kmh > jammed_bus / TransitNetwork.MODES.Bus.speed_kmh, "trams lose less speed than buses")
+	_check(is_equal_approx(TransitNetwork.line_speed(region, metro_line), TransitNetwork.MODES.Metro.speed_kmh), "metro ignores traffic")
+	if failures == 0:
+		print("Transit modes smoke checks passed.")
+	quit(1 if failures > 0 else 0)
+
+
+static func _nearest_city(region, city_id: int) -> int:
+	var best := -1
+	var best_distance: float = INF
+	for city in region.cities:
+		if city["id"] == city_id or city["neighborhood_ids"].is_empty():
+			continue
+		var distance: float = Vector2(city["center_km"]).distance_to(region.cities[city_id]["center_km"])
+		if distance < best_distance:
+			best_distance = distance
+			best = city["id"]
+	return best
+
+
+func _check(condition: bool, description: String) -> void:
+	if not condition:
+		failures += 1
+		push_error(description)

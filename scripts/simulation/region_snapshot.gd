@@ -77,6 +77,8 @@ static func _copy_region(source):
 	copy.next_transit_line_id = source.next_transit_line_id
 	copy.transit_revision = source.transit_revision
 	copy.transit_riders = source.transit_riders.duplicate()
+	if source.has_meta("city_peak_road_use"):
+		copy.set_meta("city_peak_road_use", source.get_meta("city_peak_road_use").duplicate())
 	copy.urban_route_revision = source.urban_route_revision
 	for city_id in source.urban_route_cache:
 		var graph: Dictionary = source.urban_route_cache[city_id].duplicate()

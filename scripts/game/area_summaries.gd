@@ -30,9 +30,15 @@ func clear() -> void:
 
 func record(region, flow_profile, traffic_profile, day_key: int) -> void:
 	last_day_key = day_key
+	var roads: Dictionary = _road_use_by_city(region, traffic_profile)
+	# Buses and trams run slower tomorrow on streets that were crowded today.
+	var uses: Dictionary = {}
+	for city_id in range(region.cities.size()):
+		if roads.lengths[city_id] > 0.0:
+			uses[city_id] = snappedf(roads.weighted[city_id] / roads.lengths[city_id], 0.01)
+	region.set_meta("city_peak_road_use", uses)
 	var trips: Dictionary = TripChoices.daily(region, flow_profile)
 	last_line_riders = trips.line_riders
-	var roads: Dictionary = _road_use_by_city(region, traffic_profile)
 	for area in region.jurisdictions:
 		var figures: Dictionary = _area_figures(region, area, trips, roads)
 		latest[area.id] = figures

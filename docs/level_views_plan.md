@@ -1,6 +1,6 @@
 # Transitocracy: level-based views and UX overhaul
 
-Status: Phases 0–2 implemented on the `levels` branch (Phase 2 in two commits: 2a mode choice and area summaries, 2b gateway-linked layers with speed as time step only); Phase 3 in progress (3a bus lines with preview on the 2D map done; after playtesting, the Neighborhood level was folded into a deep-zooming City level and stops snap to any street; 3b 3D City view done as a switchable mode of the City level, which will also take over the close-up building detail planned for the old Neighborhood 3D view; 3c tram/metro, info views and flows to come) · Author: planning session, 2026-12-07
+Status: Phases 0–2 implemented on the `levels` branch (Phase 2 in two commits: 2a mode choice and area summaries, 2b gateway-linked layers with speed as time step only); Phase 3 in progress (3a bus lines with preview on the 2D map done; after playtesting, the Neighborhood level was folded into a deep-zooming City level and stops snap to any street; 3b 3D City view done as a switchable mode of the City level, which will also take over the close-up building detail planned for the old Neighborhood 3D view; 3c tram and metro lines (tracks on main streets, tunnel or viaduct per metro leg, congestion slowing street-running lines) and info views (Traffic, Transit, Commute, Land use on keys 4–7) done; "who uses this" flows to come) · Author: planning session, 2026-12-07
 
 ## 1. Goal
 

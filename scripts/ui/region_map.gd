@@ -123,6 +123,11 @@ var transit_drawing := false
 var transit_draft_points := PackedVector2Array()
 var transit_draft_line: Dictionary = {}
 var transit_hover_point := Vector2(NAN, NAN)
+## Info view colouring from InfoViews.build: {fills, rings, legend} or {}.
+var info_overlay: Dictionary = {}
+var info_revision := 0
+## area id -> triangle indices of its polygon (InfoViews fills), {} = not drawable
+var info_triangles: Dictionary = {}
 var camera_tween: Tween
 var nav_hover_area_id: int = -1
 var last_hover_check_msec: int = 0
@@ -1030,6 +1035,7 @@ func _draw_dynamic_content(pen) -> void:
 	if region == null:
 		return
 	var draw_started: int = Time.get_ticks_usec()
+	_draw_info_overlay(pen)
 	_draw_level_borders(pen)
 	_draw_transit(pen)
 	if selected_jurisdiction_id >= 0:
@@ -2119,6 +2125,44 @@ func _draw_level_borders(pen) -> void:
 
 ## Built lines as colored ribbons on a white casing with stop markers, then the
 ## draft line being drawn (dashed) and the clicked stop points.
+## Info view fills (one colour per area) and, for transit, each stop's walking reach.
+func _draw_info_overlay(pen) -> void:
+	if info_overlay.is_empty():
+		return
+	var canvas: RID = pen.get_canvas_item()
+	pen.draw_set_transform_matrix(_screen_transform())
+	for fill in info_overlay.fills:
+		var id: int = int(fill.area_id)
+		if not info_triangles.has(id):
+			info_triangles[id] = Geometry2D.triangulate_polygon(fill.polygon)
+		var indices: PackedInt32Array = info_triangles[id]
+		if indices.is_empty():
+			continue
+		var colors := PackedColorArray()
+		colors.resize(fill.polygon.size())
+		colors.fill(fill.color)
+		RenderingServer.canvas_item_add_triangle_array(canvas, indices, fill.polygon, colors)
+	pen.draw_set_transform_matrix(Transform2D.IDENTITY)
+	var pixels_per_km: float = _map_scale() * view_zoom
+	for ring in info_overlay.rings:
+		var at: Vector2 = _world_to_screen(ring[0])
+		var radius: float = float(ring[1]) * pixels_per_km
+		if not Rect2(Vector2.ZERO, size).grow(radius).has_point(at):
+			continue
+		var color: Color = ring[2]
+		pen.draw_circle(at, radius, Color(color, 0.10))
+		pen.draw_arc(at, radius, 0.0, TAU, 48, Color(color, 0.55), 1.5, true)
+
+
+func set_info_overlay(overlay: Dictionary) -> void:
+	info_overlay = overlay
+	info_revision += 1
+	info_triangles.clear()
+	queue_redraw()
+	if dynamic_overlay != null:
+		dynamic_overlay.queue_redraw()
+
+
 func _draw_transit(pen) -> void:
 	var ribbon: float = clampf(1.5 + zoom * 0.35, 2.0, 6.0)
 	for line in region.transit_lines:
@@ -2143,18 +2187,41 @@ func _draw_transit_line(pen, line: Dictionary, color: Color, width: float, dashe
 		path.append(_world_to_screen(point))
 	if path.size() < 2 or not Rect2(Vector2.ZERO, size).grow(200.0).intersects(_points_rect(path)):
 		return
-	if bool(line.get("loop", false)):
+	var mode: String = String(line.get("mode", "Bus"))
+	if bool(line.get("loop", false)) and mode != "Metro":
 		path.append(path[0])
-	pen.draw_polyline(path, Color(1, 1, 1, 0.9), width + 3.0, true)
-	if dashed:
-		for index in range(path.size() - 1):
-			pen.draw_dashed_line(path[index], path[index + 1], color, width, 8.0, true)
+	if mode == "Metro":
+		# Straight legs: tunnels as a dashed band, viaducts solid with a dark casing.
+		width += 1.5
+		var kinds: Array = line.get("segments", [])
+		for leg in range(path.size() - 1):
+			var tunnel: bool = leg >= kinds.size() or kinds[leg] == "tunnel"
+			if tunnel:
+				pen.draw_line(path[leg], path[leg + 1], Color(1, 1, 1, 0.75), width + 3.0, true)
+				pen.draw_dashed_line(path[leg], path[leg + 1], color, width, 10.0, true)
+			else:
+				pen.draw_line(path[leg], path[leg + 1], Color("26363c", 0.85), width + 4.0, true)
+				pen.draw_line(path[leg], path[leg + 1], color if not dashed else color.lightened(0.2), width, true)
 	else:
-		pen.draw_polyline(path, color, width, true)
+		pen.draw_polyline(path, Color(1, 1, 1, 0.9), width + 3.0, true)
+		if dashed:
+			for index in range(path.size() - 1):
+				pen.draw_dashed_line(path[index], path[index + 1], color, width, 8.0, true)
+		else:
+			pen.draw_polyline(path, color, width, true)
+		if mode == "Tram":
+			# The track down the middle of the ribbon.
+			pen.draw_polyline(path, Color("26363c", 0.7), maxf(1.0, width * 0.25), true)
 	for point in line.stop_points:
 		var at: Vector2 = _world_to_screen(point)
-		pen.draw_circle(at, width + 2.0, Color.WHITE)
-		pen.draw_arc(at, width + 2.0, 0.0, TAU, 20, color, 2.0, true)
+		var radius: float = width + 2.0
+		if mode == "Metro":
+			var box := Rect2(at - Vector2(radius, radius), Vector2(radius, radius) * 2.0)
+			pen.draw_rect(box, Color.WHITE)
+			pen.draw_rect(box, color, false, 2.0)
+		else:
+			pen.draw_circle(at, radius, Color.WHITE)
+			pen.draw_arc(at, radius, 0.0, TAU, 20, color, 2.0, true)
 
 
 static func _points_rect(points: PackedVector2Array) -> Rect2:

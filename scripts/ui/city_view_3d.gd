@@ -20,6 +20,7 @@ const Roads = preload("res://scripts/simulation/road_link_data.gd")
 const Section = preload("res://scripts/simulation/street_cross_section.gd")
 const MapStyle = preload("res://scripts/ui/map_style.gd")
 const MapGeometry = preload("res://scripts/ui/map_geometry.gd")
+const TransitNetwork = preload("res://scripts/simulation/transit_network.gd")
 
 signal point_clicked(world_km: Vector2, double_click: bool)
 signal point_hovered(world_km: Vector2, screen_position: Vector2)
@@ -67,6 +68,8 @@ var transit_key := 0
 var transit_node: Node3D
 var draft_key := 0
 var draft_node: Node3D
+var info_key := -1
+var info_node: Node3D
 var street_key := ""
 var street_node: Node3D
 var street_thread: Thread
@@ -79,6 +82,10 @@ var timings: Dictionary = {}
 ## Transit ribbons widen as the camera pulls back so lines stay readable; they
 ## are rebuilt when the zoom moves to another doubling of distance.
 var line_scale_step := 0
+const VIADUCT_M = 9.0
+const INFO_LIFT = 0.35
+const INFO_ALPHA = 0.4
+const PILLAR_SPACING_M = 60.0
 
 var dragging := false
 var rotating := false
@@ -120,14 +127,17 @@ func _ready() -> void:
 	var world_environment := WorldEnvironment.new()
 	world_environment.environment = environment
 	world.add_child(world_environment)
-	for key in ["static", "roads", "buildings", "transit"]:
+	for key in ["static", "roads", "buildings", "transit", "info"]:
 		var material := StandardMaterial3D.new()
 		material.vertex_color_use_as_albedo = true
 		material.vertex_color_is_srgb = true
 		material.cull_mode = BaseMaterial3D.CULL_DISABLED
 		material.roughness = 0.95
-		if key == "transit":
+		if key in ["transit", "info"]:
 			material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		if key == "info":
+			material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			material.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
 		if key in ["static", "roads"]:
 			material.disable_receive_shadows = false
 		materials[key] = material
@@ -180,7 +190,7 @@ func clear() -> void:
 		chunk.node.queue_free()
 	chunks.clear()
 	pending.clear()
-	for node in [static_node, roads_node, transit_node, draft_node, street_node, labels_node]:
+	for node in [static_node, roads_node, transit_node, draft_node, street_node, labels_node, info_node]:
 		if node != null:
 			node.queue_free()
 	street_node = null
@@ -192,6 +202,8 @@ func clear() -> void:
 	roads_node = null
 	transit_node = null
 	draft_node = null
+	info_node = null
+	info_key = -1
 	static_key = 0
 	roads_key = 0
 	transit_key = 0
@@ -373,6 +385,9 @@ func _process(delta: float) -> void:
 		draft_key = 0
 		_replace("transit_node", _build_transit(host.region))
 	_sync_draft()
+	if map != null and map.info_revision != info_key:
+		info_key = map.info_revision
+		_replace("info_node", _build_info(map.info_overlay))
 	var started: int = Time.get_ticks_msec()
 	while not pending.is_empty() and Time.get_ticks_msec() - started < BUILD_BUDGET_MSEC:
 		_build_neighborhood(pending.pop_front())
@@ -696,7 +711,7 @@ func _build_transit(region) -> Node3D:
 	var node := Node3D.new()
 	node.name = "Transit"
 	for line in region.transit_lines:
-		if int(line.city_id) != city_id:
+		if not TransitNetwork.line_cities(line).has(city_id):
 			continue
 		_add_line(node, line, Color(String(line.color)), 1.2)
 	return node
@@ -705,15 +720,78 @@ func _build_transit(region) -> Node3D:
 func _add_line(node: Node3D, line: Dictionary, color: Color, lift: float) -> void:
 	var ribbon := Batch.new()
 	var path: PackedVector2Array = line.path_points
-	if bool(line.get("loop", false)) and path.size() > 1:
+	var mode: String = String(line.get("mode", TransitNetwork.BUS))
+	if bool(line.get("loop", false)) and path.size() > 1 and mode != TransitNetwork.METRO:
 		path = path.duplicate()
 		path.append(path[0])
 	var scale: float = _line_scale()
+	if mode == TransitNetwork.METRO:
+		_add_metro(ribbon, line, path, color, lift, scale)
+		_add_mesh(node, ribbon, "transit", true)
+		return
 	_ribbon(ribbon, path, 7.0 * scale, lift * scale, color)
+	if mode == TransitNetwork.TRAM:
+		_ribbon(ribbon, path, 1.8 * scale, (lift + 0.05) * scale, Color("26363c"))
 	for stop in line.stop_points:
 		_disc(ribbon, stop, 9.0 * scale, (lift + 0.3) * scale, Color.WHITE)
 		_disc(ribbon, stop, 6.0 * scale, (lift + 0.4) * scale, color)
 	_add_mesh(node, ribbon, "transit")
+
+
+## Metro legs run straight: viaducts on pillars well above the street, tunnels as
+## a dim band at street level. Stations sit at the height of their legs.
+func _add_metro(batch: Batch, line: Dictionary, path: PackedVector2Array, color: Color, lift: float, scale: float) -> void:
+	var kinds: Array = line.get("segments", [])
+	var deck: float = maxf(VIADUCT_M, lift * scale)
+	var station_heights: Dictionary = {}
+	for leg in range(path.size() - 1):
+		var elevated: bool = leg < kinds.size() and kinds[leg] == TransitNetwork.ELEVATED
+		var piece := PackedVector2Array([path[leg], path[leg + 1]])
+		if elevated:
+			_ribbon(batch, piece, 10.0 * scale, deck - 0.6, Color("6d7478"))
+			_ribbon(batch, piece, 8.0 * scale, deck, color)
+			var length_m: float = path[leg].distance_to(path[leg + 1]) * 1000.0
+			var pillars: int = maxi(1, floori(length_m / PILLAR_SPACING_M))
+			for pillar in range(1, pillars):
+				var at: Vector2 = path[leg].lerp(path[leg + 1], float(pillar) / float(pillars))
+				_prism(batch, _rect_polygon(Rect2(at - Vector2(0.0015, 0.0015), Vector2(0.003, 0.003))), deck - 0.6, Color("8d9396"))
+		else:
+			_ribbon(batch, piece, 9.0 * scale, lift * scale * 0.5, color.darkened(0.35))
+			_ribbon(batch, piece, 4.0 * scale, lift * scale * 0.5 + 0.05, color.lightened(0.15))
+		for end in [leg, leg + 1]:
+			station_heights[end % line.stop_points.size()] = maxf(float(station_heights.get(end % line.stop_points.size(), 0.0)), deck if elevated else lift * scale * 0.5)
+	for stop_index in range(line.stop_points.size()):
+		var at: Vector2 = line.stop_points[stop_index]
+		var height: float = float(station_heights.get(stop_index, lift * scale))
+		var half: float = 0.009 * scale
+		_flat_polygon(batch, _rect_polygon(Rect2(at - Vector2(half, half), Vector2(half, half) * 2.0)), height + 0.3, Color.WHITE)
+		var inner: float = half * 0.65
+		_flat_polygon(batch, _rect_polygon(Rect2(at - Vector2(inner, inner), Vector2(inner, inner) * 2.0)), height + 0.4, color)
+		if height >= VIADUCT_M - 0.01:
+			_prism(batch, _rect_polygon(Rect2(at - Vector2(0.004, 0.004), Vector2(0.008, 0.008))), height, Color("8d9396"))
+
+
+## The info view's colouring: a translucent fill per neighborhood above the
+## streets and under the buildings, and each stop's walking reach as a ring.
+func _build_info(overlay: Dictionary) -> Node3D:
+	if overlay.is_empty():
+		return null
+	var node := Node3D.new()
+	node.name = "InfoView"
+	var batch := Batch.new()
+	for fill in overlay.fills:
+		var color: Color = fill.color
+		color.a = INFO_ALPHA
+		_flat_polygon(batch, fill.polygon, INFO_LIFT, color)
+	for ring in overlay.rings:
+		var circle := PackedVector2Array()
+		for step in range(49):
+			circle.append(Vector2(ring[0]) + Vector2.from_angle(TAU * float(step) / 48.0) * float(ring[1]))
+		var color: Color = ring[2]
+		color.a = 0.7
+		_ribbon(batch, circle, 6.0, INFO_LIFT + 0.05, color)
+	_add_mesh(node, batch, "info")
+	return node
 
 
 ## The line being drawn, its clicked stops and where the next stop would go.
@@ -721,7 +799,7 @@ func _sync_draft() -> void:
 	if map == null:
 		return
 	var hover: Vector2 = map.transit_hover_point
-	var key: int = hash([map.transit_drawing, map.transit_draft_points, map.transit_draft_line.get("length_km", 0.0), map.transit_draft_line.get("path_points", PackedVector2Array()).size(), hover])
+	var key: int = hash([map.transit_drawing, map.transit_draft_points, map.transit_draft_line.get("length_km", 0.0), map.transit_draft_line.get("segments", []), map.transit_draft_line.get("mode", ""), map.transit_draft_line.get("path_points", PackedVector2Array()).size(), hover])
 	if key == draft_key:
 		return
 	draft_key = key
