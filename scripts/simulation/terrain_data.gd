@@ -31,6 +31,10 @@ var visual_gully_noise: FastNoiseLite
 var climate_noise: FastNoiseLite
 var vegetation_noise: FastNoiseLite
 var ground_noise: FastNoiseLite
+## Province-world state (scripts/world/world_terrain.gd): generated and
+## revealed provinces, per-cell drainage and frozen river catchments. Empty in
+## fixed-state worlds.
+var world: Dictionary = {}
 
 
 func closest_shore(point:Vector2) -> Vector2:
