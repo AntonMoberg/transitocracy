@@ -31,7 +31,11 @@ func _run() -> void:
 	tool.start = corners[3]
 	for index in range(3):
 		tool.pending.append({"points": PackedVector2Array([corners[index], corners[index + 1]]), "road_class": "Arterial", "start": corners[index], "end": corners[index + 1], "guides": PackedVector2Array(), "mode": "Straight", "estimate": 0})
-	tool.ghost = {"cursor": corners[0], "snap": "node", "ok": true, "points": PackedVector2Array([corners[3], corners[0]]), "label": "1600 m  ·  ≈$2.1M"}
+	# Hover just off the frame's first corner: guides pull the cursor onto it.
+	var cursor: Vector2 = corners[0] + Vector2(0.012, 0.21)
+	tool.hover(region, cursor, main.map_view.road_snap_tolerance_km())
+	main.map_view.hover_world_position = cursor
+	print("SNAP %s guides=%s" % [tool.ghost.snap, tool.ghost.get("guides", []).size() if tool.ghost.has("guides") else 0])
 	tool.refresh_enclosed(region)
 	main.map_view.focus_bounds(frame.merge(town).grow(0.3), false)
 	await Fixture.settle_map(self, main.map_view)

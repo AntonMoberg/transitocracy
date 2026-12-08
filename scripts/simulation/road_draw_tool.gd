@@ -19,6 +19,8 @@ const ANGLE_STEP := PI / 12.0 # 15° guides, as in city builders
 const ANGLE_MAGNET := 0.07 # within ~4° of a guide the cursor locks onto it
 const MIN_LENGTH_KM := 0.1
 const SAME_POINT_KM := 0.002
+const GUIDE_REACH_KM := 1.2 # road ends this close offer extension guides
+const GUIDE_DRAW_KM := 0.35 # how far a guide is drawn past the cursor
 
 var road_class: String = Roads.ARTERIAL
 var mode: String = STRAIGHT
@@ -113,16 +115,89 @@ func snap(region, world: Vector2, tolerance_km: float) -> Dictionary:
 			best = {"position": near.point, "kind": "road", "node": -1, "link_id": link.id}
 	if best.kind != "free" or not active or not snapping:
 		return best
-	var delta: Vector2 = world - _origin()
-	if delta.length() < 0.001:
+	return _snap_to_guides(world, _guide_lines(region, world, tolerance_km), tolerance_km, best)
+
+
+## Guidelines, as in city builders: each is {origin, dir, kind, forward,
+## magnet}. kind is "angle" (15° steps from the previous segment), "extend"
+## (an existing road carried on straight past its end), "square" (square to a
+## road at its end) or "grid" (the town's street grid, so new frames line up
+## with the blocks infill will lay out).
+func _guide_lines(region, world: Vector2, tolerance_km: float) -> Array:
+	var lines: Array = []
+	var origin: Vector2 = _origin()
+	var delta: Vector2 = world - origin
+	if delta.length() > 0.001:
+		var axis: Vector2 = start_direction if start_direction != Vector2.ZERO else Vector2.RIGHT
+		for step in range(int(TAU / ANGLE_STEP)):
+			var direction: Vector2 = axis.rotated(step * ANGLE_STEP)
+			if direction.dot(delta) > 0.0:
+				lines.append({"origin": origin, "dir": direction, "kind": "angle", "forward": true,
+					"magnet": minf(tolerance_km, delta.length() * ANGLE_MAGNET), "angle_deg": roundi(rad_to_deg(wrapf(step * ANGLE_STEP, -PI, PI)))})
+	_refresh_boxes(region)
+	var ends: Array = []
+	for entry in _boxes:
+		if not entry[1].grow(GUIDE_REACH_KM).has_point(world):
+			continue
+		var points: PackedVector2Array = region.road_links[entry[0]].points
+		for at_end in [false, true]:
+			var tip: Vector2 = points[-1] if at_end else points[0]
+			var before: Vector2 = points[-2] if at_end else points[1]
+			if tip.distance_to(world) < GUIDE_REACH_KM and tip.distance_to(before) > 0.001:
+				ends.append([tip.distance_to(world), tip, (tip - before).normalized()])
+	ends.sort_custom(func(a, b): return a[0] < b[0])
+	for end in ends.slice(0, 12):
+		if end[1].distance_to(origin) < 0.005:
+			continue # the road being drawn starts here: the angle guides cover it
+		lines.append({"origin": end[1], "dir": end[2], "kind": "extend", "forward": true, "magnet": tolerance_km * 0.8})
+		lines.append({"origin": end[1], "dir": end[2].orthogonal(), "kind": "square", "forward": false, "magnet": tolerance_km * 0.6})
+	var city_id: int = Streets.city_at(region, world)
+	if city_id >= 0 and not region.cities[city_id].get("street_plan", {}).is_empty():
+		var plan: Dictionary = region.cities[city_id].street_plan
+		var cell: Vector2i = CityPlan.address(world, plan)
+		var corner: Vector2 = CityPlan.base_junction(plan, cell)
+		var along: Vector2 = Vector2(plan.axis).normalized()
+		lines.append({"origin": corner, "dir": along, "kind": "grid", "forward": false, "magnet": tolerance_km * 0.6})
+		lines.append({"origin": corner, "dir": along.orthogonal(), "kind": "grid", "forward": false, "magnet": tolerance_km * 0.6})
+	return lines
+
+
+## The cursor locks onto the crossing of two guides when it is near both, or
+## else onto the nearest guide. The guides used are returned for drawing.
+func _snap_to_guides(world: Vector2, lines: Array, tolerance_km: float, best: Dictionary) -> Dictionary:
+	var near: Array = []
+	for line in lines:
+		var along: float = (world - line.origin).dot(line.dir)
+		if line.forward and along < 0.02:
+			continue
+		var distance: float = (line.origin + line.dir * along).distance_to(world)
+		if distance < line.magnet:
+			near.append([distance, line])
+	if near.is_empty():
 		return best
-	var axis: Vector2 = start_direction if start_direction != Vector2.ZERO else Vector2.RIGHT
-	var relative: float = axis.angle_to(delta)
-	var snapped: float = roundf(relative / ANGLE_STEP) * ANGLE_STEP
-	if absf(relative - snapped) < ANGLE_MAGNET:
-		best.position = _origin() + axis.rotated(snapped) * delta.length()
-		best.kind = "guide"
-		best["angle_deg"] = roundi(rad_to_deg(snapped))
+	near.sort_custom(func(a, b): return a[0] < b[0])
+	var crossing := Vector2.INF
+	var pair: Array = []
+	for i in range(mini(near.size(), 6)):
+		for j in range(i + 1, mini(near.size(), 6)):
+			var a: Dictionary = near[i][1]
+			var b: Dictionary = near[j][1]
+			if absf(a.dir.cross(b.dir)) < 0.2:
+				continue
+			var hit = Geometry2D.line_intersects_line(a.origin, a.dir, b.origin, b.dir)
+			if hit != null and hit.distance_to(world) < tolerance_km and (crossing == Vector2.INF or hit.distance_to(world) < crossing.distance_to(world)):
+				crossing = hit
+				pair = [a, b]
+	var used: Array = pair if crossing != Vector2.INF else [near[0][1]]
+	var position: Vector2 = crossing if crossing != Vector2.INF else used[0].origin + used[0].dir * (world - used[0].origin).dot(used[0].dir)
+	best.position = position
+	best.kind = "guide"
+	best["guides"] = []
+	for line in used:
+		var from: Vector2 = line.origin if line.forward else position - line.dir * GUIDE_DRAW_KM
+		best.guides.append({"from": from, "to": position + line.dir * GUIDE_DRAW_KM * (1.0 if (position - line.origin).dot(line.dir) >= 0.0 or not line.forward else -1.0), "kind": line.kind})
+		if line.kind == "angle":
+			best["angle_deg"] = line.angle_deg
 	return best
 
 
@@ -132,6 +207,8 @@ func hover(region, world: Vector2, tolerance_km: float) -> Dictionary:
 	ghost = {"cursor": target.position, "snap": target.kind, "ok": false, "points": PackedVector2Array(), "label": "", "reason": ""}
 	if target.has("angle_deg"):
 		ghost["angle_deg"] = target.angle_deg
+	if target.has("guides"):
+		ghost["guides"] = target.guides
 	if not active:
 		ghost.ok = target.kind in ["node", "road"]
 		ghost.reason = "" if ghost.ok else "Start on a road or junction."

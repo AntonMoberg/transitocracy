@@ -1888,7 +1888,17 @@ func get_road_traffic_metrics(link_index: int, link) -> Dictionary:
 	return {"demand": demand, "served": Vector2(sample.x, sample.y), "queue": Vector2(sample.z, sample.w), "time": time, "label": label}
 
 
+## Guidelines of the road tool by kind: angle steps, road extensions, square
+## to a road end, the town's street grid.
+const GUIDE_COLORS := {"angle": Color("85d4ff"), "extend": Color("9be7c4"), "square": Color("c7b3ff"), "grid": Color("f2d786")}
+const NODE_HINT_PX := 140.0
+const GUIDE_REACH_PX := 420.0
+
+
 func _draw_road_nodes(pen) -> void:
+	if road_tool != "Inspect":
+		_draw_node_hints(pen)
+		return
 	var overview_ppk: float = _map_scale() * view_zoom
 	var show_local_roads: bool = overview_ppk >= 25.0 or road_tool != "Inspect"
 	var node_indices: Array[int] = _spatial_visible_indices(spatial_road_nodes, 16.0) if region.is_large_scale and zoom >= 2.0 else _all_indices(region.road_nodes.size())
@@ -1920,6 +1930,29 @@ func _draw_road_nodes(pen) -> void:
 		pen.draw_circle(position_on_screen, radius, Color("f2d786") if node.is_interchange else Color("c8d5df"))
 		if node.is_interchange and not overview:
 			pen.draw_arc(position_on_screen, radius + 4.0, 0.0, TAU, 24, Color("f2d786", 0.8), 1.0, true)
+
+
+## While a road tool is active, junctions stay out of the way as in city
+## builders: only those near the cursor show, fading out with distance, plus
+## interchanges. The snapped junction is highlighted by the draft itself.
+func _draw_node_hints(pen) -> void:
+	var mouse: Vector2 = _world_to_screen(hover_world_position)
+	var reach_km: float = NODE_HINT_PX / maxf(0.001, _world_to_screen(hover_world_position + Vector2(1.0, 0.0)).distance_to(mouse))
+	var reach := Rect2(hover_world_position, Vector2.ZERO).grow(reach_km)
+	for node in region.road_nodes:
+		if node.is_urban_street or not reach.has_point(node.position_km) and not node.is_interchange:
+			continue
+		var at: Vector2 = _world_to_screen(node.position_km)
+		if not _screen_visible(at, 16.0):
+			continue
+		if node.is_interchange:
+			pen.draw_circle(at, 4.0, Color("f2d786", 0.9))
+			continue
+		var fade: float = clampf(1.0 - at.distance_to(mouse) / NODE_HINT_PX, 0.0, 1.0)
+		if fade <= 0.0:
+			continue
+		pen.draw_circle(at, 3.5, Color("091321", 0.5 * fade))
+		pen.draw_circle(at, 2.5, Color("e8eef2", 0.9 * fade))
 
 
 func _draw_road_preview(pen) -> void:
@@ -1965,9 +1998,15 @@ func _draw_road_draft(pen) -> void:
 		"road":
 			pen.draw_circle(cursor, 5.0, color)
 		"guide":
-			var origin: Vector2 = road_draw.guide if road_draw.guide != Vector2.INF else road_draw.start
-			var axis: Vector2 = (ghost.cursor - origin).normalized()
-			pen.draw_dashed_line(_world_to_screen(origin - axis * 0.3), _world_to_screen(ghost.cursor + axis * 0.3), Color("85d4ff", 0.55), 1.0, 5.0, true)
+			for line in ghost.get("guides", []):
+				var tint: Color = GUIDE_COLORS.get(line.kind, Color("85d4ff"))
+				# Guides reach well across the screen, as in city builders.
+				var heading: Vector2 = (_world_to_screen(line.to) - _world_to_screen(line.from)).normalized()
+				var from: Vector2 = _world_to_screen(line.from) if line.kind in ["angle", "extend"] else cursor - heading * GUIDE_REACH_PX
+				pen.draw_dashed_line(from, cursor + heading * GUIDE_REACH_PX, Color("26363c", 0.35), 3.5, 8.0, true)
+				pen.draw_dashed_line(from, cursor + heading * GUIDE_REACH_PX, tint, 1.5, 8.0, true)
+			if ghost.get("guides", []).size() >= 2:
+				pen.draw_arc(cursor, 6.0, 0.0, TAU, 16, Color("85d4ff"), 2.0, true)
 			pen.draw_circle(cursor, 3.0, color)
 		_:
 			pen.draw_circle(cursor, 3.0, color)
@@ -3443,6 +3482,8 @@ func _gui_input(event: InputEvent) -> void:
 			elif _drawing_roads() and region != null:
 				road_draw.hover(region, hover_world_position, road_snap_tolerance_km())
 				refresh_dynamic()
+			elif map_mode == "Roads" and road_tool != "Inspect" and region != null:
+				refresh_dynamic() # junction hints follow the cursor
 
 
 func _hit_road_node(screen_position: Vector2) -> int:
