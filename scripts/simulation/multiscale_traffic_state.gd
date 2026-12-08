@@ -11,6 +11,9 @@ var last_served: PackedVector2Array = PackedVector2Array()
 var last_speed_kmh: PackedVector2Array = PackedVector2Array()
 var profile
 var cached_hour: int = -1
+## An hour whose summary (_finish_hour) is still owed: the game defers it from
+## the step that ends the hour to a frame between steps.
+var pending_finish_hour: int = -1
 var cached_mode: int = -1
 var cached_links: PackedVector2Array = PackedVector2Array()
 var cached_revenue: Dictionary = {}

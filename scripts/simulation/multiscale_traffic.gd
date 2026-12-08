@@ -242,7 +242,10 @@ static func change_mode(_region, _flow_profile, state, _old_step: int, new_step:
 	state.cached_hour = -1
 	state.cached_mode = -1
 	state.estimated = new_step >= HOUR
-static func advance(region, flow_profile, state, target_seconds: int, mode: int) -> void:
+## defer_finish leaves an hour's summary to finish_pending_hour (except at the
+## end of the day), so the game can spread the work over frames between steps.
+static func advance(region, flow_profile, state, target_seconds: int, mode: int, defer_finish: bool = false) -> void:
+	_finish_pending_hour(region, state)
 	var day_end: int = (state.day_key + 1) * SECONDS_PER_DAY
 	if region.is_large_scale and mode == DAY and target_seconds >= day_end:
 		_advance_compact_day(region, flow_profile, state, day_end)
@@ -281,12 +284,39 @@ static func advance(region, flow_profile, state, target_seconds: int, mode: int)
 		state.unix_seconds = step_end
 		state.next_bin = mini(96, (state.unix_seconds - state.day_key * SECONDS_PER_DAY) / 900 + 1)
 		state.profile.recorded_bin = state.next_bin
-		if state.unix_seconds == hour_end:
+		if state.unix_seconds == hour_end and defer_finish and hour_end < day_end and not region.is_large_scale:
+			state.pending_finish_hour = hour
+		elif state.unix_seconds == hour_end:
 			var finish_started: int = Time.get_ticks_usec()
 			_finish_hour(region, state, hour)
 			if region.is_large_scale:
 				state.stage_totals_us["finish_hour"] = int(state.stage_totals_us.get("finish_hour", 0)) + Time.get_ticks_usec() - finish_started
 	LocalStreetTraffic.advance_to(region, flow_profile, state, state.unix_seconds)
+
+
+## Work the next step would otherwise do at an hour's edge, one piece per call
+## so the game can run it in frames between steps: the last hour's summary, the
+## new hour's link demand, then the local streets' new hour (within a budget).
+## True if it did something.
+static func prepare_step(region, flow_profile, state, mode: int, budget_usec: int = 3000) -> bool:
+	if region.is_large_scale:
+		return false
+	if _finish_pending_hour(region, state):
+		return true
+	var hour: int = (state.unix_seconds % SECONDS_PER_DAY) / 3600
+	if state.cached_hour != hour or state.cached_mode != mode:
+		_build_hour(region, flow_profile, state, mode, hour)
+		return true
+	return LocalStreetTraffic.prepare_hour(region, flow_profile, state, budget_usec)
+
+
+static func _finish_pending_hour(region, state) -> bool:
+	if state.pending_finish_hour < 0:
+		return false
+	var hour: int = state.pending_finish_hour
+	state.pending_finish_hour = -1
+	_finish_hour(region, state, hour)
+	return true
 
 
 static func _advance_compact_day(region, flow_profile, state, day_end: int) -> void:

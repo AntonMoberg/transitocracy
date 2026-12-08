@@ -326,6 +326,8 @@ func _process(delta: float) -> void:
 			# (aligned, so it isn't split at a bin edge); the clock shows the credit.
 			whole_step = mini(whole_step, day_end - traffic_state.unix_seconds)
 			if simulation_credit < float(whole_step):
+				# Waiting frames build a new hour's demand ahead of its first step.
+				MultiScaleTraffic.prepare_step(region, flow_profile, traffic_state, simulation_mode)
 				break
 			quantum = whole_step
 		var duration: int = mini(floori(simulation_credit), mini(quantum, day_end - traffic_state.unix_seconds))
@@ -337,7 +339,7 @@ func _process(delta: float) -> void:
 			traffic_state.unix_seconds = day_end
 		else:
 			var pending_policies_before: int = region.pending_policy_changes.size()
-			MultiScaleTraffic.advance(region, flow_profile, traffic_state, traffic_state.unix_seconds + duration, simulation_mode)
+			MultiScaleTraffic.advance(region, flow_profile, traffic_state, traffic_state.unix_seconds + duration, simulation_mode, whole_step > 0)
 			if region.pending_policy_changes.size() != pending_policies_before:
 				_refresh_fiscal_controls()
 				_refresh_inspector(false)
