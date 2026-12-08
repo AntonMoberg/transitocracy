@@ -70,6 +70,8 @@ var draft_key := 0
 var draft_node: Node3D
 var info_key := -1
 var info_node: Node3D
+var flow_key := -1
+var flow_node: Node3D
 var street_key := ""
 var street_node: Node3D
 var street_thread: Thread
@@ -195,7 +197,7 @@ func clear() -> void:
 		chunk.node.queue_free()
 	chunks.clear()
 	pending.clear()
-	for node in [static_node, roads_node, transit_node, draft_node, street_node, labels_node, info_node]:
+	for node in [static_node, roads_node, transit_node, draft_node, street_node, labels_node, info_node, flow_node]:
 		if node != null:
 			node.queue_free()
 	street_node = null
@@ -209,6 +211,8 @@ func clear() -> void:
 	draft_node = null
 	info_node = null
 	info_key = -1
+	flow_node = null
+	flow_key = -1
 	static_key = 0
 	roads_key = 0
 	transit_key = 0
@@ -393,6 +397,9 @@ func _process(delta: float) -> void:
 	if map != null and map.info_revision != info_key:
 		info_key = map.info_revision
 		_replace("info_node", _build_info(map.info_overlay))
+	if map != null and hash([map.flow_trace_revision, line_scale_step]) != flow_key:
+		flow_key = hash([map.flow_trace_revision, line_scale_step])
+		_replace("flow_node", _build_flows(map.flow_trace))
 	var started: int = Time.get_ticks_msec()
 	while not pending.is_empty() and Time.get_ticks_msec() - started < BUILD_BUDGET_MSEC:
 		_build_neighborhood(pending.pop_front())
@@ -949,6 +956,40 @@ func _build_info(overlay: Dictionary) -> Node3D:
 		color.a = 0.7
 		_ribbon(batch, circle, 6.0, INFO_LIFT + 0.05, color)
 	_add_mesh(node, batch, "info")
+	return node
+
+
+## "Who uses this" desire lines as arcs over the city, as wide as their share.
+func _build_flows(trace: Dictionary) -> Node3D:
+	if trace.is_empty() or trace.pairs.is_empty():
+		return null
+	var node := Node3D.new()
+	node.name = "Flows"
+	var batch := Batch.new()
+	var color: Color = trace.get("color", Color("e0782f"))
+	var peak: float = maxf(0.001, float(trace.pairs[0].value))
+	var scale: float = _line_scale()
+	for pair in trace.pairs:
+		var start: Vector2 = pair.from
+		var end: Vector2 = pair.to
+		var span_m: float = start.distance_to(end) * 1000.0
+		if span_m < 20.0:
+			continue
+		var strength: float = sqrt(float(pair.value) / peak)
+		var width_m: float = (3.0 + 14.0 * strength) * scale
+		var rise_m: float = 15.0 + span_m * 0.12
+		var right: Vector2 = Vector2(-(end - start).y, (end - start).x).normalized() * start.distance_to(end) * 0.12
+		var previous := Vector3.ZERO
+		for step in range(25):
+			var t: float = float(step) / 24.0
+			var shape: float = 4.0 * t * (1.0 - t)
+			var at: Vector3 = _v3(start.lerp(end, t) + right * shape, 6.0 + rise_m * shape)
+			if step > 0:
+				var along: Vector3 = at - previous
+				var side: Vector3 = Vector3(-along.z, 0.0, along.x).normalized() * width_m * 0.5
+				batch.quad(previous - side, at - side, at + side, previous + side, Vector3.UP, Color(color, 1.0).lerp(Color.WHITE, 0.25 * (1.0 - strength)))
+			previous = at
+	_add_mesh(node, batch, "transit")
 	return node
 
 

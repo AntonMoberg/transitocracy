@@ -17,7 +17,9 @@ const COMPACT_INTERCITY_MIN_KM = 2.5
 ## city_ids limits the work to trips starting in those cities (empty = everywhere).
 ## focus (neighborhood id -> true) also totals trips with both ends inside it as
 ## "focus_modes" (car, transit, active): the trips a line can actually carry.
-static func daily(region, flow_profile, service = null, city_ids: Array = [], focus: Dictionary = {}) -> Dictionary:
+## trace_line_id also returns "trace": {Vector2i(origin, destination): riders}
+## for that line ("who rides it").
+static func daily(region, flow_profile, service = null, city_ids: Array = [], focus: Dictionary = {}, trace_line_id: int = -1) -> Dictionary:
 	if service == null:
 		service = TransitNetwork.service(region)
 	var count: int = region.neighborhoods.size()
@@ -30,7 +32,7 @@ static func daily(region, flow_profile, service = null, city_ids: Array = [], fo
 	work_trips.resize(count)
 	var work_minutes := PackedFloat32Array()
 	work_minutes.resize(count)
-	var result := {"by_mode": by_mode, "work_trips": work_trips, "work_minutes": work_minutes, "line_riders": {}, "focus": focus, "focus_modes": Vector3.ZERO}
+	var result := {"by_mode": by_mode, "work_trips": work_trips, "work_minutes": work_minutes, "line_riders": {}, "focus": focus, "focus_modes": Vector3.ZERO, "trace_line": trace_line_id, "trace": {}}
 	if flow_profile == null:
 		return result
 	var cities: Dictionary = {}
@@ -157,6 +159,9 @@ static func _add(result: Dictionary, service, record_at: int, origin: int, desti
 		minutes.y = line_option.x
 		line_id = int(service.lines[int(line_option.y)].id)
 	_record(result, record_at, work_count + other, work_count, split, minutes, line_id)
+	if line_id >= 0 and line_id == result.trace_line:
+		var pair := Vector2i(origin, destination)
+		result.trace[pair] = float(result.trace.get(pair, 0.0)) + (work_count + other) * split.y
 	if not result.focus.is_empty() and result.focus.has(origin) and result.focus.has(destination) and origin != destination:
 		result.focus_modes += split * (work_count + other)
 

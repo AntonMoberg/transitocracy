@@ -40,6 +40,7 @@ const UndoStack = preload("res://scripts/game/undo_stack.gd")
 const UndoRebuild = preload("res://scripts/simulation/undo_rebuild.gd")
 const AreaSummaries = preload("res://scripts/game/area_summaries.gd")
 const InfoViews = preload("res://scripts/game/info_views.gd")
+const FlowTrace = preload("res://scripts/game/flow_trace.gd")
 const SummaryPanel = preload("res://scripts/ui/summary_panel.gd")
 const ModeChoice = preload("res://scripts/simulation/mode_choice.gd")
 const TransitTool = preload("res://scripts/game/transit_tool.gd")
@@ -904,6 +905,9 @@ func _choose_hud_tool(index: int) -> void:
 
 
 func _dismiss_hud() -> void:
+	if map_view != null and not map_view.flow_trace.is_empty():
+		clear_flow_trace()
+		return
 	if map_view!=null and not map_view.park_mode.is_empty():
 		if not map_view.park_blocks.is_empty():
 			map_view.park_blocks.clear()
@@ -2451,6 +2455,7 @@ func _on_road_link_clicked(link_id: int, world_position: Vector2) -> void:
 		_refresh_toll_controls()
 		map_view.set_selected_road_link(link_id)
 		_show_road_inspector(link_id)
+		_show_road_users(link_id)
 	match tool_name:
 		"Junction":
 			var result: Dictionary = RoadPlanner.add_junction(region, world_position, link_id)
@@ -3326,8 +3331,8 @@ func _record_area_summaries() -> void:
 		if selected_jurisdiction_id >= 0:
 			summary_panel.show_area(selected_jurisdiction_id)
 		hover_card_area_id = -1
-		transit_tool.refresh_lines()
 		refresh_info_view()
+		_refresh_line_trace()
 	last_day_traffic_profile = traffic_profile
 
 
@@ -3381,6 +3386,7 @@ func _on_transit_changed() -> void:
 	transit_tool.refresh_lines()
 	_refresh_fiscal_controls()
 	refresh_info_view()
+	_refresh_line_trace()
 	map_view.queue_redraw()
 
 
@@ -3389,6 +3395,48 @@ func transit_pick_km() -> float:
 	if city_view != null and city_view.visible:
 		return city_view.view_width_km() / maxf(1.0, city_view.size.x)
 	return 1.0 / maxf(0.001, map_view._map_scale() * map_view.zoom)
+
+
+# --- Who uses this -------------------------------------------------------------
+
+## Selecting a road shows where its rush-hour cars come from and go to.
+func _show_road_users(link_id: int) -> void:
+	var index: int = RoadGraph.link_index(region, link_id)
+	var trace: Dictionary = FlowTrace.road_users(region, traffic_state, index)
+	if not trace.is_empty():
+		trace.link_id = link_id
+	map_view.set_flow_trace(trace)
+	transit_tool.refresh_lines()
+	if trace.is_empty():
+		inspector.text += "\n\n[color=#667d83]Who drives here shows once the day's traffic is routed%s.[/color]" % (" (large maps route whole cities, not single roads)" if region.is_large_scale else "")
+	elif trace.pairs.is_empty():
+		inspector.text += "\n\n[b]Who drives here (7–9 am)[/b]\nNo cars use this road at rush hour."
+	else:
+		inspector.text += "\n\n" + FlowTrace.summary_text(trace)
+
+
+## Show or hide who rides a line (from the Transit drawer's line list).
+func toggle_line_riders(line_id: int) -> void:
+	if String(map_view.flow_trace.get("kind", "")) == "line" and int(map_view.flow_trace.get("line_id", -1)) == line_id:
+		clear_flow_trace()
+		return
+	map_view.set_flow_trace(FlowTrace.line_riders(region, flow_profile, line_id))
+	transit_tool.refresh_lines()
+
+
+## Keep a shown line trace current (new day, edits); drop it if the line is gone.
+func _refresh_line_trace() -> void:
+	if String(map_view.flow_trace.get("kind", "")) != "line":
+		transit_tool.refresh_lines()
+		return
+	var line_id: int = int(map_view.flow_trace.line_id)
+	map_view.set_flow_trace({} if TransitNetwork.find_line(region, line_id).is_empty() else FlowTrace.line_riders(region, flow_profile, line_id))
+	transit_tool.refresh_lines()
+
+
+func clear_flow_trace() -> void:
+	map_view.set_flow_trace({})
+	transit_tool.refresh_lines()
 
 
 # --- Info views ---------------------------------------------------------------

@@ -14,6 +14,7 @@ extends VBoxContainer
 const GameHUD = preload("res://scripts/ui/game_hud.gd")
 const TransitNetwork = preload("res://scripts/simulation/transit_network.gd")
 const TripChoices = preload("res://scripts/simulation/trip_choices.gd")
+const FlowTrace = preload("res://scripts/game/flow_trace.gd")
 
 const STOPS = "stops"
 const LINE = "line"
@@ -577,6 +578,8 @@ func refresh_lines() -> void:
 		empty.add_theme_color_override("font_color", GameHUD.MUTED)
 		lines_box.add_child(empty)
 		return
+	var trace: Dictionary = host.map_view.flow_trace if host.map_view != null else {}
+	var traced_line: int = int(trace.get("line_id", -1)) if String(trace.get("kind", "")) == "line" else -1
 	for line in host.region.transit_lines:
 		var row := HBoxContainer.new()
 		row.add_theme_constant_override("separation", 6)
@@ -589,14 +592,23 @@ func refresh_lines() -> void:
 		label.text = "%s • %s" % [line.name, "%s riders/day" % _count(riders) if riders >= 0.0 else "opens today"]
 		label.tooltip_text = "%s • %d stops • %.1f km • %d vehicles at %d km/h • $%s a day" % [line.mode, line.stop_points.size(), line.length_km, TransitNetwork.vehicles(line, host.region), roundi(TransitNetwork.line_speed(host.region, line)), _count(TransitNetwork.daily_operating_cost(line, host.region))]
 		label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		label.clip_text = true
 		row.add_child(label)
+		var line_id: int = int(line.id)
+		var who := Button.new()
+		who.text = "Riders"
+		who.toggle_mode = true
+		who.button_pressed = line_id == traced_line
+		who.focus_mode = Control.FOCUS_NONE
+		who.tooltip_text = "Show where this line's riders travel from and to"
+		who.pressed.connect(func(): host.toggle_line_riders(line_id))
+		row.add_child(who)
 		var headway := SpinBox.new()
 		headway.min_value = 2
 		headway.max_value = 60
 		headway.value = float(line.headway_min)
 		headway.suffix = "min"
 		headway.tooltip_text = "Time between vehicles"
-		var line_id: int = int(line.id)
 		headway.value_changed.connect(func(value: float): set_headway(line_id, value))
 		row.add_child(headway)
 		var remove := Button.new()
@@ -606,6 +618,15 @@ func refresh_lines() -> void:
 		remove.pressed.connect(remove_line.bind(line_id))
 		row.add_child(remove)
 		lines_box.add_child(row)
+		if line_id == traced_line:
+			var summary := RichTextLabel.new()
+			summary.bbcode_enabled = true
+			summary.fit_content = true
+			summary.scroll_active = false
+			summary.add_theme_font_size_override("normal_font_size", 12)
+			summary.add_theme_font_size_override("bold_font_size", 12)
+			summary.text = FlowTrace.summary_text(trace) if not trace.pairs.is_empty() else "No riders yet today."
+			lines_box.add_child(summary)
 
 
 static func _count(value: float) -> String:

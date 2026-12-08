@@ -134,6 +134,9 @@ var transit_hover_travel := Vector2.ZERO
 const TRANSIT_ARROW_SPACING = 70.0
 ## Info view colouring from InfoViews.build: {fills, rings, legend} or {}.
 var info_overlay: Dictionary = {}
+## "Who uses this" desire lines from FlowTrace ({kind, pairs, total, title, unit, color}).
+var flow_trace: Dictionary = {}
+var flow_trace_revision := 0
 var info_revision := 0
 ## area id -> triangle indices of its polygon (InfoViews fills), {} = not drawable
 var info_triangles: Dictionary = {}
@@ -640,6 +643,8 @@ func set_planning_preview(start_point: Vector2, kind: String = "") -> void:
 
 func set_selected_road_link(link_id: int) -> void:
 	selected_road_link_id = link_id
+	if link_id < 0 and String(flow_trace.get("kind", "")) == "road":
+		set_flow_trace({})
 	refresh_static()
 
 
@@ -1047,6 +1052,7 @@ func _draw_dynamic_content(pen) -> void:
 	_draw_info_overlay(pen)
 	_draw_level_borders(pen)
 	_draw_transit(pen)
+	_draw_flow_trace(pen)
 	if selected_jurisdiction_id >= 0:
 		var selected = region.jurisdictions[selected_jurisdiction_id]
 		_draw_polygon_border(pen, selected, Color("26363c", 0.7), 6.0)
@@ -2161,6 +2167,57 @@ func _draw_info_overlay(pen) -> void:
 		var color: Color = ring[2]
 		pen.draw_circle(at, radius, Color(color, 0.10))
 		pen.draw_arc(at, radius, 0.0, TAU, 48, Color(color, 0.55), 1.5, true)
+
+
+func set_flow_trace(trace: Dictionary) -> void:
+	flow_trace = trace
+	flow_trace_revision += 1
+	refresh_dynamic()
+
+
+## Desire lines from origin to destination, as wide as their share, curving to
+## their right so the two directions between a pair stay apart; a caption on top.
+func _draw_flow_trace(pen) -> void:
+	if flow_trace.is_empty() or flow_trace.pairs.is_empty():
+		return
+	var color: Color = flow_trace.get("color", Color("e0782f"))
+	var peak: float = maxf(0.001, float(flow_trace.pairs[0].value))
+	for index in range(flow_trace.pairs.size() - 1, -1, -1):
+		var pair: Dictionary = flow_trace.pairs[index]
+		var start: Vector2 = _world_to_screen(pair.from)
+		var end: Vector2 = _world_to_screen(pair.to)
+		var span: float = start.distance_to(end)
+		if span < 4.0:
+			continue
+		var strength: float = sqrt(float(pair.value) / peak)
+		var width: float = 2.0 + 8.0 * strength
+		var direction: Vector2 = (end - start) / span
+		var bend: Vector2 = Vector2(-direction.y, direction.x) * span * 0.18
+		var curve := PackedVector2Array()
+		for step in range(17):
+			var t: float = float(step) / 16.0
+			curve.append(start.lerp(end, t) + bend * 4.0 * t * (1.0 - t))
+		var stroke: Color = Color(color.darkened(0.15), 0.6 + 0.35 * strength)
+		pen.draw_polyline(curve, Color(1, 1, 1, 0.55), width + 2.0, true)
+		pen.draw_polyline(curve, stroke, width, true)
+		var tip: Vector2 = curve[curve.size() - 1]
+		var heading: Vector2 = (tip - curve[curve.size() - 3]).normalized()
+		var side: Vector2 = Vector2(-heading.y, heading.x) * (width + 3.0)
+		pen.draw_colored_polygon(PackedVector2Array([tip, tip - heading * (width + 7.0) + side, tip - heading * (width + 7.0) - side]), stroke)
+		pen.draw_circle(start, 2.0 + width * 0.4, Color(color, 0.9))
+	var font := get_theme_default_font()
+	var caption: String = "%s  •  %s %s  •  Esc clears" % [flow_trace.title, _flow_count(float(flow_trace.total)), flow_trace.unit]
+	var caption_width: float = font.get_string_size(caption, HORIZONTAL_ALIGNMENT_LEFT, -1, 14).x
+	var at := Vector2((size.x - caption_width) * 0.5, maxf(70.0, hud_insets.y + 50.0))
+	pen.draw_rect(Rect2(at - Vector2(12, 20), Vector2(caption_width + 24, 30)), Color(0.97, 0.97, 0.95, 0.94))
+	pen.draw_rect(Rect2(at - Vector2(12, 20), Vector2(4, 30)), color)
+	pen.draw_string(font, at, caption, HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color("26363c"))
+
+
+static func _flow_count(value: float) -> String:
+	if value >= 10000.0:
+		return "%.0fk" % (value / 1000.0)
+	return "%d" % roundi(value)
 
 
 func set_info_overlay(overlay: Dictionary) -> void:
