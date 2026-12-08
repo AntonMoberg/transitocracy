@@ -1,6 +1,6 @@
 # Transitocracy: level-based views and UX overhaul
 
-Status: Phases 0–2 implemented on the `levels` branch (Phase 2 in two commits: 2a mode choice and area summaries, 2b gateway-linked layers with speed as time step only); Phase 3 in progress (3a bus lines with preview on the 2D map done; after playtesting, the Neighborhood level was folded into a deep-zooming City level and stops snap to any street; 3b 3D City view done as a switchable mode of the City level, which will also take over the close-up building detail planned for the old Neighborhood 3D view; 3c tram and metro lines (tracks on main streets, tunnel or viaduct per metro leg, congestion slowing street-running lines) and info views (Traffic, Transit, Commute, Land use on keys 4–7), stops placed first and connected into lines, done; and "who uses this" flows for roads and lines done: Phase 3 complete); Phase 4 started (frame time fixes, see Phase 4 below) · Author: planning session, 2026-12-07
+Status: Phases 0–2 implemented on the `levels` branch (Phase 2 in two commits: 2a mode choice and area summaries, 2b gateway-linked layers with speed as time step only); Phase 3 in progress (3a bus lines with preview on the 2D map done; after playtesting, the Neighborhood level was folded into a deep-zooming City level and stops snap to any street; 3b 3D City view done as a switchable mode of the City level, which will also take over the close-up building detail planned for the old Neighborhood 3D view; 3c tram and metro lines (tracks on main streets, tunnel or viaduct per metro leg, congestion slowing street-running lines) and info views (Traffic, Transit, Commute, Land use on keys 4–7), stops placed first and connected into lines, done; and "who uses this" flows for roads and lines done: Phase 3 complete); Phase 4 frame-time work done (City level renders only through the 3D view; the remaining State/Region work moved to Phase 8). **2026-12-08: the gameplay loop was revised (§8)**: start in one city, generate the world lazily as cities unlock, data-driven biomes, and infill growth in areas enclosed by the player's roads. The roadmap (§9) was reordered to match · Author: planning sessions, 2026-12-07 and 2026-12-08
 
 ## 1. Goal
 
@@ -244,7 +244,129 @@ scenes/           main_menu.tscn, game.tscn, level views as scenes
 
 ---
 
-## 8. Phased roadmap
+## 8. Gameplay loop: start small, grow the world (revised 2026-12-08)
+
+Up to now a new game has generated a whole state (32, 256 or 768 municipalities, about a minute of generation) and dropped the player into it. Phases 0–4 made the levels work, but this exposed the deeper version of problem 3 in §2: most of the map has nothing for the player to do yet. The revised loop:
+
+1. **Start in one town** (about 20–50k people) in a forgiving biome (coastal plain or river valley). Only the City level exists. There is no Region or State view and no breadcrumb above the city.
+2. **Neighbouring cities are visible but locked.** They grow on their own and exchange commuters with your town through gateways.
+3. **Milestones unlock neighbours one city at a time,** in the same county or the next one. Unlocking generates more of the world beyond them.
+4. **Milestones also unlock tools,** so the early game has few tools and few views.
+5. **The player draws the frame and the city fills it in.** Arterials, collectors and transit decide where growth goes; areas enclosed by them develop by themselves, and the player can stop or change that.
+6. **Higher levels appear when they have content.** Region appears with the first joined neighbour, State when the joined cities span two regions.
+
+### 8.1 World model: provinces generated outward
+
+**Two scales of generation.**
+
+| Scale | What | How it is generated | Stored? |
+|---|---|---|---|
+| Fine | Local relief, gullies, ground and vegetation texture, small streams | Pure function of seed + position (noise), at any time | No, recomputed |
+| Macro | Biome, base elevation, ridges and passes, drainage (rivers, lakes), coastline, settlement sites, jurisdictions | Per **province**, under constraints from provinces that already exist | Yes, in the save |
+
+**Province:** the unit of macro generation, a cell of about 40 km on a jittered grid (the same seed + grid scheme as `state_geography.cell_site` / `cell_grid_at_point`). A province is also a **county**: one jurisdiction holding 2–6 settlement sites. The unit the player unlocks is a single **city** inside a province.
+
+**Frontier rule:** macro generation always runs **one ring of provinces ahead** of what is revealed. Revealed provinces are those containing a joined or discovered city. When a city joins, its province and the provinces next to it are revealed, and the next ring is generated on a worker.
+
+**Constraints a new province must meet** (taken from its generated neighbours):
+- **Elevation:** shared border samples are fixed; the new province blends into them over a margin of about 4 km.
+- **Biome adjacency:** see §8.2.
+- **River obligations:** a river that leaves a generated province into an ungenerated one is recorded at the border (position, flow, water level). The new province must carry it downhill to the sea, a lake or a larger river. A river entering from an ungenerated province sets a minimum catchment that the upstream province must later supply (by merging tributaries before the border). Obligations are checked by a test across many seeds and unlock orders.
+- **Coastline:** a low-frequency "continentalness" field, a pure function of seed + position, decides land and sea. Coasts therefore always continue across province borders. Each province's shoreline is then refined locally (bays, headlands, beaches or cliffs by biome).
+
+**Unlock order may change the world.** Two players with the same seed who unlock in different orders can get different maps. This is accepted: the rules guarantee coherence, not reproducibility, and generated provinces are saved. Making it order-independent while keeping rivers coherent would be far more complex.
+
+**Regions** are groups of 4–6 provinces formed as they are generated: a new province joins the region of its largest generated neighbour unless that region is full, in which case it starts a new region.
+
+### 8.2 Biomes
+
+A biome is **one row of data** (`scripts/world/biomes.gd`): terrain parameters, water rules, settlement rules, rendering palette and adjacency tags. Adding a biome means adding a row, not writing code.
+
+| Biome | Terrain | Water | Settlements and gameplay |
+|---|---|---|---|
+| Coastal plain | Low, gentle | Estuaries, beaches, low cliffs | Large port cities; flat and cheap to build. **Start biome.** |
+| River valley | Broad floodplain between low ridges | One major river, meanders and oxbows | Linear towns along the river; bridges matter. **Start biome.** |
+| Rolling farmland | Low hills | Small streams, ponds | Sparse small towns; cheap rail |
+| Prairie / steppe | Very flat, long horizons | Few, slow rivers | Widely spaced grid towns; long straight corridors |
+| Wetland delta | Flat, barely above the sea | Braided channels, marsh, lagoons | Land is scarce and costly to drain; causeways and ferries |
+| Forested uplands | Medium, dissected hills | Many creeks, reservoirs | Small towns in valleys; tunnels pay off |
+| Lake district | Hummocky, glacial | Chains of lakes with outflows | Constrained land; causeways and ferries |
+| Mountains | Ridged ranges with **passes** | Headwaters, gorges, snow | Few sites; corridors must use passes; viaducts and tunnels are expensive |
+| Fjord coast | Steep walls dropping into the sea | Long sea inlets | Narrow shore towns; crossing an inlet is a major project |
+| Arid mesa / canyon | Plateaus cut by canyons | Rare rivers in deep canyons | Towns on rims or canyon floors; bridges span canyons |
+
+**Assignment rules** (a light constraint solver over the province graph, in generation order):
+- Each biome has an **elevation band** (low, mid, high) and a **moisture band** (dry, temperate, wet). Neighbours may differ by at most one band on each axis. For example, mountains never touch the coast directly, except as a fjord coast.
+- Some biomes have extra rules: a **fjord coast** needs mountains inland and sea; a **wetland delta** needs the sea and an incoming major river; an **arid mesa** needs the dry band.
+- Within the allowed set, the pick is weighted by two pure noise fields (elevation tendency and moisture) and by the size of the river obligations entering the province.
+- If nothing fits, the solver uses a **transition biome** (rolling farmland or forested uplands), which can sit next to most biomes.
+- Biomes blend over the border margin. Elevation, palette and vegetation are interpolated so borders never show as lines.
+
+### 8.3 Terrain quality for the 3D view
+
+The terrain was built to read as a 2D map: a 2 km elevation grid, lakes stamped in as ellipses, rivers drawn as flat ribbons and mountain ranges stamped onto noise. In perspective these look flat. Changes:
+- **Relief:** the macro drainage grid stays coarse (about 2 km). The visible surface adds position-pure detail at about 250 m: ridged and domain-warped noise for mountains, softer noise for hills, amplitude set by biome. The exact resolution is decided by measurement in Phase 5.
+- **Passes:** placed on purpose as saddles between ranges; `terrain_route_planner` prefers them, so highways and rail visibly go through them.
+- **Rivers carve their valleys.** The drainage network is computed first; the terrain is then lowered around each river (channel, banks, a floodplain whose width depends on stream order). Water surfaces slope downhill along the river instead of sitting at a fixed level.
+- **Lakes come from depression filling** (the priority-flood code in `_make_drainage` already does this), so their shapes follow the terrain, each with an outflow river.
+- **Light erosion:** a cheap erosion pass per province (or analytic erosion noise) gives slopes drainage texture.
+- **Sea:** a depth gradient, shallow-water colour near the shore, and beaches or cliffs by biome and slope.
+- **Shading:** slope-based rock, a snow line and vegetation by biome, and a water shader with depth tint and shoreline foam.
+
+### 8.4 Cities: hidden, discovered, joined
+
+| State | What the player sees | Simulation | Generated detail |
+|---|---|---|---|
+| Hidden | Nothing (fog) | None, or only a pending site | Macro only, if in the generated ring |
+| Discovered | Faded on the edge of the City view and later on the Region map, with name, population and growth trend | **Aggregate growth** (below), trips through its gateway | Footprint and summary only, no streets |
+| Joined | A full city you can enter and edit | Full city layer | Streets, parcels, buildings |
+
+**Locked cities grow on their own.** They follow the same growth rules as joined ones, but in aggregate: the built-up footprint grows outward along their arterials, with population and jobs to match, and no streets or buildings are generated. Their growth rate rises with their **access to joined cities**, so connecting a neighbour by road or transit makes it grow, and that growth moves you towards its unlock milestone.
+
+**Joining a city** runs on a worker with a progress bar: it generates its streets and buildings to fit the footprint it has reached (as `starter_fabric` does for starting cities today), stitches its border with the joined city next to it (`city_border_seams`), reveals its province, and generates the next ring.
+
+**Unlock conditions** combine a connection and a milestone, for example "a road or transit line reaches Millbrook" plus "your network has 30% transit mode share" or "40k people". A city in another county is unlocked by milestones only for now. A political or budget step (the county agrees, you take on its budget) is a possible later addition.
+
+### 8.5 Development: the player draws the frame, the city fills it
+
+Today growth is **proposal → approval**: `graph_growth_planner` ranks candidate districts, and the player opens Zoning, reviews them, sets the grid, character and land use, and approves and funds them. This is problem 6 in §2, and it is busywork. The new model:
+
+1. **Enclosed areas become development areas.** The city's arterials and collectors (generated or built by the player), water, steep slopes and the city boundary split the land into **areas** (faces of that planar network). An area **qualifies** for development once at least about 70% of its edge is road frontage or a natural edge, and at least one side has a built road. Open sides get a provisional edge street. Areas larger than about 1 km² are split by automatic collectors.
+2. **Infill is opt-out.** When an area qualifies and there is demand, a suggestion appears on the map and in the news ticker ("Riverside: mid-density residential, ~2,400 people, $1.2M"). It **starts by itself after a few in-game days** unless the player pauses, edits or rejects it. A global **Pause growth** switch stops all of it. When funds run low, suggestions wait in a queue.
+3. **Policy areas replace per-district plans.** The player paints zoning policy areas (density cap, use mix, neighbourhood character, parking rules); every infill inside them follows that policy. The existing plan editor stays as **Edit this area** for fine control.
+4. **Transit drives demand.** Accessibility from stops and stations raises demand and the default density of nearby areas, so a new tram line makes the areas along it fill first.
+
+The street lattice, stable block addresses, phased street construction and neighbourhood character system all stay. What changes is the **planning unit** (an area enclosed by the road network instead of a block cluster proposed by the planner) and the **default** (growth happens unless stopped).
+
+### 8.6 Tools unlocked by milestones
+
+| Stage (example milestone) | Unlocks |
+|---|---|
+| Start: one town | Arterials and collectors, bus lines, zoning policy paint, parks |
+| Small city (30k people) | Tram, road upgrades (bus lanes, widening), Edit this area |
+| Growing city (transit share 20%) | Upzoning near stations, parking caps, pedestrian zones |
+| First neighbour joined | Region view, commuter rail, highways and interchanges |
+| Larger metro (250k across joined cities) | Metro, congestion pricing, county policy |
+| Second region | State view, intercity rail, state policy |
+
+Numbers are placeholders for playtesting. Each unlock appears in the news ticker with a short "try it" hint (principle 7, teach in context).
+
+### 8.7 What changes in existing code
+
+| File(s) | Change |
+|---|---|
+| `mainland_shape`, `state_geography` | A fixed outline split top-down becomes a continentalness field plus provinces built bottom-up; `STATE_LAND_AREA_KM2` goes away |
+| `terrain_generator`, `terrain_data` | Generation per province with border constraints and river obligations; biome parameters; carved rivers, filled lakes, finer visible relief. `land_polygon`, `bounds` and the global grids become a growable world extent made of provinces |
+| `settlement_generator`, `settlement_boundaries`, `region_generator`, `region_setup` | Run per province; settlement sites by biome; regions formed as provinces are generated |
+| `road_network_generator`, `regional_route_plan` | Highways and inter-town roads built only between joined cities; corridors to discovered cities reserved through passes |
+| `development_planner`, `graph_growth_planner`, `development_budget` | Areas enclosed by the road network, opt-out suggestions, policy areas, queue when funds are low |
+| `level_stack`, `main_menu` | Levels gated by progression; the World detail choice goes away (New Game takes only a seed) |
+| `area_summaries`, `sim_layers` | Discovered cities as aggregate gateway sources with their own growth |
+| New: `scripts/world/` | `biomes.gd`, `province.gd`, `province_generator.gd`, `world_frontier.gd`, `river_obligations.gd`, `city_unlocks.gd`, `milestones.gd` |
+
+---
+
+## 9. Phased roadmap
 
 Every phase ends with a playable build. Work on a branch (`levels`) and keep `main` playable.
 
@@ -290,33 +412,65 @@ Result on the small map: p50 / p95 of 3.3 / 5.1 ms (State), 3.2 / 4.9 ms (Region
 
 **Still to do in Phase 4:**
 - ~~2D City view as the 3D view from above.~~ Done (2026-12-08): the City level renders only through `city_view_3d.gd`. Its top view is an orthographic camera looking straight down that follows the 2D map's camera, so the map's tools, borders, labels and selections draw on top in place, with the map's own world drawing turned off (`world_hidden`). V tilts it. Live traffic, colour per lane and direction from a texture, moved to the 3D view. Still on the old map at City level: its feature data (the 3D streets are built from it) and the tool overlays.
-- **Split the first simulation step of each game hour** (~24 ms: it rebuilds the hour's demand) from the step itself, for example by building the hour in an idle frame before it is due, or by spreading link and local-street work over the frames between steps.
-- State and Region views baked once on entering, the commuter rail tool, the highway and arterial tools at Region, and deleting the old renderer (as listed above).
+- ~~Split the first simulation step of each game hour.~~ Done (2026-12-08): the hour summary, the new hour's demand and loading local streets are spread over the frames between steps; the worst step is now ~16 ms.
+- **Moved to Phase 8:** the State and Region views baked on entering, the commuter rail tool, and the highway and arterial tools at Region. With the revised loop (§8) those levels only appear once the player has joined neighbours, so they are built together with progression. Deleting the old renderer goes with them.
 
-### Phase 5: Neighborhood 3D view
-- Free camera, extruded buildings, lanes and sidewalks from the cross-sections, stops, cosmetic agents spawned from flows.
-- Cross-section editor (A/B Street style): reorder lanes, add a bus lane, bike lane or trees, with an impact preview.
-- **Done when:** walking down a street matches the numbers (busy roads look busy, stops have riders).
+Phases 5 and 6 do not depend on each other. Phase 6 changes how the game feels the most, so it can go first.
 
-### Phase 6: Automatic growth, policy and feedback
-- `GrowthDirector`: districts grow automatically from demand, access and policy areas, with visible construction animation.
-- Policy cards per jurisdiction: congestion pricing (already modeled as fees), parking caps, transit-oriented upzoning, fares, tax rates. Each shows its trade-offs and lag time.
+### Phase 5: Terrain and biomes (in today's fixed world)
+- Data-driven biomes (§8.2) assigned over today's map with the adjacency rules, blended at borders.
+- Finer visible relief, passes, carved river valleys with sloping water, lakes from depression filling, coast by biome (§8.3).
+- 3D shading by slope and biome, sea depth gradient, water shader.
+- Done in the current fixed world so it can be judged and tested before generation becomes lazy.
+- **Done when:** each biome appears on at least one of three test seeds, every river flows downhill to the sea or a lake, highways use passes, and the 3D City view still meets the 8 ms p95 frame budget.
+
+### Phase 6: Infill development
+- Areas enclosed by the road network, qualification rule, provisional edge streets, automatic collectors in large areas (§8.5).
+- Opt-out suggestions with a countdown, Pause growth, a queue when funds are low.
+- Zoning policy paint; the plan editor becomes Edit this area.
+- Demand and default density raised by transit accessibility.
+- **Done when:** a player who draws a loop of arterials sees the enclosed area develop without opening Zoning, and a tram line makes the areas along it fill first.
+
+### Phase 7: Province world and a one-city start
+- Continentalness field, provinces on a jittered grid, the frontier ring, border constraints, river obligations (§8.1).
+- New Game generates the start province and one ring; the start city is in a coastal plain or river valley (§8.4).
+- Discovered cities with aggregate growth and gateway trips; joining a city on a worker; next ring generated on join.
+- Save and load of generated provinces (needed from here on, as the world now depends on play).
+- **Done when:** a new game starts in one town in well under the current ~1 minute, joining a neighbour adds its province and ring without a pause in play, and a test of many seeds and unlock orders finds no broken rivers, coastlines or border seams.
+
+### Phase 8: Progression and the upper levels
+- Unlock conditions and milestones; tool unlocks (§8.6).
+- Region view appears with the first joined neighbour, State view with the second region: bounded 2D bakes in a minimal style, county overlay and inspector (moved from Phase 4).
+- Commuter rail at Region, highway and inter-town arterial tools at Region (moved from Phase 4). Delete the old renderer and its tests.
+- **Done when:** a playthrough goes from one town to a two-region state using only milestones, and every new tool and level is introduced in the game rather than the README.
+
+### Phase 9: Policy and feedback
+- Policy cards per jurisdiction: congestion pricing (already modelled as fees), parking caps, transit-oriented upzoning, fares, tax rates. Each shows its trade-offs and lag time.
 - News ticker with "show me", advisor hints, an approval rating.
-- Light onboarding: the first 10 minutes guide you to build one line and watch ridership grow.
-- **Done when:** a player who never opens zoning still sees their city grow along the transit they build.
+- Light onboarding: the first 10 minutes guide you to build one line, draw one arterial loop, and watch both fill.
+- Close-up building detail in the City view (what was planned for the Neighborhood 3D view): extruded buildings, lanes and sidewalks from the cross-sections, cosmetic agents spawned from flows, and the cross-section editor.
+- **Done when:** a new player understands why their city grew where it did without reading the README.
 
-### Phase 7: Polish
-Sound, transition timing, camera feel, accessibility (UI scale, colorblind-safe info views), save and load.
+### Phase 10: Polish
+Sound, transition timing, camera feel, accessibility (UI scale, colorblind-safe info views).
 
 ---
 
-## 9. Decisions and risks
+## 10. Decisions and risks
 
 **Decisions (2026-12-07):**
 1. **Four levels:** State › Region › City › Neighborhood. County is a jurisdiction overlay inside Region (§4.2).
 2. **Cameras:** the City view uses a free camera with fixed tilt. The Neighborhood view uses a fully free 3D camera. State and Region are top-down 2D with no tilt.
 3. **Transit modes at launch:** bus, tram, metro and commuter rail.
 4. **Breaking changes are allowed** on the `levels` branch. Old saves, map tests and the current renderer may break or be deleted. Generation output may change.
+
+**Decisions (2026-12-08, §8):**
+5. **Start in one town** in a forgiving biome (coastal plain or river valley); Region and State appear through progression.
+6. **The world is generated lazily** in provinces, one ring ahead of what is revealed. Unlock order may change the map; generated provinces are saved.
+7. **The player unlocks single cities**, not whole provinces. A province is also a county.
+8. **About ten data-driven biomes**, each one row of data with adjacency bands.
+9. **Locked neighbours grow on their own** in aggregate, faster with better access to joined cities.
+10. **Growth is opt-out:** areas enclosed by the road network develop by themselves; the player steers with roads, transit and policy areas.
 
 
 | Risk | Mitigation |
@@ -326,5 +480,9 @@ Sound, transition timing, camera feel, accessibility (UI scale, colorblind-safe 
 | Neighborhood 3D performance with many buildings | MultiMesh, merged meshes per block, simplified neighbor ring |
 | Losing the existing test coverage | Keep generation and simulation tests; replace map tests with a per-level frame-budget test and navigation tests |
 | Players miss the continuous zoom | Scrolling past a level's zoom limit changes level, with an animated transition, so it still feels like zooming |
-| Automatic growth makes players feel less in control | Policy areas and growth corridors as strong levers, plus a "pin/block" option per district |
+| Automatic growth makes players feel less in control | Roads, transit and policy areas as strong levers; a countdown before each infill starts with pause, edit and reject; a global Pause growth switch |
+| Rivers, coasts or borders break where provinces meet | River obligations and fixed border samples (§8.1); a test generating many seeds in random unlock orders checks continuity |
+| Much of the code assumes one fixed state (`land_polygon`, global `bounds`, top-down partition) | A growable world extent object introduced first in Phase 7; Phase 5 terrain work written per province even while the world is still fixed |
+| Joining a city or generating a ring stalls play | Both run on workers against detached snapshots, as approvals do today; budget of a few seconds each, with a progress indicator |
+| Biome rules produce dull or repetitive maps | Weighted picks from noise fields plus extra rules per biome; an overview capture across seeds as a review tool (like `settlement_world_smoke --overview`) |
 | Four transit modes at once is a lot of work for Phase 3 | All four share one line model (`transit_line.gd`) with per-mode parameters. Bus ships first within the phase; tram and metro add only their infrastructure rules. Commuter rail ships in Phase 4. |
