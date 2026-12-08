@@ -103,6 +103,35 @@ static func grow(terrain, field, add_generated: Array[Vector2i], add_revealed: A
 	return stages
 
 
+## An independent copy to grow on a worker: the live terrain stays untouched
+## for the renderers (and for undo) until the grown world is published. Noise
+## and the field are pure and shared.
+static func copy(source):
+	var terrain = TerrainData.new()
+	for property in ["seed_value", "bounds", "width", "height", "geography_kind", "detail_noise", "visual_relief_noise", "visual_detail_noise", "visual_gully_noise", "climate_noise", "vegetation_noise", "ground_noise", "land_query", "shore_query", "water_exclusions"]:
+		terrain.set(property, source.get(property))
+	terrain.elevations = source.elevations.duplicate()
+	terrain.visual_valley_depths = source.visual_valley_depths.duplicate()
+	terrain.coastline = source.coastline.duplicate()
+	terrain.land_polygon = source.land_polygon.duplicate()
+	for coast in source.shorelines:
+		terrain.shorelines.append(coast.duplicate())
+	terrain.lakes.assign(source.lakes.duplicate(true))
+	terrain.lake_cells = source.lake_cells.duplicate(true)
+	terrain.rivers.assign(source.rivers.duplicate(true))
+	terrain.river_cells = source.river_cells.duplicate(true)
+	terrain.river_segment_cells = source.river_segment_cells.duplicate(true)
+	terrain.world = {}
+	for key in source.world:
+		var value = source.world[key]
+		if value is Dictionary or value is Array:
+			value = value.duplicate(true)
+		elif value is PackedByteArray or value is PackedInt32Array or value is PackedFloat32Array:
+			value = value.duplicate()
+		terrain.world[key] = value
+	return terrain
+
+
 ## Freezes river widths in newly revealed provinces and rebuilds rivers.
 static func reveal(terrain, provinces: Array[Vector2i]) -> void:
 	for grid in provinces:

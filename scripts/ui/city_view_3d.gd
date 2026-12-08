@@ -492,7 +492,7 @@ func _process(delta: float) -> void:
 ## neighborhood whose streets or buildings changed.
 func _refresh_content(force: bool) -> void:
 	var region = host.region
-	var key: int = hash([city_id, region.terrain != null, region.generation_seed])
+	var key: int = hash([city_id, region.terrain.get_instance_id() if region.terrain != null else 0, region.generation_seed])
 	if force or key != static_key or static_node == null:
 		static_key = key
 		var started: int = Time.get_ticks_msec()

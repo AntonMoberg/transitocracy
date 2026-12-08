@@ -81,6 +81,34 @@ static func generate(seed_value: int, progress = null):
 	return region
 
 
+## Generates the ring of provinces around every revealed town that is still
+## missing, with their counties and (hidden, dormant) towns. Run on a worker
+## after towns are revealed; the caller gives the region its own terrain copy.
+## Returns the provinces added.
+static func grow_ring(region) -> Array[Vector2i]:
+	var missing: Array[Vector2i] = []
+	for grid in revealed_provinces(region):
+		for neighbour in Provinces.ring(grid, 1):
+			if not region.provinces.has(neighbour) and not missing.has(neighbour):
+				missing.append(neighbour)
+	if missing.is_empty():
+		return missing
+	var first_city: int = region.cities.size()
+	var first_district: int = region.neighborhoods.size()
+	expand(region, missing)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash([region.generation_seed, first_city])
+	for city_id in range(first_city, region.cities.size()):
+		StateGeography.place_city_seed(region, region.cities[city_id])
+	for neighborhood_id in range(first_district, region.neighborhoods.size()):
+		var neighborhood = region.neighborhoods[neighborhood_id]
+		RegionGenerator._initial_zoning(region, neighborhood)
+		RegionGenerator._populate_capacity_and_occupancy(neighborhood, rng, region.cities[neighborhood.city_id]["density"])
+		StateGeography.initialize_neighborhood_development(region, neighborhood)
+	load("res://scripts/simulation/road_network_generator.gd").add_place_nodes(region, first_district, first_city)
+	return missing
+
+
 static func revealed_provinces(region) -> Array[Vector2i]:
 	var result: Array[Vector2i] = []
 	for city in region.cities:

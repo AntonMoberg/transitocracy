@@ -2639,6 +2639,7 @@ func _poll_road_rebuild() -> void:
 	traffic_state = result["traffic_state"]
 	traffic_profile = traffic_state.profile
 	map_view.region = region
+	map_view.refresh_terrain()
 	if result.get("edit_kind","")=="parks":
 		map_view.park_blocks.clear()
 		park_preview.clear()

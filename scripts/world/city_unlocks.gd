@@ -139,12 +139,32 @@ static func join(region, city_id: int) -> Dictionary:
 	region.city_status[city_id] = JOINED
 	var found: Array[int] = []
 	var districts: Array = []
-	for other in nearest_hidden(region, city_id, NEIGHBOURS_REVEALED):
+	var targets: Array[int] = nearest_hidden(region, city_id, NEIGHBOURS_REVEALED)
+	# The world grows on a copy of the terrain: the live one stays with the
+	# renderers (and the undo entry) until this world is published.
+	var province_world = load("res://scripts/world/province_world.gd")
+	var world_terrain = load("res://scripts/world/world_terrain.gd")
+	var newly_revealed: Array[Vector2i] = []
+	if region.terrain != null and region.terrain.world.has("generated"):
+		region.terrain = world_terrain.copy(region.terrain)
+		var revealed: Array[Vector2i] = province_world.revealed_provinces(region)
+		for other in targets:
+			var grid: Vector2i = region.cities[other].province
+			if not revealed.has(grid) and not newly_revealed.has(grid):
+				newly_revealed.append(grid)
+		# River widths in the new towns' provinces freeze before their streets
+		# and bridges are laid out.
+		if not newly_revealed.is_empty():
+			world_terrain.reveal(region.terrain, newly_revealed)
+	for other in targets:
 		var created: Array = discover(region, other)
 		if created.is_empty():
 			continue
 		found.append(other)
 		districts.append_array(created)
+	var grown: Array[Vector2i] = []
+	if region.terrain != null and region.terrain.world.has("generated"):
+		grown = province_world.grow_ring(region)
 	AccessibilityCalculator.recalculate(region)
 	var max_access := 1.0
 	for value in region.accessibility:
@@ -153,7 +173,7 @@ static func join(region, city_id: int) -> Dictionary:
 		NeighborhoodDynamics.initialize_neighborhood(region, neighborhood, max_access)
 	FiscalCalculator.assess_homes(region)
 	NeighborhoodDynamics.refresh_desirability(region)
-	return {"ok": true, "reason": "", "joined": city_id, "discovered": found}
+	return {"ok": true, "reason": "", "joined": city_id, "discovered": found, "provinces_added": grown.size()}
 
 
 ## Generate a hidden town in full: founding districts, residents and jobs,

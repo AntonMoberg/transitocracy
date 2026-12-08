@@ -27,7 +27,17 @@ static func _build_city_streets(region,progress=null) -> void:
 	region.neighborhood_spoke_link_ids.clear()
 	region.next_road_link_id = 0
 	region.next_road_project_id = 0
-	for neighborhood in region.neighborhoods:
+	add_place_nodes(region, 0, 0)
+	if progress!=null: progress.report("Founding towns",region)
+	for city_id in region.starting_city_ids:
+		load("res://scripts/world/town_founding.gd").found(region, city_id)
+
+
+## Gateway nodes for districts and hub nodes for towns from the given ids on
+## (the world grows on join: new provinces add town sites and districts).
+static func add_place_nodes(region, first_neighborhood: int, first_city: int) -> void:
+	for neighborhood_id in range(first_neighborhood, region.neighborhoods.size()):
+		var neighborhood = region.neighborhoods[neighborhood_id]
 		var node = RoadNodeData.new()
 		node.id = region.road_nodes.size()
 		node.position_km = neighborhood.position_km
@@ -37,7 +47,8 @@ static func _build_city_streets(region,progress=null) -> void:
 		region.road_nodes.append(node)
 		region.neighborhood_gateway_node_ids.append(node.id)
 		region.neighborhood_spoke_link_ids.append(-1)
-	for city in region.cities:
+	for city_id in range(first_city, region.cities.size()):
+		var city: Dictionary = region.cities[city_id]
 		var node = RoadNodeData.new()
 		node.id = region.road_nodes.size()
 		node.position_km = city["center_km"]
@@ -46,9 +57,6 @@ static func _build_city_streets(region,progress=null) -> void:
 		region.road_nodes.append(node)
 		region.city_hub_node_ids.append(node.id)
 		region.city_highway_access_node_ids.append(-1)
-	if progress!=null: progress.report("Founding towns",region)
-	for city_id in region.starting_city_ids:
-		load("res://scripts/world/town_founding.gd").found(region, city_id)
 
 
 ## Found a town discovered after the world was generated: its frame of

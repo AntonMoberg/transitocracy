@@ -380,23 +380,7 @@ func _ready() -> void:
 
 func set_region(new_region) -> void:
 	region = new_region
-	if new_region == null or new_region.terrain != terrain_texture_source:
-		terrain_detail_tiles.clear()
-		terrain_detail_queue.clear()
-		terrain_detail_requested.clear()
-		terrain_detail_visible.clear()
-		terrain_detail_active.clear()
-		terrain_detail_level = -1
-		terrain_detail_published_level = -1
-		terrain_texture_source = new_region.terrain if new_region != null else null
-		terrain_base_textures.clear()
-		terrain_texture = null
-		terrain_base_pending = new_region != null
-		terrain_uploads.clear()
-		if new_region == null:
-			terrain_relief_texture = null
-			terrain_slope_texture = null
-			terrain_contour_texture = null
+	_adopt_terrain(new_region)
 	district_fill_meshes.clear()
 	spatial_region = null
 	road_history_previous_hour = -1
@@ -415,6 +399,34 @@ func set_region(new_region) -> void:
 	zoom = 1.0
 	pan = Vector2.ZERO
 	refresh_static()
+
+
+## Keeps the view but takes a published world whose terrain was replaced (the
+## world grew on join, or an undo restored the smaller one).
+func refresh_terrain() -> void:
+	if region != null and region.terrain != terrain_texture_source:
+		_adopt_terrain(region)
+		refresh_static()
+
+
+func _adopt_terrain(new_region) -> void:
+	if new_region == null or new_region.terrain != terrain_texture_source:
+		terrain_detail_tiles.clear()
+		terrain_detail_queue.clear()
+		terrain_detail_requested.clear()
+		terrain_detail_visible.clear()
+		terrain_detail_active.clear()
+		terrain_detail_level = -1
+		terrain_detail_published_level = -1
+		terrain_texture_source = new_region.terrain if new_region != null else null
+		terrain_base_textures.clear()
+		terrain_texture = null
+		terrain_base_pending = new_region != null
+		terrain_uploads.clear()
+		if new_region == null:
+			terrain_relief_texture = null
+			terrain_slope_texture = null
+			terrain_contour_texture = null
 
 
 func _exit_tree() -> void:

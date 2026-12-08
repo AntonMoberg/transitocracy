@@ -10,6 +10,8 @@ const RoadRebuild = preload("res://scripts/simulation/road_rebuild.gd")
 const RoadGraph = preload("res://scripts/simulation/road_graph.gd")
 const DayCalculator = preload("res://scripts/simulation/multiscale_day_calculator.gd")
 const LevelStack = preload("res://scripts/levels/level_stack.gd")
+const ProvinceWorld = preload("res://scripts/world/province_world.gd")
+const Provinces = preload("res://scripts/world/province_grid.gd")
 
 const SEED = 8752568
 
@@ -86,10 +88,46 @@ func _run() -> void:
 		if buildings == 0:
 			errors.append("Revealed town %d has no buildings" % city_id)
 	_check_connected(after, "join")
+	_check_growth(region, after, result["edit_outcome"])
 	var day: Dictionary = DayCalculator.advance_day(after, after.current_day_key + 1, result["flow"], result["traffic_state"])
 	if day.is_empty():
 		errors.append("The next day did not run after joining")
 	_finish(errors)
+
+
+## Phase 7b step 4: joining generates the ring of provinces around the newly
+## revealed towns on a copy of the terrain; the live world is untouched (the
+## renderers and the undo entry keep it), and terrain already generated keeps
+## its heights and its revealed rivers.
+func _check_growth(before, after, outcome: Dictionary) -> void:
+	var before_provinces: int = before.provinces.size()
+	print("Provinces: %d before, %d after (%d added)" % [before_provinces, after.provinces.size(), int(outcome.get("provinces_added", 0))])
+	if after.terrain == before.terrain:
+		errors.append("Joining must grow a copy of the terrain, not the live one")
+	if before.terrain.world.generated.size() != before_provinces:
+		errors.append("The live terrain grew during the join")
+	for grid in ProvinceWorld.revealed_provinces(after):
+		for neighbour in Provinces.ring(grid, 1):
+			if not after.provinces.has(neighbour):
+				errors.append("Province %s next to a revealed town was not generated" % [neighbour])
+	if after.cities.size() > before.cities.size() and after.provinces.size() == before_provinces:
+		errors.append("Towns were added without provinces")
+	var changed := 0
+	var samples := 0
+	for city_id in before.starting_city_ids:
+		var center: Vector2 = before.cities[city_id].center_km
+		for index in range(24):
+			var point: Vector2 = center + Vector2.from_angle(index * 0.9) * (0.5 + index * 0.4)
+			samples += 1
+			if not is_equal_approx(before.terrain.elevation_at(point), after.terrain.elevation_at(point)) or before.terrain.water_at(point) != after.terrain.water_at(point):
+				changed += 1
+	if changed > 0:
+		errors.append("%d of %d terrain samples near revealed towns changed when the world grew" % [changed, samples])
+	if after.jurisdictions[0].polygon_km == before.jurisdictions[0].polygon_km and after.provinces.size() > before_provinces:
+		errors.append("The state's land did not grow with the world")
+	for city_id in range(before.cities.size(), after.cities.size()):
+		if Unlocks.status(after, city_id) != Unlocks.HIDDEN or _residents(after, city_id) > 0:
+			errors.append("New town site %d must start hidden and empty" % city_id)
 
 
 func _check_connected(region, label: String) -> void:
