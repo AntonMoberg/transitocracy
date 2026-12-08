@@ -27,6 +27,13 @@ static func attach(tree: SceneTree, size_index: int, seed_value:int=1729):
 static func settle_map(tree: SceneTree, map, timeout_ms: int = 15000) -> bool:
 	await tree.process_frame
 	var deadline := Time.get_ticks_msec() + timeout_ms
+	if map.world_hidden:
+		# The City level draws its world in the 3D view behind the map.
+		var view = map.get_parent().city_view
+		while not view.is_ready() and Time.get_ticks_msec() < deadline:
+			await tree.process_frame
+		await tree.process_frame
+		return view.is_ready()
 	while not map.chunk_renderer.is_settled() and Time.get_ticks_msec() < deadline:
 		await tree.create_timer(0.005).timeout
 	await tree.process_frame

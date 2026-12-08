@@ -18,9 +18,20 @@ signal road_empty_double_clicked(world_position: Vector2)
 signal road_cancel_requested
 signal jurisdiction_selected(jurisdiction_id: int)
 signal overlay_changed(layer: String, enabled: bool)
+## Double-click on an area: the player wants to open it as a level.
+signal jurisdiction_activated(jurisdiction_id: int)
+## Hovered navigation area under the pointer (-1 when none).
+signal area_hovered(jurisdiction_id: int, screen_position: Vector2)
+## Wheel/pinch pushed past the current level's zoom limits.
+signal zoom_out_limit
+signal zoom_in_limit(screen_position: Vector2)
+signal transit_point_added(world_position: Vector2)
+signal transit_finish_requested
+signal transit_hovered(world_position: Vector2)
 
 const FlowProfile = preload("res://scripts/simulation/flow_profile.gd")
 const StateGeography = preload("res://scripts/simulation/state_geography.gd")
+const TransitNetwork = preload("res://scripts/simulation/transit_network.gd")
 const JurisdictionData = preload("res://scripts/simulation/jurisdiction_data.gd")
 const ChunkRenderer = preload("res://scripts/ui/map_chunk_renderer.gd")
 const TerrainLayer = preload("res://scripts/ui/map_terrain_layer.gd")
@@ -96,6 +107,55 @@ var selected_purpose: String = FlowProfile.ALL
 var selected_id: int = -1
 var selected_candidate_id: int = -1
 var selected_jurisdiction_id: int = -1
+## Level navigation: zoom limits, the world rectangle the view centre must stay near,
+## and an optional resolver mapping a world point to the area a click refers to.
+var zoom_min: float = 1.0
+var zoom_max: float = INF
+var pan_bounds := Rect2()
+var area_resolver: Callable
+## Jurisdiction kinds whose labels show (and can be clicked); empty shows all.
+var label_kinds: Array = []
+## Areas whose borders are emphasized at the current level.
+var border_area_ids: Array = []
+## True at the City level, where the 3D view (looking straight down, behind this
+## control) draws the world: terrain, streets, buildings, transit lines, info
+## fills and flows. This map then only takes input and draws tools, borders and
+## labels on top.
+var world_hidden := false
+## Retained layers: drawn once and moved by a transform when the camera moves.
+## Info fills are in world km; borders in screen pixels at the zoom they were
+## drawn for (so antialiasing stays crisp), redrawn past ±25% zoom or on change.
+var info_layer: RetainedLayer
+var border_layer: RetainedLayer
+var border_key := 0
+var border_bake := Transform2D.IDENTITY
+var border_bake_scale := 0.0
+## When set, only these areas get labels (the divisions of the current area).
+var label_area_ids: Array = []
+## Transit line drawing (TransitTool): clicks become stops while active.
+var transit_drawing := false
+var transit_draft_points := PackedVector2Array()
+var transit_draft_line: Dictionary = {}
+var transit_hover_point := Vector2(NAN, NAN)
+## TransitTool task ("stops", "line" or "") and the stop selected for editing.
+var transit_task := ""
+var transit_selected_stop := -1
+## Stops of the line being drawn, and the travel direction a stop placed at the
+## hover point would serve (ZERO when none).
+var transit_draft_stop_ids: Array = []
+var transit_hover_travel := Vector2.ZERO
+const TRANSIT_ARROW_SPACING = 70.0
+## Info view colouring from InfoViews.build: {fills, rings, legend} or {}.
+var info_overlay: Dictionary = {}
+## "Who uses this" desire lines from FlowTrace ({kind, pairs, total, title, unit, color}).
+var flow_trace: Dictionary = {}
+var flow_trace_revision := 0
+var info_revision := 0
+## area id -> triangle indices of its polygon (InfoViews fills), {} = not drawable
+var info_triangles: Dictionary = {}
+var camera_tween: Tween
+var nav_hover_area_id: int = -1
+var last_hover_check_msec: int = 0
 var hovered_id: int = -1
 var aggregate_cache_region
 var aggregate_cache_level: String = ""
@@ -110,6 +170,10 @@ var pan: Vector2 = Vector2.ZERO:
 	set(value):
 		pan = value
 		view_pan = value
+## Map heading in radians: world directions are turned by this much on screen.
+## Shared with the 3D City view's camera yaw (same sign and meaning).
+var map_rotation := 0.0
+var rotating_pointer := false
 # Bake-view state: static content is recorded once per zoom band at (bake_pan,
 # bake_zoom) covering an extended viewport; pans and zooms between rebakes only
 # move that canvas item via a transform.
@@ -232,6 +296,19 @@ func _ready() -> void:
 	dynamic_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
 	add_child(dynamic_overlay)
 	move_child(dynamic_overlay, 3)
+	info_layer = RetainedLayer.new()
+	info_layer.painter = _paint_info_fills
+	info_layer.z_index = 100
+	add_child(info_layer)
+	move_child(info_layer, 3)
+	border_layer = RetainedLayer.new()
+	border_layer.painter = _paint_level_borders
+	border_layer.z_index = 100
+	add_child(border_layer)
+	move_child(border_layer, 4)
+	dynamic_overlay.mouse_exited.connect(func() -> void:
+		nav_hover_area_id = -1
+		area_hovered.emit(-1, Vector2.ZERO))
 	var navigation := HBoxContainer.new()
 	navigation.name = "MapNavigation"
 	navigation.z_index = 200
@@ -362,18 +439,21 @@ func _process(_delta: float) -> void:
 	view_origin = Vector2.ZERO
 	view_size = size
 	if region != null:
-		chunk_renderer.tick()
+		chunk_renderer.tick(world_hidden)
 		urban_layer.last_building_count = chunk_renderer.visible_buildings
 		urban_layer.last_street_count = chunk_renderer.visible_streets
 		last_drawn_neighborhood_borders = chunk_renderer.visible_districts
 		_apply_static_transform()
+		_sync_retained_layers()
 		var camera_key := "%s:%s:%s:%s:%s:%s" % [pan, zoom, size, show_terrain_overlay, show_slope_overlay, show_contours]
 		if camera_key != terrain_view_key:
 			terrain_view_key = camera_key
 			_static_update()
-			_draw_terrain_detail(null)
+			if not world_hidden:
+				_draw_terrain_detail(null)
 			refresh_dynamic()
-		terrain_layer.sync()
+		if not world_hidden:
+			terrain_layer.sync()
 		if overlays_dirty or Time.get_ticks_msec() - last_overlay_refresh_msec >= 67 and map_mode == "Trips":
 			overlays_dirty = true
 			_static_update()
@@ -589,6 +669,8 @@ func set_planning_preview(start_point: Vector2, kind: String = "") -> void:
 
 func set_selected_road_link(link_id: int) -> void:
 	selected_road_link_id = link_id
+	if link_id < 0 and String(flow_trace.get("kind", "")) == "road":
+		set_flow_trace({})
 	refresh_static()
 
 
@@ -946,8 +1028,20 @@ func _hit_aggregate_node(screen_position: Vector2) -> int:
 	return -1
 
 
+func set_world_hidden(hidden: bool) -> void:
+	if hidden == world_hidden:
+		return
+	world_hidden = hidden
+	terrain_layer.visible = not hidden
+	chunk_renderer.visible = not hidden
+	info_layer.visible = not hidden
+	refresh_static()
+	queue_redraw()
+
+
 func _draw() -> void:
-	draw_rect(Rect2(Vector2.ZERO, size), MapStyle.WATER)
+	if not world_hidden:
+		draw_rect(Rect2(Vector2.ZERO, size), MapStyle.WATER)
 	# The control supplies the water background. Retained terrain/geometry
 	# and interactive overlays draw above it. External redraws refresh labels.
 	if dynamic_overlay != null:
@@ -993,9 +1087,14 @@ func _draw_dynamic_content(pen) -> void:
 	if region == null:
 		return
 	var draw_started: int = Time.get_ticks_usec()
+	_draw_info_rings(pen)
+	_draw_transit(pen)
+	if not world_hidden:
+		_draw_flow_trace(pen)
 	if selected_jurisdiction_id >= 0:
 		var selected = region.jurisdictions[selected_jurisdiction_id]
-		_draw_polygon_border(pen, selected, Color("fff0b0", 0.95), 3.5)
+		_draw_polygon_border(pen, selected, Color("26363c", 0.7), 6.0)
+		_draw_polygon_border(pen, selected, Color("ffd65c"), 3.0)
 	if map_mode == "Zoning":
 		# Interactive suggestions use the live camera, like their hit tests.
 		# Keeping them in the band-scaled static bake can lose their coverage
@@ -1438,7 +1537,43 @@ func _screen_polyline(world_points: PackedVector2Array) -> PackedVector2Array:
 
 func _screen_transform() -> Transform2D:
 	var scale: float = _map_scale() * view_zoom
-	return Transform2D(Vector2(scale, 0.0), Vector2(0.0, scale), size * 0.5 + view_pan - _world_center() * scale)
+	return Transform2D(map_rotation, Vector2(scale, scale), 0.0, size * 0.5 + view_pan - (_world_center() * scale).rotated(map_rotation))
+
+
+## A world-aligned rectangle's footprint on screen (its corners' bounding box).
+func screen_bounds_of(world_rect: Rect2) -> Rect2:
+	var corners := [world_rect.position, Vector2(world_rect.end.x, world_rect.position.y), world_rect.end, Vector2(world_rect.position.x, world_rect.end.y)]
+	var result := Rect2(_world_to_screen(corners[0]), Vector2.ZERO)
+	for corner in corners:
+		result = result.expand(_world_to_screen(corner))
+	return result
+
+
+## The world area a screen rectangle covers (its corners' bounding box).
+func world_bounds_of(screen_rect: Rect2) -> Rect2:
+	var corners := [screen_rect.position, Vector2(screen_rect.end.x, screen_rect.position.y), screen_rect.end, Vector2(screen_rect.position.x, screen_rect.end.y)]
+	var result := Rect2(_screen_to_world(corners[0]), Vector2.ZERO)
+	for corner in corners:
+		result = result.expand(_screen_to_world(corner))
+	return result
+
+
+## The world point at the centre of the view.
+func view_center_world() -> Vector2:
+	return _world_center() - (pan / (_map_scale() * zoom)).rotated(-map_rotation)
+
+
+func _pan_for(world_center: Vector2, zoom_value: float) -> Vector2:
+	return ((_world_center() - world_center) * _map_scale() * zoom_value).rotated(map_rotation)
+
+
+## Turn the map about the centre of the view.
+func set_map_rotation(radians: float) -> void:
+	var center: Vector2 = view_center_world()
+	map_rotation = wrapf(radians, -PI, PI)
+	pan = _pan_for(center, zoom)
+	_sync_view()
+	refresh_static()
 
 
 func _offset_polyline(screen_points: PackedVector2Array, offset: float) -> PackedVector2Array:
@@ -1954,8 +2089,9 @@ func _draw_zoning_candidates(pen) -> void:
 	var visible_ids: Array[int] = []
 	var visible_seen: Dictionary = {}
 	if detailed:
-		var first: Vector2 = _screen_to_world(view_rect().position - Vector2(30.0, 30.0))
-		var last: Vector2 = _screen_to_world(view_rect().end + Vector2(30.0, 30.0))
+		var visible_cells: Rect2 = world_bounds_of(view_rect().grow(30.0))
+		var first: Vector2 = visible_cells.position
+		var last: Vector2 = visible_cells.end
 		var minimum := Vector2(INF, INF)
 		var maximum := Vector2(-INF, -INF)
 		for corner in [first, Vector2(last.x, first.y), last, Vector2(first.x, last.y)]:
@@ -2026,46 +2162,289 @@ func _visible_zoning_candidate_at(point: Vector2) -> int:
 	return built_id
 
 
-func _draw_boundaries(pen) -> void:
-	var state_polygon: PackedVector2Array = _screen_polyline(region.jurisdictions[0].polygon_km)
-	if state_polygon.size() >= 3:
-		pen.draw_colored_polygon(state_polygon, Color("c7e9d6"))
-		if terrain_texture != null:
-			var bounds: Rect2 = region.terrain.bounds
-			var base_texture: ImageTexture = terrain_relief_texture if show_terrain_overlay else terrain_texture
-			pen.draw_texture_rect(base_texture, Rect2(_world_to_screen(bounds.position), bounds.size * _map_scale() * view_zoom), false)
-			if show_slope_overlay and terrain_slope_texture != null:
-				pen.draw_texture_rect(terrain_slope_texture, Rect2(_world_to_screen(bounds.position), bounds.size * _map_scale() * view_zoom), false)
-			if show_contours and terrain_contour_texture != null:
-				pen.draw_texture_rect(terrain_contour_texture, Rect2(_world_to_screen(bounds.position), bounds.size * _map_scale() * view_zoom), false)
-			_draw_terrain_detail(pen)
-		_draw_terrain_water(pen)
-		_draw_polygon_border(pen, region.jurisdictions[0], Color("9eaca2"), 3.0)
-	if selected_jurisdiction_id >= 0:
-		var selected = region.jurisdictions[selected_jurisdiction_id]
-		if selected.kind in ["Region", "County", "City", "Neighborhood"]:
-			pen.draw_colored_polygon(_screen_polyline(selected.polygon_km), Color("e5d69a", 0.055))
-	_draw_neighborhood_boundaries(pen)
-	# Draw the smaller divisions first so the broader borders stay legible where they coincide.
-	for kind in ["City", "County", "Region"]:
-		if region.is_large_scale and view_zoom < 3.0 and kind == "City":
+## The current level's divisions (children and, in a Region, its counties), drawn
+## live over the baked map: dark lines on a light halo so they read on any terrain.
+## Move the retained layers with the camera; redraw borders when the level's
+## areas change or the zoom has drifted too far from the one they were drawn at.
+func _sync_retained_layers() -> void:
+	var screen: Transform2D = _screen_transform()
+	info_layer.transform = screen
+	var scale: float = _map_scale() * view_zoom
+	var key: int = hash([border_area_ids, region.jurisdictions.size(), size, map_rotation])
+	var ratio: float = scale / maxf(border_bake_scale, 0.000001)
+	if key != border_key or ratio < 0.8 or ratio > 1.25:
+		border_key = key
+		border_bake = screen
+		border_bake_scale = scale
+		border_layer.queue_redraw()
+	border_layer.transform = screen * border_bake.affine_inverse()
+
+
+func _paint_level_borders(pen: Node2D) -> void:
+	if region == null:
+		return
+	for area_id in border_area_ids:
+		if area_id < 0 or area_id >= region.jurisdictions.size():
 			continue
-		for area in region.jurisdictions:
-			if area.kind != kind:
-				continue
-			if not _jurisdiction_screen_rect(area).intersects(view_rect()):
-				continue
-			var color: Color = _jurisdiction_color(kind)
-			color.a = {"City": 0.46, "County": 0.72, "Region": 0.92}[kind]
-			if map_mode != "Zoning":
-				color.a = 0.12
-			if region.is_large_scale and view_zoom < 2.0:
-				color.a = 0.11 if kind == "County" else 0.31
-			_draw_polygon_border(pen, area, color, {"City": 1.0, "County": 1.5, "Region": 2.0}[kind])
-	if selected_jurisdiction_id >= 0:
-		var selected = region.jurisdictions[selected_jurisdiction_id]
-		if selected.kind in ["Region", "County", "City", "Neighborhood"]:
-			_draw_polygon_border(pen, selected, Color("fff0b0", 0.95), 3.5)
+		var area = region.jurisdictions[area_id]
+		if area.polygon_km.size() < 3:
+			continue
+		var points: PackedVector2Array = border_bake * area.polygon_km
+		points.append(points[0])
+		var width: float = {"Region": 2.6, "County": 2.2, "City": 1.8}.get(area.kind, 1.4)
+		pen.draw_polyline(points, Color(1, 1, 1, 0.6), width + 2.5, true)
+		pen.draw_polyline(points, Color(_jurisdiction_border_color(area.kind), 0.9), width, true)
+
+
+## Built lines as colored ribbons on a white casing with stop markers, then the
+## draft line being drawn (dashed) and the clicked stop points.
+## Info view fills (one colour per area) and, for transit, each stop's walking reach.
+func _paint_info_fills(pen: Node2D) -> void:
+	if info_overlay.is_empty():
+		return
+	var canvas: RID = pen.get_canvas_item()
+	for fill in info_overlay.fills:
+		var id: int = int(fill.area_id)
+		if not info_triangles.has(id):
+			info_triangles[id] = Geometry2D.triangulate_polygon(fill.polygon)
+		var indices: PackedInt32Array = info_triangles[id]
+		if indices.is_empty():
+			continue
+		var colors := PackedColorArray()
+		colors.resize(fill.polygon.size())
+		colors.fill(fill.color)
+		RenderingServer.canvas_item_add_triangle_array(canvas, indices, fill.polygon, colors)
+
+
+## Each stop's walking reach (transit info view), drawn live: a handful of circles.
+func _draw_info_rings(pen) -> void:
+	if info_overlay.is_empty():
+		return
+	var pixels_per_km: float = _map_scale() * view_zoom
+	for ring in info_overlay.rings:
+		var at: Vector2 = _world_to_screen(ring[0])
+		var radius: float = float(ring[1]) * pixels_per_km
+		if not Rect2(Vector2.ZERO, size).grow(radius).has_point(at):
+			continue
+		var color: Color = ring[2]
+		pen.draw_circle(at, radius, Color(color, 0.10))
+		pen.draw_arc(at, radius, 0.0, TAU, 48, Color(color, 0.55), 1.5, true)
+
+
+func set_flow_trace(trace: Dictionary) -> void:
+	flow_trace = trace
+	flow_trace_revision += 1
+	refresh_dynamic()
+
+
+## Desire lines from origin to destination, as wide as their share, curving to
+## their right so the two directions between a pair stay apart; a caption on top.
+func _draw_flow_trace(pen) -> void:
+	if flow_trace.is_empty() or flow_trace.pairs.is_empty():
+		return
+	var color: Color = flow_trace.get("color", Color("e0782f"))
+	var peak: float = maxf(0.001, float(flow_trace.pairs[0].value))
+	for index in range(flow_trace.pairs.size() - 1, -1, -1):
+		var pair: Dictionary = flow_trace.pairs[index]
+		var start: Vector2 = _world_to_screen(pair.from)
+		var end: Vector2 = _world_to_screen(pair.to)
+		var span: float = start.distance_to(end)
+		if span < 4.0:
+			continue
+		var strength: float = sqrt(float(pair.value) / peak)
+		var width: float = 2.0 + 8.0 * strength
+		var direction: Vector2 = (end - start) / span
+		var bend: Vector2 = Vector2(-direction.y, direction.x) * span * 0.18
+		var curve := PackedVector2Array()
+		for step in range(17):
+			var t: float = float(step) / 16.0
+			curve.append(start.lerp(end, t) + bend * 4.0 * t * (1.0 - t))
+		var stroke: Color = Color(color.darkened(0.15), 0.6 + 0.35 * strength)
+		pen.draw_polyline(curve, Color(1, 1, 1, 0.55), width + 2.0, true)
+		pen.draw_polyline(curve, stroke, width, true)
+		var tip: Vector2 = curve[curve.size() - 1]
+		var heading: Vector2 = (tip - curve[curve.size() - 3]).normalized()
+		var side: Vector2 = Vector2(-heading.y, heading.x) * (width + 3.0)
+		pen.draw_colored_polygon(PackedVector2Array([tip, tip - heading * (width + 7.0) + side, tip - heading * (width + 7.0) - side]), stroke)
+		pen.draw_circle(start, 2.0 + width * 0.4, Color(color, 0.9))
+	var font := get_theme_default_font()
+	var caption: String = "%s  •  %s %s  •  Esc clears" % [flow_trace.title, _flow_count(float(flow_trace.total)), flow_trace.unit]
+	var caption_width: float = font.get_string_size(caption, HORIZONTAL_ALIGNMENT_LEFT, -1, 14).x
+	var at := Vector2((size.x - caption_width) * 0.5, maxf(70.0, hud_insets.y + 50.0))
+	pen.draw_rect(Rect2(at - Vector2(12, 20), Vector2(caption_width + 24, 30)), Color(0.97, 0.97, 0.95, 0.94))
+	pen.draw_rect(Rect2(at - Vector2(12, 20), Vector2(4, 30)), color)
+	pen.draw_string(font, at, caption, HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color("26363c"))
+
+
+static func _flow_count(value: float) -> String:
+	if value >= 10000.0:
+		return "%.0fk" % (value / 1000.0)
+	return "%d" % roundi(value)
+
+
+func set_info_overlay(overlay: Dictionary) -> void:
+	info_overlay = overlay
+	info_revision += 1
+	info_triangles.clear()
+	if info_layer != null:
+		info_layer.queue_redraw()
+	queue_redraw()
+	if dynamic_overlay != null:
+		dynamic_overlay.queue_redraw()
+
+
+func _draw_transit(pen) -> void:
+	var ribbon: float = clampf(1.5 + zoom * 0.35, 2.0, 6.0)
+	# With the world hidden the 3D view draws lines, stops and the draft line.
+	if not world_hidden:
+		for line in region.transit_lines:
+			_draw_transit_line(pen, line, Color(String(line.color)), ribbon, false)
+		if not transit_draft_line.is_empty():
+			_draw_transit_line(pen, transit_draft_line, Color("26363c", 0.75), ribbon, true)
+		_draw_transit_stops(pen, ribbon)
+	for index in range(transit_draft_points.size()):
+		var stop: Dictionary = TransitNetwork.find_stop(region, int(transit_draft_stop_ids[index])) if index < transit_draft_stop_ids.size() else {}
+		var at: Vector2 = _stop_screen_position(stop, ribbon) if not stop.is_empty() else _world_to_screen(transit_draft_points[index])
+		pen.draw_arc(at, ribbon + 8.0, 0.0, TAU, 24, Color("26363c"), 2.5, true)
+	if transit_drawing and not is_nan(transit_hover_point.x):
+		var hover_at: Vector2 = _world_to_screen(transit_hover_point)
+		if transit_hover_travel != Vector2.ZERO:
+			var travel: Vector2 = transit_hover_travel.rotated(map_rotation).normalized()
+			hover_at += Vector2(-travel.y, travel.x) * (ribbon + 6.0)
+			_draw_transit_arrow(pen, hover_at + travel * 14.0, travel, 6.0, Color("287b88"))
+		if not transit_draft_points.is_empty():
+			pen.draw_dashed_line(_world_to_screen(transit_draft_points[transit_draft_points.size() - 1]), hover_at, Color("26363c", 0.45), 2.0, 6.0, true)
+		pen.draw_circle(hover_at, 6.0, Color(1, 1, 1, 0.6))
+		pen.draw_arc(hover_at, 6.0, 0.0, TAU, 20, Color("287b88"), 2.0, true)
+
+
+## Where a placed stop is drawn: beside the street on its side (metro on the line).
+func _stop_screen_position(stop: Dictionary, width: float) -> Vector2:
+	var at: Vector2 = _world_to_screen(stop.point)
+	if String(stop.mode) == "Metro" or not stop.has("side"):
+		return at
+	var travel: Vector2 = TransitNetwork.travel_vector(stop).rotated(map_rotation)
+	return at + Vector2(-travel.y, travel.x) * (width * 1.5 + 5.0)
+
+
+## A chevron pointing along `direction`.
+func _draw_transit_arrow(pen, at: Vector2, direction: Vector2, size_px: float, color: Color) -> void:
+	var back: Vector2 = -direction * size_px
+	var side: Vector2 = Vector2(-direction.y, direction.x) * size_px * 0.8
+	pen.draw_polyline(PackedVector2Array([at + back + side, at, at + back - side]), color, maxf(1.5, size_px * 0.35), true)
+
+
+## Placed stops: circles for bus, diamonds for tram, squares for metro; outlined
+## in the colour of a line that serves them, grey while no line does.
+func _draw_transit_stops(pen, width: float) -> void:
+	if region.transit_stops.is_empty():
+		return
+	var colors: Dictionary = {}
+	for line in region.transit_lines:
+		for stop_id in line.get("stop_ids", []):
+			if not colors.has(stop_id):
+				colors[stop_id] = Color(String(line.color))
+	var radius: float = width + 3.0
+	var font := get_theme_default_font()
+	var names: bool = transit_drawing and _pixels_per_meter() >= 0.25
+	for stop in region.transit_stops:
+		var at: Vector2 = _stop_screen_position(stop, width)
+		if not Rect2(Vector2.ZERO, size).grow(20.0).has_point(at):
+			continue
+		var color: Color = colors.get(int(stop.id), Color("7a8a90"))
+		var outline := PackedVector2Array()
+		match String(stop.mode):
+			"Metro":
+				outline = PackedVector2Array([at + Vector2(-radius, -radius), at + Vector2(radius, -radius), at + Vector2(radius, radius), at + Vector2(-radius, radius)])
+			"Tram":
+				var r: float = radius * 1.3
+				outline = PackedVector2Array([at + Vector2(0, -r), at + Vector2(r, 0), at + Vector2(0, r), at + Vector2(-r, 0)])
+			_:
+				for step in range(16):
+					outline.append(at + Vector2.from_angle(TAU * step / 16.0) * radius)
+		pen.draw_colored_polygon(outline, Color.WHITE)
+		outline.append(outline[0])
+		pen.draw_polyline(outline, color, 2.5 if colors.has(int(stop.id)) else 2.0, true)
+		if int(stop.id) == transit_selected_stop:
+			pen.draw_arc(at, radius + 5.0, 0.0, TAU, 32, Color("ffd65c"), 3.0, true)
+		if names:
+			pen.draw_string_outline(font, at + Vector2(radius + 4.0, 4.0), String(stop.name), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, 4, Color(1, 1, 1, 0.9))
+			pen.draw_string(font, at + Vector2(radius + 4.0, 4.0), String(stop.name), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("26363c"))
+
+
+## A line in the lane it drives in (traffic keeps right), with arrows every
+## TRANSIT_ARROW_SPACING pixels: a loop is one stroke, a line that runs back and
+## forth is two, one on each side of the street.
+func _draw_transit_line(pen, line: Dictionary, color: Color, width: float, dashed: bool) -> void:
+	var path := PackedVector2Array()
+	for point in line.path_points:
+		path.append(_world_to_screen(point))
+	if path.size() < 2 or not Rect2(Vector2.ZERO, size).grow(200.0).intersects(_points_rect(path)):
+		return
+	var mode: String = String(line.get("mode", "Bus"))
+	var loop: bool = bool(line.get("loop", false))
+	if loop and mode != "Metro":
+		path.append(path[0])
+	if mode == "Metro":
+		width += 1.5
+	var kinds: Array = line.get("segments", [])
+	for direction in ([1] if loop else [1, -1]):
+		var points: PackedVector2Array = path.duplicate()
+		if direction < 0:
+			points.reverse()
+		# Half a stroke plus a clear gap from the centreline, so the two
+		# directions read as separate lines.
+		var lane: PackedVector2Array = _offset_polyline(points, -(width * 0.5 + 3.0))
+		if mode == "Metro":
+			# Tunnels dashed, viaducts solid with a dark casing.
+			for leg in range(lane.size() - 1):
+				var original: int = leg if direction > 0 else lane.size() - 2 - leg
+				var tunnel: bool = original >= kinds.size() or kinds[original] == "tunnel"
+				if tunnel:
+					pen.draw_line(lane[leg], lane[leg + 1], Color(1, 1, 1, 0.75), width + 3.0, true)
+					pen.draw_dashed_line(lane[leg], lane[leg + 1], color, width, 10.0, true)
+				else:
+					pen.draw_line(lane[leg], lane[leg + 1], Color("26363c", 0.85), width + 4.0, true)
+					pen.draw_line(lane[leg], lane[leg + 1], color, width, true)
+		else:
+			pen.draw_polyline(lane, Color(1, 1, 1, 0.9), width + 3.0, true)
+			if dashed:
+				for index in range(lane.size() - 1):
+					pen.draw_dashed_line(lane[index], lane[index + 1], color, width, 8.0, true)
+			else:
+				pen.draw_polyline(lane, color, width, true)
+		_draw_lane_arrows(pen, lane, maxf(3.5, width * 0.9))
+	if line.get("stop_ids", []).is_empty():
+		for point in line.stop_points:
+			var at: Vector2 = _world_to_screen(point)
+			pen.draw_circle(at, width + 2.0, Color.WHITE)
+			pen.draw_arc(at, width + 2.0, 0.0, TAU, 20, color, 2.0, true)
+
+
+## White chevrons spaced evenly along a screen polyline, pointing along it.
+func _draw_lane_arrows(pen, lane: PackedVector2Array, size_px: float) -> void:
+	var next: float = TRANSIT_ARROW_SPACING * 0.5
+	var along := 0.0
+	for index in range(1, lane.size()):
+		var a: Vector2 = lane[index - 1]
+		var b: Vector2 = lane[index]
+		var step: float = a.distance_to(b)
+		if step <= 0.001:
+			continue
+		var direction: Vector2 = (b - a) / step
+		while next <= along + step:
+			var at: Vector2 = a + direction * (next - along)
+			if Rect2(Vector2.ZERO, size).grow(10.0).has_point(at):
+				_draw_transit_arrow(pen, at + direction * size_px * 0.5, direction, size_px, Color(1, 1, 1, 0.95))
+			next += TRANSIT_ARROW_SPACING
+		along += step
+
+
+static func _points_rect(points: PackedVector2Array) -> Rect2:
+	var rect := Rect2(points[0], Vector2.ZERO)
+	for point in points:
+		rect = rect.expand(point)
+	return rect
 
 
 func _needs_terrain_raster() -> bool:
@@ -2104,9 +2483,7 @@ func _draw_terrain_detail(pen) -> void:
 	var terrain = region.terrain
 	var step_km: float = TERRAIN_DETAIL_STEPS[level]
 	var tile_km: float = step_km * TerrainDetailTile.PIXELS
-	var first: Vector2 = _screen_to_world(view_rect().position)
-	var last: Vector2 = _screen_to_world(view_rect().end)
-	var visible_world: Rect2 = Rect2(first, last - first).intersection(terrain.bounds)
+	var visible_world: Rect2 = world_bounds_of(view_rect()).intersection(terrain.bounds)
 	terrain_detail_visible.clear()
 	if not visible_world.has_area():
 		return
@@ -2161,55 +2538,19 @@ func _draw_cached_terrain_level(pen, terrain, level: int, visible_world: Rect2, 
 				continue
 			var tile: Dictionary = terrain_detail_tiles[key]
 			var origin: Vector2 = terrain.bounds.position + Vector2(x, y) * tile_km
-			var screen_rect := Rect2(_world_to_screen(origin), Vector2.ONE * tile_km * pixels_per_km)
+			# Tiles are drawn in their own frame, turned with the map.
+			var screen_rect := Rect2(Vector2.ZERO, Vector2.ONE * tile_km * pixels_per_km)
 			var texture_key: String = "terrain" if show_terrain_overlay else "color"
+			pen.draw_set_transform(_world_to_screen(origin), map_rotation)
 			if not show_terrain_overlay and tile.get("map_mesh") != null:
-				var transform := Transform2D(Vector2(pixels_per_km, 0.0), Vector2(0.0, pixels_per_km), screen_rect.position)
-				pen.draw_mesh(tile["map_mesh"], null, transform)
+				pen.draw_mesh(tile["map_mesh"], null, Transform2D(Vector2(pixels_per_km, 0.0), Vector2(0.0, pixels_per_km), Vector2.ZERO))
 			else:
 				pen.draw_texture_rect(tile[texture_key], screen_rect, false)
 			if show_slope_overlay:
 				pen.draw_texture_rect(tile["slope"], screen_rect, false)
 			if show_contours:
 				pen.draw_texture_rect(tile["contours"], screen_rect, false)
-
-
-func _draw_terrain_water(pen) -> void:
-	if region.terrain == null:
-		return
-	var terrain = region.terrain
-	for lake in terrain.lakes:
-		var center: Vector2 = lake["center"]
-		var radius: Vector2 = lake["radius"]
-		if minf(radius.x, radius.y) * _map_scale() * view_zoom < 1.0:
-			continue
-		if not _screen_visible(_world_to_screen(center), radius.length() * 1.25 * _map_scale() * view_zoom):
-			continue
-		var polygon := PackedVector2Array()
-		for point in lake["polygon"]:
-			polygon.append(_world_to_screen(point))
-		pen.draw_colored_polygon(polygon, Color("79cde2"))
-	for river in terrain.rivers:
-		if _map_scale() * view_zoom < 2.0 and float(river["width_km"]) < 0.12:
-			continue
-		var river_bounds: Rect2 = river["bounds"]
-		var visible_a: Vector2 = _world_to_screen(river_bounds.position)
-		var visible_b: Vector2 = _world_to_screen(river_bounds.end)
-		if not Rect2(visible_a, Vector2.ZERO).expand(visible_b).intersects(view_rect()):
-			continue
-		var line: PackedVector2Array = river["points"]
-		var widths: PackedFloat32Array = river.get("widths_km", PackedFloat32Array())
-		var water_color: Color = Color("6cc2dc")
-		for i in range(1, line.size()):
-			var a: Vector2 = _world_to_screen(line[i - 1])
-			var b: Vector2 = _world_to_screen(line[i])
-			if not Rect2(a, Vector2.ZERO).expand(b).grow(10.0).intersects(view_rect()):
-				continue
-			var width_km: float = (widths[i - 1] + widths[i]) * 0.5 if widths.size() == line.size() else float(river["width_km"])
-			var screen_width: float = maxf(1.0, width_km * _map_scale() * view_zoom)
-			pen.draw_line(a, b, water_color, screen_width, true)
-			if screen_width >= 3.0:
-				pen.draw_circle(b, screen_width * 0.5, water_color, true, -1.0, true)
+			pen.draw_set_transform(Vector2.ZERO)
 
 
 func _neighborhood_borders_visible(city) -> bool:
@@ -2222,47 +2563,6 @@ func _neighborhood_borders_visible(city) -> bool:
 	return maxf(bounds.size.x, bounds.size.y) >= 55.0 and parcel_extent >= 16.0
 
 
-func _draw_neighborhood_boundaries(pen) -> void:
-	last_drawn_neighborhood_borders = 0
-	for city_id in region.city_jurisdiction_ids:
-		var city = region.jurisdictions[city_id]
-		if not _neighborhood_borders_visible(city):
-			continue
-		for neighborhood_id in city.neighborhood_ids:
-			var neighborhood = region.neighborhoods[neighborhood_id]
-			if neighborhood.street_layout == null:
-				continue
-			var district = region.jurisdictions[neighborhood.jurisdiction_id]
-			if not _jurisdiction_screen_rect(district).intersects(view_rect()):
-				continue
-			var inhabited: bool = neighborhood.population > 0 or neighborhood.jobs > 0
-			var color: Color = CITY_COLORS[neighborhood.city_id % CITY_COLORS.size()]
-			color.a = 0.18 if inhabited else 0.035 + float(neighborhood_id % 3) * 0.015
-			var layout_id: int = neighborhood.street_layout.get_instance_id()
-			if not district_fill_meshes.has(layout_id):
-				if district_fill_meshes.size() > 1024:
-					for old_id in district_fill_meshes.keys().slice(0, 128):
-						district_fill_meshes.erase(old_id)
-				var vertices := PackedVector2Array()
-				for vertex_id in StreetLayoutOps.triangulate(district.polygon_km):
-					vertices.append(district.polygon_km[vertex_id] - district.bounds_km.position)
-				var mesh: ArrayMesh
-				if not vertices.is_empty():
-					var arrays: Array = []
-					arrays.resize(Mesh.ARRAY_MAX)
-					arrays[Mesh.ARRAY_VERTEX] = vertices
-					mesh = ArrayMesh.new()
-					mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
-				district_fill_meshes[layout_id] = mesh
-			var cached_mesh: ArrayMesh = district_fill_meshes[layout_id]
-			if cached_mesh != null:
-				var world_scale: float = _map_scale() * view_zoom
-				var transform := Transform2D(Vector2(world_scale, 0.0), Vector2(0.0, world_scale), _world_to_screen(district.bounds_km.position))
-				pen.draw_mesh(cached_mesh, null, transform, color)
-			_draw_polygon_border(pen, district, Color("c1d0b3", 0.65 if inhabited else 0.34), 1.0)
-			last_drawn_neighborhood_borders += 1
-
-
 func _draw_polygon_border(pen, area, color: Color, width: float) -> void:
 	var points: PackedVector2Array = _screen_polyline(area.polygon_km)
 	if points.size() < 3:
@@ -2272,8 +2572,20 @@ func _draw_polygon_border(pen, area, color: Color, width: float) -> void:
 
 
 func _jurisdiction_screen_rect(area) -> Rect2:
-	var upper_left: Vector2 = _world_to_screen(area.bounds_km.position)
-	return Rect2(upper_left, _world_to_screen(area.bounds_km.end) - upper_left)
+	return screen_bounds_of(area.bounds_km)
+
+
+## Darker border tones that stay readable on the light map.
+func _jurisdiction_border_color(kind: String) -> Color:
+	match kind:
+		"Region":
+			return Color("1d5f78")
+		"County":
+			return Color("8a5a14")
+		"Neighborhood":
+			return Color("4f6640")
+		_:
+			return Color("4d3f9a")
 
 
 func _jurisdiction_color(kind: String) -> Color:
@@ -2327,6 +2639,10 @@ func _jurisdiction_label_visible(area) -> bool:
 func _jurisdiction_label_eligible(area) -> bool:
 	if area.kind not in ["Region", "County", "City"]:
 		return false
+	if not label_kinds.is_empty() and area.kind not in label_kinds:
+		return false
+	if not label_area_ids.is_empty() and area.id not in label_area_ids:
+		return false
 	if not _jurisdiction_screen_rect(area).intersects(Rect2(Vector2.ZERO, size)):
 		return false
 	if region.is_large_scale and area.id != selected_jurisdiction_id:
@@ -2346,7 +2662,7 @@ func _ensure_jurisdiction_labels() -> void:
 	# Cache world-space anchors within zoom bands and 256-pixel pan cells.
 	# Recompute when new areas enter view, not on every navigation frame.
 	var band := _zoom_band()
-	var key: String = "%d:%s:%d:%s:%d:%s:%d" % [region.generation_seed, size, band, detail_level, selected_jurisdiction_id, Vector2i(pan / 256.0), region.current_day_key]
+	var key: String = "%d:%s:%d:%s:%d:%s:%d:%s:%.3f" % [region.generation_seed, size, band, detail_level, selected_jurisdiction_id, Vector2i(pan / 256.0), region.current_day_key, str(label_kinds) + str(hash(label_area_ids)), map_rotation]
 	if key == jurisdiction_layout_key:
 		return
 	jurisdiction_layout_key = key
@@ -2981,7 +3297,13 @@ func _zoom_at(screen_position: Vector2, factor: float) -> void:
 	if not is_finite(factor) or factor <= 0.0:
 		return
 	var old_zoom: float = zoom
-	zoom = clampf(zoom * factor, 1.0, minf(MAX_ZOOM, MAX_PIXELS_PER_KM / maxf(_map_scale(), 0.001)))
+	var upper: float = minf(zoom_max, minf(MAX_ZOOM, MAX_PIXELS_PER_KM / maxf(_map_scale(), 0.001)))
+	if factor < 1.0 and zoom <= zoom_min * 1.001:
+		zoom_out_limit.emit()
+	elif factor > 1.0 and zoom >= upper * 0.999:
+		zoom_in_limit.emit(screen_position)
+	_stop_camera_animation()
+	zoom = clampf(zoom * factor, zoom_min, upper)
 	var ratio: float = zoom / old_zoom
 	pan = screen_position - size * 0.5 - (screen_position - size * 0.5 - pan) * ratio
 	if pointer_down:
@@ -3022,7 +3344,24 @@ func _gui_input(event: InputEvent) -> void:
 				pointer_dragged = false
 				pointer_start = mouse_button.position
 			else:
+				if pointer_down and not pointer_dragged and transit_drawing:
+					if pointer_double_clicked:
+						transit_finish_requested.emit()
+					else:
+						transit_point_added.emit(_screen_to_world(mouse_button.position))
+					pointer_down = false
+					pointer_double_clicked = false
+					accept_event()
+					return
 				if pointer_down and not pointer_dragged:
+					if pointer_double_clicked and area_resolver.is_valid() and (map_mode != "Roads" or road_tool == "Inspect"):
+						var activated: int = area_resolver.call(_screen_to_world(mouse_button.position))
+						if activated >= 0:
+							jurisdiction_activated.emit(activated)
+							pointer_down = false
+							pointer_double_clicked = false
+							accept_event()
+							return
 					var clicked_label: int = _hit_jurisdiction_label(mouse_button.position)
 					if clicked_label >= 0:
 						jurisdiction_selected.emit(clicked_label)
@@ -3079,11 +3418,20 @@ func _gui_input(event: InputEvent) -> void:
 				pointer_down = false
 				pointer_double_clicked = false
 			accept_event()
-		elif mouse_button.button_index == MOUSE_BUTTON_RIGHT and mouse_button.pressed and map_mode == "Roads":
-			road_cancel_requested.emit()
+		elif mouse_button.button_index == MOUSE_BUTTON_RIGHT:
+			# Right-drag turns the map; a right click still cancels road drawing.
+			rotating_pointer = mouse_button.pressed
+			if mouse_button.pressed and map_mode == "Roads":
+				road_cancel_requested.emit()
 			accept_event()
 	elif event is InputEventMouseMotion:
 		var motion := event as InputEventMouseMotion
+		if rotating_pointer and motion.button_mask & MOUSE_BUTTON_MASK_RIGHT:
+			set_map_rotation(map_rotation - motion.relative.x * 0.006)
+			accept_event()
+			return
+		if transit_drawing:
+			transit_hovered.emit(_screen_to_world(motion.position))
 		_sync_view()
 		hover_world_position = _screen_to_world(motion.position)
 		if pointer_down:
@@ -3099,6 +3447,11 @@ func _gui_input(event: InputEvent) -> void:
 			var hovered_area_id: int = _hit_jurisdiction_label(motion.position)
 			if hovered_area_id < 0 and (map_mode == "Trips" or road_tool == "Inspect"):
 				hovered_area_id = _hit_jurisdiction_border(motion.position)
+			if area_resolver.is_valid() and Time.get_ticks_msec() - last_hover_check_msec >= 50:
+				last_hover_check_msec = Time.get_ticks_msec()
+				var area_under: int = area_resolver.call(_screen_to_world(motion.position))
+				nav_hover_area_id = area_under
+				area_hovered.emit(area_under, motion.position)
 			mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if hovered_area_id >= 0 or new_hover >= 0 or candidate_hover >= 0 else Control.CURSOR_ARROW
 			if new_hover != hovered_id:
 				hovered_id = new_hover
@@ -3134,7 +3487,7 @@ func _draw_hidden_road_selection(pen) -> void:
 	var points := PackedVector2Array()
 	var ppk: float = _map_scale() * zoom
 	if selected_local_street.x >= 0:
-		if MapStyle.visibility(ppk, MapStyle.road_range(MapStyle.RoadStyle.LOCAL)) > 0.05: return
+		if not world_hidden and MapStyle.visibility(ppk, MapStyle.road_range(MapStyle.RoadStyle.LOCAL)) > 0.05: return
 		var neighborhood = region.neighborhoods[selected_local_street.x]
 		var layout = neighborhood.street_layout
 		var index: int = selected_local_street.y
@@ -3143,10 +3496,16 @@ func _draw_hidden_road_selection(pen) -> void:
 			points = layout.edge_paths.get(index, PackedVector2Array([layout.nodes[int(edge.x)],layout.nodes[int(edge.y)]]))
 	elif selected_road_link_id >= 0:
 		var index: int = RoadGraph.link_index(region, selected_road_link_id)
-		if index >= 0 and not MapStyle.road_visible(region.road_links[index], ppk):
+		if index >= 0 and (world_hidden or not MapStyle.road_visible(region.road_links[index], ppk)):
 			points = region.road_links[index].points
 	if points.size() >= 2:
-		pen.draw_polyline(_screen_polyline(points), Color("f7e3a1"), 3.0, true)
+		# With the world in the 3D view, the selection is drawn here at any zoom.
+		var screen_points: PackedVector2Array = _screen_polyline(points)
+		if world_hidden:
+			pen.draw_polyline(screen_points, Color("26363c", 0.6), 7.0, true)
+			pen.draw_polyline(screen_points, Color("ffd65c"), 4.0, true)
+		else:
+			pen.draw_polyline(screen_points, Color("f7e3a1"), 3.0, true)
 
 
 func _hit_road_link(screen_position: Vector2) -> int:
@@ -3234,6 +3593,8 @@ func _hit_jurisdiction_border(screen_position: Vector2) -> int:
 func _jurisdiction_at(screen_position: Vector2) -> int:
 	if region == null:
 		return -1
+	if area_resolver.is_valid():
+		return area_resolver.call(_screen_to_world(screen_position))
 	var world_position: Vector2 = _screen_to_world(screen_position)
 	for city_id in region.city_jurisdiction_ids:
 		var city = region.jurisdictions[city_id]
@@ -3263,9 +3624,9 @@ func _scale_for_size(viewport_size: Vector2) -> float:
 func _on_view_resized() -> void:
 	if region != null and camera_view_size.x > 110.0 and camera_view_size.y > 110.0:
 		var previous_pixels: float = _scale_for_size(camera_view_size) * zoom
-		var anchor: Vector2 = _world_center() - pan / previous_pixels
+		var anchor: Vector2 = _world_center() - (pan / previous_pixels).rotated(-map_rotation)
 		zoom = clampf(previous_pixels / _map_scale(), 1.0, minf(MAX_ZOOM, MAX_PIXELS_PER_KM / _map_scale()))
-		pan = (_world_center() - anchor) * _map_scale() * zoom
+		pan = _pan_for(anchor, zoom)
 		_sync_view()
 	camera_view_size = size
 	refresh_static()
@@ -3295,11 +3656,11 @@ func _polyline_visible(points: PackedVector2Array) -> bool:
 
 
 func _world_to_screen(world_position: Vector2) -> Vector2:
-	return size * 0.5 + view_pan + (world_position - _world_center()) * _map_scale() * view_zoom
+	return size * 0.5 + view_pan + ((world_position - _world_center()) * _map_scale() * view_zoom).rotated(map_rotation)
 
 
 func _screen_to_world(screen_position: Vector2) -> Vector2:
-	return _world_center() + (screen_position - size * 0.5 - view_pan) / (_map_scale() * view_zoom)
+	return _world_center() + ((screen_position - size * 0.5 - view_pan) / (_map_scale() * view_zoom)).rotated(-map_rotation)
 
 
 func _node_radius(population: int) -> float:
@@ -3326,8 +3687,56 @@ func refresh_dynamic() -> void:
 
 
 func _sync_view() -> void:
+	if pan_bounds.has_area() and (camera_tween == null or not camera_tween.is_running()):
+		var center: Vector2 = view_center_world()
+		var clamped := Vector2(clampf(center.x, pan_bounds.position.x, pan_bounds.end.x), clampf(center.y, pan_bounds.position.y, pan_bounds.end.y))
+		if clamped != center:
+			pan = _pan_for(clamped, zoom)
 	view_pan = pan
 	view_zoom = zoom
+
+
+## Zoom that fits a world rectangle inside the part of the view not covered by the HUD.
+func fit_zoom(bounds: Rect2) -> float:
+	var free := Vector2(size.x - hud_insets.x - hud_insets.z, size.y - hud_insets.y - hud_insets.w) - Vector2(80, 80)
+	free = free.max(Vector2(160, 120))
+	var pixels_per_km: float = minf(free.x / maxf(bounds.size.x, 0.001), free.y / maxf(bounds.size.y, 0.001))
+	return clampf(pixels_per_km / _map_scale(), 0.05, minf(MAX_ZOOM, MAX_PIXELS_PER_KM / maxf(_map_scale(), 0.001)))
+
+
+## Moves the camera to frame `bounds`, optionally with a short eased flight.
+## A positive `fixed_zoom` uses that zoom and centres `bounds` on the full view instead.
+func focus_bounds(bounds: Rect2, animate: bool = true, duration: float = 0.35, fixed_zoom: float = -1.0) -> void:
+	var target_zoom: float = fixed_zoom if fixed_zoom > 0.0 else fit_zoom(bounds)
+	var free_center := Vector2(hud_insets.x + (size.x - hud_insets.x - hud_insets.z) * 0.5, hud_insets.y + (size.y - hud_insets.y - hud_insets.w) * 0.5)
+	if fixed_zoom > 0.0:
+		free_center = size * 0.5
+	# World point to put at screen centre so that `bounds` sits centred in the free area.
+	var target_center: Vector2 = bounds.get_center() - ((free_center - size * 0.5) / (_map_scale() * target_zoom)).rotated(-map_rotation)
+	_stop_camera_animation()
+	if not animate or not is_inside_tree():
+		_set_camera(target_center, target_zoom)
+		return
+	var start_zoom: float = zoom
+	var start_center: Vector2 = view_center_world()
+	camera_tween = create_tween()
+	camera_tween.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
+	camera_tween.tween_method(func(t: float) -> void:
+		_set_camera(start_center.lerp(target_center, t), exp(lerpf(log(start_zoom), log(target_zoom), t)))
+	, 0.0, 1.0, duration)
+	camera_tween.finished.connect(func() -> void: _sync_view(); refresh_static())
+
+
+func _set_camera(world_center: Vector2, new_zoom: float) -> void:
+	zoom = new_zoom
+	pan = _pan_for(world_center, zoom)
+	_sync_view()
+	refresh_dynamic()
+
+
+func _stop_camera_animation() -> void:
+	if camera_tween != null and camera_tween.is_running():
+		camera_tween.kill()
 
 
 func _zoom_band() -> int:
@@ -3341,7 +3750,7 @@ func _band_zoom(band: int) -> float:
 
 
 func _static_bake_key(band: int) -> String:
-	return "%s:%s:%s:%s:%d" % [size, map_mode, show_transit_overlay, selected_candidate_id, band]
+	return "%s:%s:%s:%s:%d:%.4f" % [size, map_mode, show_transit_overlay, selected_candidate_id, band, map_rotation]
 
 
 func _static_update() -> void:
@@ -3406,6 +3815,14 @@ class MapStaticLayer:
 	func _draw() -> void:
 		if map != null:
 			map._draw_static_content(self)
+
+
+class RetainedLayer:
+	extends Node2D
+	var painter: Callable
+	func _draw() -> void:
+		if painter.is_valid():
+			painter.call(self)
 
 
 class MapOverlay:

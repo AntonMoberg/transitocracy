@@ -9,7 +9,7 @@ func draw(map,pen) -> void:
 	var source:Dictionary=renderer.source
 	if source.is_empty(): return
 	var camera:Vector2=map._screen_to_world(map.size*.5)
-	var next_stamp:="%d:%d" % [source.epoch,roundi(log(ppk)/log(1.08))]
+	var next_stamp:="%d:%d:%.3f" % [source.epoch,roundi(log(ppk)/log(1.08)),map.map_rotation]
 	var font:Font=map.get_theme_default_font()
 	if next_stamp!=stamp or camera.distance_to(center)*ppk>32:
 		stamp=next_stamp; center=camera
@@ -32,7 +32,7 @@ func draw(map,pen) -> void:
 			var point:Vector2=map._world_to_screen(candidate.point)
 			if not Rect2(Vector2(15,45),map.size-Vector2(30,90)).has_point(point): continue
 			if names.has(candidate.name) and point.distance_to(names[candidate.name])<350: continue
-			var direction:Vector2=candidate.direction
+			var direction:Vector2=candidate.direction.rotated(map.map_rotation)
 			var size:Vector2=Vector2(absf(direction.x)*width+absf(direction.y)*18,absf(direction.y)*width+absf(direction.x)*18)+Vector2(12,12)
 			var box:=Rect2(point-size*.5,size)
 			if boxes.any(func(other):return other.intersects(box)): continue
@@ -41,7 +41,7 @@ func draw(map,pen) -> void:
 			placed["width"]=width
 			placements.append(placed)
 	for item in placements:
-		var angle:float=item.direction.angle()
+		var angle:float=wrapf(item.direction.angle()+map.map_rotation,-PI,PI)
 		if angle>PI*.5: angle-=PI
 		if angle<-PI*.5: angle+=PI
 		pen.draw_set_transform(map._world_to_screen(item.point),angle)

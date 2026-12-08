@@ -65,9 +65,7 @@ func draw(map, pen) -> void:
 	if meters < 0.003:
 		return
 	var viewport: Rect2 = map.view_rect()
-	var first_world: Vector2 = map._screen_to_world(viewport.position)
-	var last_world: Vector2 = map._screen_to_world(viewport.end)
-	var world_viewport := Rect2(first_world.min(last_world), (last_world - first_world).abs())
+	var world_viewport: Rect2 = map.world_bounds_of(viewport)
 	var building_deadline_us: int = Time.get_ticks_usec() + BUILDING_BUDGET_US
 	var pending_buildings := false
 	var casing_lines := PackedVector2Array()
@@ -82,7 +80,7 @@ func draw(map, pen) -> void:
 		var plan = neighborhood.development_plan
 		if layout == null or plan == null:
 			continue
-		var screen_bounds := Rect2(map._world_to_screen(layout.bounds.position), layout.bounds.size * map._map_scale() * map.view_zoom)
+		var screen_bounds: Rect2 = map.screen_bounds_of(layout.bounds)
 		if not screen_bounds.intersects(viewport):
 			continue
 		if map.map_mode != "Zoning":
@@ -226,7 +224,7 @@ func _draw_footprint(map, pen, neighborhood, deadline: int) -> bool:
 		footprint_cache[key] = mesh
 	if footprint_cache[key] != null:
 		var scale: float = map._map_scale() * map.view_zoom
-		var transform := Transform2D(Vector2(scale, 0.0), Vector2(0.0, scale), map._world_to_screen(layout.bounds.position))
+		var transform := Transform2D(map.map_rotation, Vector2(scale, scale), 0.0, map._world_to_screen(layout.bounds.position))
 		pen.draw_mesh(footprint_cache[key], null, transform)
 	return false
 
@@ -245,10 +243,10 @@ func _draw_blocks(map, pen, neighborhood, viewport: Rect2, meters: float, buildi
 	var chunk_bounds: Array[Rect2] = _chunk_bounds(layout)
 	var scale: float = map._map_scale() * map.view_zoom
 	var origin: Vector2 = map._world_to_screen(layout.bounds.position)
-	var transform := Transform2D(Vector2(scale, 0.0), Vector2(0.0, scale), origin)
-	var shadow_transform := Transform2D(Vector2(scale, 0.0), Vector2(0.0, scale), origin + Vector2(1.0, 1.5) * minf(3.0, meters * 2.0))
+	var transform := Transform2D(map.map_rotation, Vector2(scale, scale), 0.0, origin)
+	var shadow_transform := Transform2D(map.map_rotation, Vector2(scale, scale), 0.0, origin + Vector2(1.0, 1.5) * minf(3.0, meters * 2.0))
 	for chunk_id in range(chunk_bounds.size()):
-		var screen_bounds := Rect2(map._world_to_screen(chunk_bounds[chunk_id].position), chunk_bounds[chunk_id].size * scale)
+		var screen_bounds: Rect2 = map.screen_bounds_of(chunk_bounds[chunk_id])
 		if not screen_bounds.intersects(viewport):
 			continue
 		var first: int = chunk_id * BLOCKS_PER_MESH

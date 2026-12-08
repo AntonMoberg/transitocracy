@@ -53,6 +53,26 @@ static func prepare(region, state, previous_state = null, unix_seconds: int = -1
 		state.local_districts[neighborhood.id] = record
 
 
+## Load the current hour for districts still on the last one, within a time
+## budget, so the next advance_to doesn't do them all at once. True if it did any.
+static func prepare_hour(region, profile, state, budget_usec: int) -> bool:
+	var hour: int = floori(float(posmod(state.local_clock, 86400)) / 3600.0)
+	var deadline: int = Time.get_ticks_usec() + budget_usec
+	var worked := false
+	for neighborhood_id in state.local_districts:
+		var record: Dictionary = state.local_districts[neighborhood_id]
+		if record["hour"] == hour:
+			continue
+		var neighborhood = region.neighborhoods[neighborhood_id]
+		if record["queued"] > 0.00001:
+			_reroute(neighborhood, record)
+		_load_hour(neighborhood, profile, record, hour)
+		worked = true
+		if Time.get_ticks_usec() >= deadline:
+			break
+	return worked
+
+
 static func advance_to(region, profile, state, unix_seconds: int) -> void:
 	while state.local_clock < unix_seconds:
 		var hour: int = floori(float(posmod(state.local_clock, 86400)) / 3600.0)

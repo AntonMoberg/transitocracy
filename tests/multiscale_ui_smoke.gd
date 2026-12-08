@@ -11,7 +11,7 @@ func _initialize() -> void:
 
 func _run() -> void:
 	var main = await UiFixture.attach_small(self)
-	_check(main.simulation_mode == MultiScaleTraffic.MINUTE and main.mode_selector.item_count == 4 and main.speed_selector.item_count == 3, "mode and pace selectors are available")
+	_check(main.simulation_mode == MultiScaleTraffic.MINUTE and main.mode_selector.item_count == 3 and main.speed_selector.item_count == 3, "mode and pace selectors are available")
 	var start_day: int = main.last_dynamics_day_key
 	main._on_mode_selected(MultiScaleTraffic.DAY)
 	main._on_speed_selected(2)
@@ -38,13 +38,10 @@ func _run() -> void:
 	_check(main.last_dynamics_day_key == start_day + 2 and is_equal_approx(main.region.jurisdictions[0].income_tax_rate, new_tax_rate), "reprepared week applies the tax on its scheduled day")
 	_check(main.week_buffer != null and int(main.week_buffer.status()["ready"]) <= 7, "week preparation remains bounded")
 	main._on_jurisdiction_selected(main.region.cities[0]["jurisdiction_id"])
-	_check(main.simulation_mode == MultiScaleTraffic.MINUTE and main.map_view.detail_level == "Neighborhood", "local inspection switches to minute mode")
-	_check(not main.flow_timeline.week_mode, "leaving day mode restores the hourly timeline")
-	main._on_mode_selected(MultiScaleTraffic.HOUR)
-	_check(main.simulation_mode == MultiScaleTraffic.MINUTE, "hour mode stays unavailable during local inspection")
+	_check(main.simulation_mode == MultiScaleTraffic.DAY, "local inspection keeps the chosen time step")
+	main._on_mode_selected(MultiScaleTraffic.MINUTE)
+	_check(not main.flow_timeline.week_mode, "leaving day steps restores the hourly timeline")
 	main._on_jurisdiction_selected(0)
-	main._on_mode_selected(MultiScaleTraffic.SECOND)
-	_check(main.simulation_mode == MultiScaleTraffic.SECOND, "second mode can resume after macro time")
 	main._on_play_pressed()
 	var frozen_time: int = main.calendar_clock.unix_seconds
 	await process_frame
@@ -54,11 +51,11 @@ func _run() -> void:
 	main.traffic_state.unix_seconds = (pending_source_day + 1) * 86400
 	main.calendar_clock.unix_seconds = main.traffic_state.unix_seconds
 	main._queue_next_day(pending_source_day)
-	main._on_jurisdiction_selected(main.region.cities[0]["jurisdiction_id"])
+	main._on_mode_selected(MultiScaleTraffic.MINUTE)
 	var handoff_start: int = Time.get_ticks_msec()
 	while main.last_dynamics_day_key == pending_source_day and Time.get_ticks_msec() - handoff_start < 10000:
 		await process_frame
-	_check(main.last_dynamics_day_key == pending_source_day + 1 and main.simulation_mode == MultiScaleTraffic.MINUTE and main.traffic_state.cached_mode == MultiScaleTraffic.MINUTE, "mode changes during day preparation carry into the new day")
+	_check(main.last_dynamics_day_key == pending_source_day + 1 and main.simulation_mode == MultiScaleTraffic.MINUTE and not main.traffic_state.estimated, "mode changes during day preparation carry into the new day")
 	if failures == 0:
 		print("Multiscale UI smoke checks passed. Longest frame: %.1f ms" % longest_frame)
 	quit(1 if failures > 0 else 0)

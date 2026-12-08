@@ -22,18 +22,17 @@ func _run() -> void:
 	var flow = setup.flow
 	var traffic = setup.traffic_state
 	var independent_fork = MultiScaleTraffic.fork_for_week(traffic)
-	MultiScaleTraffic.advance(region, flow, independent_fork, clock.unix_seconds + 1, MultiScaleTraffic.SECOND)
+	MultiScaleTraffic.advance(region, flow, independent_fork, clock.unix_seconds + 60, MultiScaleTraffic.MINUTE)
 	var fork_alias_error := false
 	for rate in traffic.profile.quarter_hour_served[traffic.first_recorded_bin]:
 		if rate != Vector2.ZERO:
 			fork_alias_error = true
 			break
-	MultiScaleTraffic.advance(region, flow, traffic, clock.unix_seconds + 60, MultiScaleTraffic.SECOND)
+	MultiScaleTraffic.advance(region, flow, traffic, clock.unix_seconds + 60, MultiScaleTraffic.MINUTE)
 	var first_bin: int = traffic.first_recorded_bin
 	var next_bin_served := 0.0
 	for rate in traffic.profile.quarter_hour_served[first_bin + 1]:
 		next_bin_served += rate.x + rate.y
-	MultiScaleTraffic.change_mode(region, flow, traffic, MultiScaleTraffic.SECOND, MultiScaleTraffic.MINUTE)
 	MultiScaleTraffic.advance(region, flow, traffic, traffic.unix_seconds + 60, MultiScaleTraffic.MINUTE)
 	MultiScaleTraffic.change_mode(region, flow, traffic, MultiScaleTraffic.MINUTE, MultiScaleTraffic.HOUR)
 	MultiScaleTraffic.advance(region, flow, traffic, (traffic.unix_seconds / 3600 + 1) * 3600, MultiScaleTraffic.HOUR)

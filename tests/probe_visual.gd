@@ -11,6 +11,7 @@ func _initialize() -> void:
 func _run() -> void:
 	var main = load("res://scenes/main.tscn").instantiate()
 	root.add_child(main)
+	main.seed_generate_button.pressed.emit() # start from the main menu
 	while main.region == null:
 		await process_frame
 	main.playing = false

@@ -76,17 +76,24 @@ func _run() -> void:
 	_check(not hud.inspector_panel.visible,"Live inspector refresh reopened a dismissed panel")
 	# Text entry must keep global keyboard shortcuts from changing the clock.
 	hud.section_buttons.Menu.pressed.emit()
-	main.seed_input.get_line_edit().grab_focus()
+	var text_field := LineEdit.new()
+	hud.slots.Menu.add_child(text_field)
+	text_field.grab_focus()
 	var key := InputEventKey.new()
 	key.pressed = true
 	key.keycode = KEY_SPACE
 	main._input(key)
 	_check(not main.playing,"Typing into a field toggled playback")
-	main.seed_input.get_line_edit().release_focus()
+	text_field.release_focus()
+	text_field.queue_free()
 	main._dismiss_hud()
-	key.keycode = KEY_W
+	main._on_jurisdiction_selected(0)
+	main._dismiss_hud()
+	key.keycode = KEY_2
 	main._input(key)
-	_check(main.speed_selector.selected==1,"Playback shortcut stopped working")
+	_check(main.playing and main.speed_level==1,"Playback shortcut stopped working")
+	key.keycode = KEY_1
+	main._input(key)
 	# Capture populated contextual panels, including detailed city geometry.
 	root.size = Vector2i(1920,1080)
 	for step in range(5): await process_frame

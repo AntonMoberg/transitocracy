@@ -4,6 +4,7 @@ const RoadGraph = preload("res://scripts/simulation/road_graph.gd")
 const FlowProfile = preload("res://scripts/simulation/flow_profile.gd")
 const FiscalCalculator = preload("res://scripts/simulation/fiscal_calculator.gd")
 const UrbanRouting = preload("res://scripts/simulation/urban_routing.gd")
+const ModeChoice = preload("res://scripts/simulation/mode_choice.gd")
 
 
 static func prepare_routes(region, state, previous_state = null) -> void:
@@ -13,26 +14,10 @@ static func prepare_routes(region, state, previous_state = null) -> void:
 	var city_nodes := PackedInt32Array()
 	for node_id in region.city_route_node_ids:
 		city_nodes.append(node_id)
-	var region_nodes := PackedInt32Array()
-	region_nodes.resize(region.region_ids.size())
-	region_nodes.fill(-1)
-	var populations := PackedInt32Array()
-	populations.resize(region.region_ids.size())
-	for city in region.cities:
-		var region_id: int = city["region_id"]
-		var population: int = region.get_city_totals(city["id"])["population"]
-		if region_nodes[region_id] < 0 or population > populations[region_id]:
-			populations[region_id] = population
-			region_nodes[region_id] = region.city_route_node_ids[city["id"]]
-	for region_id in range(region_nodes.size()):
-		if region_nodes[region_id] < 0:
-			region_nodes[region_id] = city_nodes[0]
 	var costs: PackedVector2Array = RoadGraph.free_flow_costs(region)
 	state.compact_trees_by_mode = {
 		"city_nodes": city_nodes,
-		"region_nodes": region_nodes,
 		"city_trees": RoadGraph.group_route_trees(region, costs, city_nodes),
-		"region_trees": RoadGraph.group_route_trees(region, costs, region_nodes),
 	}
 
 
@@ -49,10 +34,11 @@ static func build_hour(region, profile, state, mode: int, hour: int) -> void:
 	if state.compact_trees_by_mode.is_empty():
 		prepare_routes(region, state)
 	var stage_start: int = Time.get_ticks_usec()
-	var region_mode: bool = mode == 3
-	var group_count: int = region.region_ids.size() if region_mode else region.cities.size()
+	# Large worlds keep the inter-city layer at city gateways for every time step;
+	# trips inside a city go to its streets through UrbanRouting.
+	var group_count: int = region.cities.size()
 	var grouped: Array[PackedFloat32Array] = []
-	var daily_od: Dictionary = profile.compact_region_od if region_mode else profile.compact_city_od
+	var daily_od: Dictionary = profile.compact_city_od
 	var work_daily: Array = daily_od[FlowProfile.WORK]
 	var shopping_daily: Array = daily_od[FlowProfile.COMMERCIAL]
 	var social_daily: Array = daily_od[FlowProfile.SOCIAL]
@@ -67,18 +53,19 @@ static func build_hour(region, profile, state, mode: int, hour: int) -> void:
 	var social_back: float = 1.0 / 24.0 if hour == 24 else social_curves["back"][hour]
 	var centers := PackedVector2Array()
 	centers.resize(group_count)
+	var parking_fees: PackedFloat32Array = ModeChoice.parking_fees_by_city(region)
 	for _group_id in range(group_count):
 		var row := PackedFloat32Array()
 		row.resize(group_count)
 		grouped.append(row)
-		centers[_group_id] = region.jurisdictions[region.region_ids[_group_id]].center_km if region_mode else region.cities[_group_id]["center_km"]
+		centers[_group_id] = region.cities[_group_id]["center_km"]
 	for origin_group in range(group_count):
 		var work_origin: PackedFloat32Array = work_daily[origin_group]
 		var shopping_origin: PackedFloat32Array = shopping_daily[origin_group]
 		var social_origin: PackedFloat32Array = social_daily[origin_group]
 		var grouped_origin: PackedFloat32Array = grouped[origin_group]
 		for destination_group in range(group_count):
-			if origin_group == destination_group and not region_mode:
+			if origin_group == destination_group:
 				continue
 			var work: float = work_origin[destination_group] * work_out + work_daily[destination_group][origin_group] * work_back
 			var shopping: float = shopping_origin[destination_group] * shopping_out + shopping_daily[destination_group][origin_group] * shopping_back
@@ -86,18 +73,12 @@ static func build_hour(region, profile, state, mode: int, hour: int) -> void:
 			if work + shopping + social < 0.00001:
 				continue
 			var distance: float = centers[origin_group].distance_to(centers[destination_group])
-			var car_share: float = clampf(0.20 + 0.035 * distance, 0.20, 0.90)
+			var car_share: float = ModeChoice.car_share(distance, parking_fees[destination_group])
 			grouped_origin[destination_group] = car_share * (work / 1.2 + shopping / 1.5 + social / 1.8)
 	_record_stage(state, "group_demand", stage_start)
 	stage_start = Time.get_ticks_usec()
-	var node_key: String = "region_nodes" if region_mode else "city_nodes"
-	var tree_key: String = "region_trees" if region_mode else "city_trees"
-	var volumes: PackedVector2Array = RoadGraph.assign_group_volumes(region, state.compact_trees_by_mode[node_key], grouped, state.compact_trees_by_mode[tree_key])
+	var volumes: PackedVector2Array = RoadGraph.assign_group_volumes(region, state.compact_trees_by_mode["city_nodes"], grouped, state.compact_trees_by_mode["city_trees"])
 	_record_stage(state, "group_routes", stage_start)
-	stage_start = Time.get_ticks_usec()
-	if region_mode:
-		_add_internal_region_load(region, grouped, volumes)
-	_record_stage(state, "internal_load", stage_start)
 	stage_start = Time.get_ticks_usec()
 	UrbanRouting.assign_local(region, profile, hour, volumes)
 	_record_stage(state, "city_streets", stage_start)
@@ -109,34 +90,6 @@ static func build_hour(region, profile, state, mode: int, hour: int) -> void:
 	_record_stage(state, "revenue", stage_start)
 	state.cached_hour = hour
 	state.cached_mode = mode
-
-
-static func _add_internal_region_load(region, grouped: Array[PackedFloat32Array], volumes: PackedVector2Array) -> void:
-	var capacity_by_region := PackedFloat32Array()
-	capacity_by_region.resize(region.region_ids.size())
-	for index in range(region.road_links.size()):
-		var link = region.road_links[index]
-		var from_city: int = region.road_nodes[link.from_node_id].city_id
-		var to_city: int = region.road_nodes[link.to_node_id].city_id
-		if from_city < 0 or to_city < 0 or from_city == to_city:
-			continue
-		var from_region: int = region.cities[from_city]["region_id"]
-		if from_region == region.cities[to_city]["region_id"]:
-			capacity_by_region[from_region] += RoadGraph.capacity_per_lane(link.road_class) * link.lanes_per_direction
-	for index in range(region.road_links.size()):
-		var link = region.road_links[index]
-		var from_city: int = region.road_nodes[link.from_node_id].city_id
-		var to_city: int = region.road_nodes[link.to_node_id].city_id
-		if from_city < 0 or to_city < 0 or from_city == to_city:
-			continue
-		var group_id: int = region.cities[from_city]["region_id"]
-		if group_id != region.cities[to_city]["region_id"] or capacity_by_region[group_id] <= 0.0:
-			continue
-		var capacity: float = RoadGraph.capacity_per_lane(link.road_class) * link.lanes_per_direction
-		var estimated: float = 0.5 * grouped[group_id][group_id] * capacity / capacity_by_region[group_id]
-		volumes[index] += Vector2(estimated, estimated)
-
-
 
 
 static func _hourly_revenue(region, profile, hour: int) -> Dictionary:

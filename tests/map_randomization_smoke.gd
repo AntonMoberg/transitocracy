@@ -48,14 +48,18 @@ func _run() -> void:
 		_check(region.jurisdictions[0].polygon_km == small.jurisdictions[0].polygon_km, "detail settings must retain the same seeded coastline and physical state size")
 	var main = load("res://scenes/main.tscn").instantiate()
 	root.add_child(main)
-	while main.generation_thread != null:
+	_check(main.main_menu.visible and main.region == null, "startup must open the main menu instead of generating")
+	var offered_seed: int = int(main.seed_input.value)
+	main.seed_generate_button.pressed.emit()
+	_check(not main.main_menu.visible, "creating a state must close the main menu")
+	while main.generation_start_pending or main.generation_thread != null or main.generation_render_pending:
 		await process_frame
 	main.playing = false
 	var original_seed: int = main.region.generation_seed
-	_check(int(main.seed_input.value) == original_seed, "startup must display the randomly generated map seed")
+	_check(original_seed == offered_seed, "the main menu's random seed must create the state")
 	main._on_generate_pressed()
 	_check(main.generate_button.disabled and main.seed_generate_button.disabled, "map generation controls must be disabled while the worker runs")
-	while main.generation_thread != null:
+	while main.generation_start_pending or main.generation_thread != null or main.generation_render_pending:
 		await process_frame
 	main.playing = false
 	var random_seed: int = main.region.generation_seed
@@ -63,7 +67,7 @@ func _run() -> void:
 	var position: Vector2 = main.region.neighborhoods[0].position_km
 	_check(random_seed != original_seed and int(main.seed_input.value) == random_seed, "New map must select and display a fresh seed")
 	main.seed_generate_button.pressed.emit()
-	while main.generation_thread != null:
+	while main.generation_start_pending or main.generation_thread != null or main.generation_render_pending:
 		await process_frame
 	main.playing = false
 	_check(main.region.generation_seed == random_seed and main.region.jurisdictions[0].polygon_km == coastline and main.region.neighborhoods[0].position_km == position, "From seed must reproduce the displayed map")

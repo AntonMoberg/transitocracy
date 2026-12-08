@@ -3,6 +3,7 @@ extends Control
 signal section_selected(section: String)
 signal inspector_closed
 signal safe_area_changed(insets: Vector4)
+signal info_view_selected(view: String)
 
 const PAPER = Color("f7f8f3")
 const INK = Color("344957")
@@ -25,6 +26,14 @@ var section_buttons: Dictionary = {}
 var tool_buttons: Dictionary = {}
 var map_buttons: Dictionary = {}
 var trips_toggle: CheckButton
+var undo_button: Button
+var breadcrumb: Control
+var minimap: Control
+var hover_card: Control
+## Info view toggles under the breadcrumb, with the active view's legend.
+var info_bar: VBoxContainer
+var info_buttons: Dictionary = {}
+var info_legend: VBoxContainer
 
 
 class Glyph extends Control:
@@ -44,6 +53,11 @@ class Glyph extends Control:
 				for p in [Vector2(3,21),Vector2(9,5),Vector2(22,13)]: draw_circle(p,3,PAPER); draw_arc(p,3,0,TAU,16,c,1.5,true)
 			"Map":
 				for y in [4,10,16]: draw_polyline(PackedVector2Array([Vector2(2,y+3),Vector2(12,y-2),Vector2(23,y+3),Vector2(12,y+8),Vector2(2,y+3)]),c,1.5,true)
+			"Transit":
+				draw_rect(Rect2(4,3,18,16),c,false,1.6)
+				draw_line(Vector2(4,11),Vector2(22,11),c,1.4,true)
+				draw_circle(Vector2(8,22),2.2,c)
+				draw_circle(Vector2(18,22),2.2,c)
 			"Statistics":
 				for i in range(3): draw_rect(Rect2(3+i*8,20-i*6,4,5+i*6),c)
 				draw_line(Vector2(1,25),Vector2(25,25),c,1.2,true)
@@ -56,7 +70,7 @@ func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	theme = make_theme()
 	_build_footer()
-	for title in ["Roads","Zoning","Planning","Map","Statistics","Menu"]:
+	for title in ["Roads","Transit","Zoning","Planning","Map","Statistics","Menu"]:
 		_build_drawer(title)
 	_build_inspector()
 	resized.connect(_layout)
@@ -120,7 +134,7 @@ func _build_footer() -> void:
 	tools.alignment = BoxContainer.ALIGNMENT_CENTER
 	tools.add_theme_constant_override("separation",5)
 	row.add_child(tools)
-	for title in ["Roads","Zoning","Planning","Map","Statistics"]:
+	for title in ["Roads","Transit","Zoning","Planning","Map","Statistics"]:
 		var button := Button.new()
 		button.name = title
 		button.custom_minimum_size = Vector2(66,54)
@@ -160,6 +174,12 @@ func _build_footer() -> void:
 	funds_button.clip_text = true
 	funds_button.focus_mode = Control.FOCUS_NONE
 	status_slot.add_child(funds_button)
+	undo_button = Button.new()
+	undo_button.text = "Undo"
+	undo_button.focus_mode = Control.FOCUS_NONE
+	undo_button.disabled = true
+	undo_button.tooltip_text = "Nothing to undo"
+	row.add_child(undo_button)
 	var menu := Button.new()
 	menu.text = "Menu"
 	menu.focus_mode = Control.FOCUS_NONE
@@ -221,6 +241,105 @@ func _heading(title: String, close: Callable) -> HBoxContainer:
 	return row
 
 
+## Places the level navigation widgets (breadcrumb, minimap, hover card) on the HUD.
+func attach_navigation(crumbs: Control, overview: Control, card: Control) -> void:
+	breadcrumb = crumbs
+	minimap = overview
+	hover_card = card
+	for widget in [crumbs, overview, card]:
+		add_child(widget)
+	crumbs.resized.connect(_layout)
+	_layout()
+
+
+## One toggle per info view (key hint in the tooltip); pressing the active one
+## turns it off. The legend of the active view sits underneath.
+func build_info_bar(views: Array, tips: Dictionary, keys: Array) -> void:
+	info_bar = VBoxContainer.new()
+	info_bar.name = "InfoViews"
+	info_bar.add_theme_constant_override("separation", 6)
+	info_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(info_bar)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 4)
+	info_bar.add_child(row)
+	for index in range(views.size()):
+		var view: String = views[index]
+		var button := Button.new()
+		button.text = view
+		button.toggle_mode = true
+		button.focus_mode = Control.FOCUS_NONE
+		button.tooltip_text = "%s  •  key %s" % [tips[view], OS.get_keycode_string(keys[index])]
+		button.add_theme_font_size_override("font_size", 13)
+		button.pressed.connect(func() -> void: info_view_selected.emit(view if button.button_pressed else ""))
+		row.add_child(button)
+		info_buttons[view] = button
+	var legend_panel := PanelContainer.new()
+	legend_panel.add_theme_stylebox_override("panel", style(PAPER, 8))
+	legend_panel.visible = false
+	info_bar.add_child(legend_panel)
+	info_legend = VBoxContainer.new()
+	info_legend.add_theme_constant_override("separation", 3)
+	legend_panel.add_child(info_legend)
+	info_bar.resized.connect(_layout)
+	_layout()
+
+
+## Mark the active view and show its legend ({title, entries: [[colour, text]], note}).
+func show_info_view(view: String, legend: Dictionary) -> void:
+	if info_bar == null:
+		return
+	for key in info_buttons:
+		info_buttons[key].set_pressed_no_signal(key == view)
+	for child in info_legend.get_children():
+		info_legend.remove_child(child)
+		child.queue_free()
+	info_legend.get_parent().visible = not view.is_empty() and not legend.is_empty()
+	if legend.is_empty():
+		return
+	var title := Label.new()
+	title.text = String(legend.title).to_upper()
+	title.add_theme_font_size_override("font_size", 11)
+	title.add_theme_color_override("font_color", ACCENT)
+	info_legend.add_child(title)
+	for entry in legend.entries:
+		var line := HBoxContainer.new()
+		line.add_theme_constant_override("separation", 6)
+		var swatch := ColorRect.new()
+		swatch.color = Color(entry[0], 1.0)
+		swatch.custom_minimum_size = Vector2(14, 14)
+		line.add_child(swatch)
+		var text := Label.new()
+		text.text = String(entry[1])
+		text.add_theme_font_size_override("font_size", 12)
+		line.add_child(text)
+		info_legend.add_child(line)
+	if not String(legend.get("note", "")).is_empty():
+		var note := Label.new()
+		note.text = legend.note
+		note.add_theme_font_size_override("font_size", 11)
+		note.add_theme_color_override("font_color", MUTED)
+		note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		note.custom_minimum_size.x = 180
+		info_legend.add_child(note)
+	info_legend.get_parent().reset_size()
+	info_bar.reset_size()
+
+
+## Shows only the toolbar sections that belong to the current level.
+func set_sections(available: Array) -> void:
+	for key in section_buttons:
+		if key != "Menu":
+			section_buttons[key].visible = key in available
+	if not section.is_empty() and section != "Menu" and section not in available:
+		select_section("")
+
+
+func set_tools(available: Array) -> void:
+	for key in tool_buttons:
+		tool_buttons[key].visible = key in available
+
+
 func add_tool(title: String, index: int, group: String, callback: Callable) -> void:
 	if not slots.has(group+"Tools"):
 		var flow := HFlowContainer.new()
@@ -270,10 +389,20 @@ func _layout() -> void:
 	inspector_panel.size = Vector2(inspector_width,maxf(100,size.y-FOOTER_HEIGHT-36))
 	var available_width: float = size.x-24-(inspector_width+12 if inspector_panel.visible else 0.0)
 	for key in drawers:
-		var width: float = minf(900.0 if key=="Statistics" else (340.0 if key=="Menu" else 760.0),available_width)
-		var height: float = minf({"Roads":240.0,"Zoning":280.0,"Planning":160.0,"Map":190.0,"Statistics":420.0,"Menu":340.0}[key],size.y-FOOTER_HEIGHT-24)
+		var width: float = minf(900.0 if key=="Statistics" else (340.0 if key=="Menu" else (440.0 if key=="Transit" else 760.0)),available_width)
+		var height: float = minf({"Roads":240.0,"Transit":430.0,"Zoning":280.0,"Planning":160.0,"Map":190.0,"Statistics":420.0,"Menu":340.0}[key],size.y-FOOTER_HEIGHT-24)
 		drawers[key].position = Vector2(available_width-width+12 if key=="Menu" else 12.0,size.y-FOOTER_HEIGHT-height-12)
 		drawers[key].size = Vector2(width,height)
 	var bottom: float = FOOTER_HEIGHT+12
 	if not section.is_empty() and section!="Menu": bottom += drawers[section].size.y+12
-	safe_area_changed.emit(Vector4(12,12,inspector_width+24 if inspector_panel.visible else 12.0,bottom))
+	var top := 12.0
+	if breadcrumb != null:
+		breadcrumb.position = Vector2(12, 12)
+		top += breadcrumb.size.y + 8
+	if info_bar != null:
+		info_bar.position = Vector2(12, top)
+		info_bar.size = info_bar.get_combined_minimum_size()
+	if minimap != null:
+		minimap.position = Vector2(12, size.y - FOOTER_HEIGHT - 12 - minimap.size.y)
+		minimap.visible = section.is_empty() or section == "Menu"
+	safe_area_changed.emit(Vector4(12,top,inspector_width+24 if inspector_panel.visible else 12.0,bottom))

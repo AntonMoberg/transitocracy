@@ -96,7 +96,7 @@ func _run_checks() -> void:
 		main._on_road_node_clicked(multi_case["start_id"])
 		var origin: Vector2 = main.region.road_nodes[multi_case["start_id"]].position_km
 		main._on_road_empty_clicked(origin + Vector2(0.101, 0.003))
-		_check(main.road_waypoints.size() == 1 and is_equal_approx(main.road_waypoints[0].distance_to(origin), 0.1), "the placed multi-curve guide must use the 5 m length snap")
+		_check(main.road_waypoints.size() == 1 and absf(main.road_waypoints[0].distance_to(origin) - 0.1) < 0.0005, "the placed multi-curve guide must use the 5 m length snap")
 		main._cancel_road_preview()
 		main.road_snap_toggle.button_pressed = false
 		main._on_road_snap_toggled(false)

@@ -7,7 +7,7 @@ const StateGeography = preload("res://scripts/simulation/state_geography.gd")
 
 const REGION_NAMES = ["North Coast", "North Interior", "South Coast", "South Interior"]
 const COUNTY_NAMES = ["Bay County", "Pine County", "Mesa County", "River County", "Harbor County", "Cedar County", "Valley County", "Lake County"]
-const CITY_NAMES = ["Harbor", "Midvale", "Northbank", "Eastport", "Westfield", "Cedar", "South Ridge", "Lakeside", "Port Union", "Oakview", "Sunvale", "Riverton", "Stonefield", "Brookhaven", "Clearwater", "Hillcrest"]
+const CITY_NAMES = ["Harbor", "Midvale", "Northbank", "Eastport", "Westfield", "Cedar", "South Ridge", "Lakeside", "Port Union", "Oakview", "Sunvale", "Riverton", "Stonefield", "Brookhaven", "Clearwater", "Hillcrest", "Fairhaven", "Millbrook", "Ashford", "Kingsport", "Greenvale", "Redcliff", "Bayview", "Elmwood", "Granite Falls", "Westmere", "Pinecrest", "Silverton", "Maplewood", "Fox Hollow", "Highgate", "Seabrook"]
 const ARCHETYPES = [
 	{"Residential": 45, "Commercial": 10, "Office": 5, "Mixed": 30, "Industry": 10},
 	{"Residential": 20, "Commercial": 30, "Office": 20, "Mixed": 25, "Industry": 5},
@@ -56,8 +56,9 @@ static func _generate(seed_value: int, city_count: int, neighborhood_count: int,
 			region.county_ids.append(county.id)
 			for local_city in range(cities_per_county[county_index]):
 				var city_id: int = region.cities.size()
+				# Names are unique: past the list they repeat with a number.
 				var city_name: String = CITY_NAMES[city_id % CITY_NAMES.size()]
-				if large_scale:
+				if city_id >= CITY_NAMES.size():
 					city_name += " %d" % (floori(float(city_id) / float(CITY_NAMES.size())) + 1)
 				var city = _add_jurisdiction(region, JurisdictionData.CITY, city_name, county.id)
 				city.treasury = 10000000.0

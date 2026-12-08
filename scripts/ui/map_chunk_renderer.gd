@@ -123,7 +123,9 @@ func _watch_geometry(deadline: int) -> void:
 		if watch_cursor >= map.region.neighborhoods.size():
 			return
 
-func tick() -> void:
+## features_only keeps the map's feature data (source) current without building
+## or showing tiles: the City level's 3D view draws its streets from it.
+func tick(features_only: bool = false) -> void:
 	if map.region == null:
 		return
 	var started := Time.get_ticks_usec()
@@ -131,8 +133,7 @@ func tick() -> void:
 	tick_id += 1
 	transform = map._screen_transform()
 	var ppk: float = map._map_scale() * map.zoom
-	var first: Vector2 = map._screen_to_world(Vector2.ZERO)
-	visible_world = Rect2(first, map.size / ppk)
+	visible_world = map.world_bounds_of(Rect2(Vector2.ZERO, map.size))
 	_watch_geometry(started + 200)
 	var next_signature := signature()
 	if next_signature != requested_signature:
@@ -145,7 +146,7 @@ func tick() -> void:
 	var budget:int=8000 if preparing_world else BUDGET_US
 	_capture_snapshot(started + (budget / 2 if not uploads.is_empty() else budget))
 	_publish(started + budget)
-	if not source.is_empty():
+	if not source.is_empty() and not features_only:
 		var desired := maxi(0, floori(log(maxf(1.0, source.bounds.size.x * ppk / 512.0)) / log(2.0)))
 		if desired > target_level and source.bounds.size.x * ppk / pow(2.0, target_level + 1) > 512.0 * 1.15:
 			target_level = desired

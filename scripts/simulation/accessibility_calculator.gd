@@ -110,11 +110,19 @@ static func _recalculate_large(region, supplied_costs: PackedVector2Array = Pack
 	_recalculate_large_jobs(region)
 
 
+## Road costs drift a little every day as congestion settles. City-to-city times
+## only need recomputing once some link has moved noticeably since the last full
+## pass; comparing against that stored baseline lets slow drift still trigger it.
+const COST_CHANGE_TOLERANCE = 0.15
+
+
 static func _same_link_costs(first: PackedVector2Array, second: PackedVector2Array) -> bool:
 	if first.size() != second.size():
 		return false
 	for index in range(first.size()):
-		if first[index].distance_squared_to(second[index]) > 0.00000001:
+		var before: Vector2 = first[index]
+		var after: Vector2 = second[index]
+		if absf(after.x - before.x) > COST_CHANGE_TOLERANCE * maxf(0.2, before.x) or absf(after.y - before.y) > COST_CHANGE_TOLERANCE * maxf(0.2, before.y):
 			return false
 	return true
 

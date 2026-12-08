@@ -105,6 +105,8 @@ static func carry_queues(link_ids: PackedInt32Array, previous_profile) -> Packed
 
 static func _assign_hour(region, flow_profile, hour: int, free_costs: PackedVector2Array, neighbors: Dictionary, count: int, assignment_passes: int, fixed_trees: Array[Dictionary]) -> Dictionary:
 	var demand: Array[PackedFloat32Array] = []
+	var parking_fees: PackedFloat32Array = preload("res://scripts/simulation/mode_choice.gd").parking_fees_by_neighborhood(region)
+	var service = preload("res://scripts/simulation/transit_network.gd").service(region)
 	for origin_id in range(count):
 		var row := PackedFloat32Array()
 		row.resize(count)
@@ -112,7 +114,7 @@ static func _assign_hour(region, flow_profile, hour: int, free_costs: PackedVect
 			if origin_id == destination_id:
 				continue
 			var distance: float = region.neighborhoods[origin_id].position_km.distance_to(region.neighborhoods[destination_id].position_km)
-			var car_share: float = clampf(0.20 + 0.035 * distance, 0.20, 0.90)
+			var car_share: float = preload("res://scripts/simulation/mode_choice.gd").car_share(distance, parking_fees[destination_id], 1.0, service.best(origin_id, destination_id).x)
 			row[destination_id] = car_share * (
 				flow_profile.hourly_work_od[hour][origin_id][destination_id] / 1.2
 				+ flow_profile.hourly_shopping_od[hour][origin_id][destination_id] / 1.5
