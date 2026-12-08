@@ -70,8 +70,11 @@ func _draw_map() -> void:
 	for city_id in region.city_jurisdiction_ids:
 		if levels.is_developed(city_id):
 			canvas.draw_circle(xform * region.jurisdictions[city_id].center_km, 1.8, GameHUD.INK)
-	var view: Rect2 = xform * _view_world_rect()
-	canvas.draw_rect(view.intersection(Rect2(Vector2.ZERO, MAP_SIZE)), Color("e0644f"), false, 1.5)
+	# The view's outline, turned with the map.
+	var corners := PackedVector2Array()
+	for corner in [Vector2.ZERO, Vector2(map.size.x, 0.0), map.size, Vector2(0.0, map.size.y), Vector2.ZERO]:
+		corners.append(xform * map._screen_to_world(corner))
+	canvas.draw_polyline(corners, Color("e0644f"), 1.5, true)
 
 
 func _on_input(event: InputEvent) -> void:

@@ -9,12 +9,17 @@ extends SubViewportContainer
 ## metres around the city's centre: (x, y) km -> (x, 0, y) m, so north stays up
 ## when the camera faces its default heading, as on the 2D map.
 ##
+## Streets reuse the 2D map's prepared features (MapChunkRenderer.source), so 3D
+## shows the same casings, sidewalks, junction pads, centre and lane lines, stop
+## lines and crosswalks, plus street names lying on the road when close in.
+##
 ## Controls: drag to pan, right- or middle-drag (or Q/E) to rotate, wheel to zoom
 ## towards the pointer, WASD/arrows to pan, Home to face north.
 
 const Roads = preload("res://scripts/simulation/road_link_data.gd")
 const Section = preload("res://scripts/simulation/street_cross_section.gd")
 const MapStyle = preload("res://scripts/ui/map_style.gd")
+const MapGeometry = preload("res://scripts/ui/map_geometry.gd")
 
 signal point_clicked(world_km: Vector2, double_click: bool)
 signal point_hovered(world_km: Vector2, screen_position: Vector2)
@@ -62,6 +67,12 @@ var transit_key := 0
 var transit_node: Node3D
 var draft_key := 0
 var draft_node: Node3D
+var street_key := ""
+var street_node: Node3D
+var street_thread: Thread
+var street_thread_key := ""
+var labels_node: Node3D
+var labels_key := ""
 var check_timer := 0.0
 var built_buildings := 0
 var timings: Dictionary = {}
@@ -169,9 +180,14 @@ func clear() -> void:
 		chunk.node.queue_free()
 	chunks.clear()
 	pending.clear()
-	for node in [static_node, roads_node, transit_node, draft_node]:
+	for node in [static_node, roads_node, transit_node, draft_node, street_node, labels_node]:
 		if node != null:
 			node.queue_free()
+	street_node = null
+	labels_node = null
+	street_key = ""
+	labels_key = ""
+	_finish_street_thread(true)
 	static_node = null
 	roads_node = null
 	transit_node = null
@@ -184,7 +200,7 @@ func clear() -> void:
 
 
 func is_ready() -> bool:
-	return pending.is_empty() and static_node != null and roads_node != null
+	return pending.is_empty() and static_node != null and (roads_node != null or (street_node != null and street_thread == null))
 
 
 func _aspect() -> float:
@@ -360,6 +376,8 @@ func _process(delta: float) -> void:
 	var started: int = Time.get_ticks_msec()
 	while not pending.is_empty() and Time.get_ticks_msec() - started < BUILD_BUDGET_MSEC:
 		_build_neighborhood(pending.pop_front())
+	_build_streets()
+	_place_street_names()
 
 
 ## Queue whatever changed: ground and water, main roads, transit lines, and each
@@ -372,11 +390,12 @@ func _refresh_content(force: bool) -> void:
 		var started: int = Time.get_ticks_msec()
 		_replace("static_node", _build_static(region))
 		timings["ground"] = Time.get_ticks_msec() - started
-	key = hash([city_id, region.road_geometry_revision, region.road_links.size()])
-	if key != roads_key or roads_node == null:
+	var detailed: bool = _detail_source_ready()
+	key = hash([city_id, region.road_geometry_revision, region.road_links.size(), detailed])
+	if key != roads_key or (roads_node == null and not detailed):
 		roads_key = key
 		var started: int = Time.get_ticks_msec()
-		_replace("roads_node", _build_main_roads(region))
+		_replace("roads_node", null if detailed else _build_main_roads(region))
 		timings["main_roads"] = Time.get_ticks_msec() - started
 	for neighborhood_id in region.cities[city_id]["neighborhood_ids"]:
 		var chunk_key: int = _neighborhood_key(region.neighborhoods[neighborhood_id])
@@ -407,7 +426,7 @@ func _neighborhood_key(neighborhood) -> int:
 			complete += 1
 		elif record.state == "Constructing":
 			building += 1
-	return hash([neighborhood.building_geometry_revision, neighborhood.development_plan.completed_phase,
+	return hash([_detail_source_ready(), neighborhood.building_geometry_revision, neighborhood.development_plan.completed_phase,
 		neighborhood.street_layout.closed_edges.size(), neighborhood.buildings.size(), complete, building, neighborhood.street_layout.blocks.size()])
 
 
@@ -429,7 +448,8 @@ func _build_neighborhood(neighborhood_id: int) -> void:
 		_add_mesh(node, ground, "static")
 		var streets := Batch.new()
 		var layout = neighborhood.street_layout
-		for edge_id in range(layout.edges.size()):
+		# Fallback only: with the map's prepared features, streets come from them.
+		for edge_id in (range(layout.edges.size()) if not _detail_source_ready() else []):
 			if layout.classes[edge_id] != Roads.LOCAL or layout.phases[edge_id] > neighborhood.development_plan.completed_phase or layout.closed_edges.has(edge_id):
 				continue
 			var path: PackedVector2Array
@@ -459,6 +479,173 @@ func _build_neighborhood(neighborhood_id: int) -> void:
 	world.add_child(node)
 	built_buildings += count
 	chunks[neighborhood_id] = {"key": _neighborhood_key(neighborhood), "node": node, "buildings": count}
+
+
+## The 2D map's prepared street features for this world, if ready.
+func _detail_source() -> Dictionary:
+	if map == null or map.chunk_renderer == null:
+		return {}
+	var source: Dictionary = map.chunk_renderer.source
+	if source.is_empty() or source.get("base_only", false) or source.get("terrain") != host.region.terrain or not source.has("grid"):
+		return {}
+	return source
+
+
+func _detail_source_ready() -> bool:
+	return not _detail_source().is_empty()
+
+
+## Streets from the map's features, built on a worker thread: sidewalks, road
+## casing and surface, junction pads, then markings (centre and lane lines, stop
+## lines, crosswalks). Restarts whenever the map publishes new features.
+func _build_streets() -> void:
+	if street_thread != null and not street_thread.is_alive():
+		_finish_street_thread(false)
+	var source: Dictionary = _detail_source()
+	if source.is_empty():
+		return
+	var key: String = "%d:%d:%d" % [source.epoch, city_id, source.features.size()]
+	if key == street_key or street_thread != null:
+		return
+	street_key = key
+	labels_key = ""
+	var ids: Array = []
+	var reach: Rect2 = city_bounds.grow(2.0)
+	for layer in ["sidewalks", "roads", "junctions", "street_details"]:
+		ids.append_array(MapGeometry.query(source, reach, layer))
+	street_thread = Thread.new()
+	street_thread_key = key
+	street_thread.start(_street_batches.bind(source, ids), Thread.PRIORITY_LOW)
+
+
+func _finish_street_thread(discard: bool) -> void:
+	if street_thread == null:
+		return
+	var batches: Array = street_thread.wait_to_finish()
+	street_thread = null
+	if discard or street_thread_key != street_key:
+		return
+	var started: int = Time.get_ticks_msec()
+	var node := Node3D.new()
+	node.name = "Streets"
+	for batch in batches:
+		_add_mesh(node, batch, "roads")
+	_replace("street_node", node)
+	timings["street_meshes"] = Time.get_ticks_msec() - started
+
+
+## Worker: geometry for the given features, in batches of a few thousand.
+func _street_batches(source: Dictionary, ids: Array) -> Array:
+	var started: int = Time.get_ticks_msec()
+	var batches: Array = []
+	var batch := Batch.new()
+	var count := 0
+	for id in ids:
+		_street_feature(batch, source.features[id])
+		count += 1
+		if count % 4000 == 0:
+			batches.append(batch)
+			batch = Batch.new()
+	batches.append(batch)
+	timings["street_worker"] = Time.get_ticks_msec() - started
+	timings["street_features"] = ids.size()
+	return batches
+
+
+const SIDEWALK_COLOR = Color(0.98, 0.98, 0.97)
+const CENTER_LINE_COLOR = Color(0.98, 0.92, 0.69)
+const LANE_LINE_COLOR = Color(0.96, 0.96, 0.94)
+const ROAD_TINT = Color(0.68, 0.74, 0.80)
+const CASING_TINT = Color(0.48, 0.57, 0.65)
+
+
+func _street_feature(street_batch: Batch, feature: Dictionary) -> void:
+	var points: PackedVector2Array = feature.points
+	if points.size() < 2:
+		return
+	match feature.layer:
+		"sidewalks":
+			_ribbon(street_batch, points, float(feature.get("meters", 4.0)), 0.06, SIDEWALK_COLOR)
+		"roads":
+			if feature.kind != "line":
+				return
+			var highway: bool = feature.get("highway", false)
+			var lanes: int = feature.get("lanes", 1)
+			var style: int = int(feature.get("style", MapStyle.RoadStyle.HIGHWAY if highway else MapStyle.RoadStyle.ARTERIAL))
+			var base: Color = MapStyle.ROAD_COLORS[clampi(style, 0, MapStyle.ROAD_COLORS.size() - 1)]
+			var half: float = Section.carriageway("Highway" if highway else "Local", lanes) * 0.5
+			# As on the map up close: a curb-coloured edge around the carriageway.
+			_ribbon(street_batch, points, (half + (2.0 if highway else 0.8)) * 2.0, 0.09, base.lerp(CASING_TINT, 0.28))
+			_ribbon(street_batch, points, half * 2.0, 0.11, ROAD_TINT if style <= MapStyle.RoadStyle.COLLECTOR else base)
+		"junctions":
+			if feature.kind == "block":
+				_fan(street_batch, points, 0.12, feature.get("color", ROAD_TINT))
+		"street_details":
+			if feature.kind == "block":
+				_fan(street_batch, points, 0.15, feature.get("color", LANE_LINE_COLOR))
+			else:
+				var slot: int = feature.get("slot", -7)
+				if slot == -9:
+					return # parcel outlines stay a map-only detail
+				_ribbon(street_batch, points, maxf(0.2, float(feature.get("meters", 0.12))), 0.14, CENTER_LINE_COLOR if slot == -6 else LANE_LINE_COLOR, PackedFloat32Array(), false)
+
+
+## Street names lying on the road, upright for the current heading, when the
+## camera is close enough to read them.
+func _place_street_names() -> void:
+	var source: Dictionary = _detail_source()
+	var close: bool = distance < 1800.0 and not source.is_empty()
+	var key: String = "" if not close else "%d:%d:%d:%d:%d" % [source.epoch, roundi(target.x / (distance * 0.2)), roundi(target.y / (distance * 0.2)), roundi(log(distance) / log(1.25)), roundi(yaw / 0.3)]
+	if key == labels_key:
+		return
+	labels_key = key
+	var node := Node3D.new()
+	node.name = "StreetNames"
+	_replace("labels_node", node)
+	if not close:
+		return
+	var center: Vector2 = view_center_km()
+	var radius_km: float = distance * 0.0011
+	var grid: Dictionary = source.get("label_grid", {})
+	var first := Vector2i(((center - Vector2.ONE * radius_km) / 0.25).floor())
+	var last := Vector2i(((center + Vector2.ONE * radius_km) / 0.25).floor())
+	var candidates: Array = []
+	for y in range(first.y, last.y + 1):
+		for x in range(first.x, last.x + 1):
+			candidates.append_array(grid.get(Vector2i(x, y), []))
+	candidates.sort_custom(func(a, b): return int(a.local) < int(b.local) if a.local != b.local else a.point.distance_squared_to(center) < b.point.distance_squared_to(center))
+	var text_height: float = clampf(distance * 0.012, 4.0, 14.0)
+	var placed: Array = []
+	var names: Dictionary = {}
+	for candidate in candidates:
+		if placed.size() >= 70:
+			break
+		var text_length: float = float(String(candidate.name).length()) * text_height * 0.55
+		if candidate.length * 1000.0 < text_length + text_height * 2.0:
+			continue
+		if names.has(candidate.name) and candidate.point.distance_to(names[candidate.name]) < maxf(0.3, distance * 0.0005):
+			continue
+		if placed.any(func(other): return other.distance_to(candidate.point) * 1000.0 < text_length * 0.6 + text_height):
+			continue
+		placed.append(candidate.point)
+		names[candidate.name] = candidate.point
+		var direction: Vector2 = candidate.direction
+		var on_screen: float = wrapf(direction.angle() + yaw, -PI, PI)
+		if absf(on_screen) > PI * 0.5:
+			direction = -direction
+		var label := Label3D.new()
+		label.text = candidate.name
+		label.font_size = 48
+		label.outline_size = 12
+		label.pixel_size = text_height / 48.0
+		label.modulate = Color("56636d")
+		label.outline_modulate = Color("f9f9f7")
+		label.billboard = BaseMaterial3D.BILLBOARD_DISABLED
+		label.double_sided = false
+		label.no_depth_test = true # names stay readable behind tall buildings, as on a map
+		label.position = _v3(candidate.point, 0.4)
+		label.basis = Basis(Vector3.UP, atan2(-direction.y, direction.x)) * Basis(Vector3.RIGHT, -PI * 0.5)
+		node.add_child(label)
 
 
 func _build_static(region) -> Node3D:
@@ -618,6 +805,15 @@ func _flat_polygon(batch: Batch, polygon: PackedVector2Array, height: float, col
 		batch.triangle(_v3(polygon[indices[index]], height), _v3(polygon[indices[index + 1]], height), _v3(polygon[indices[index + 2]], height), Vector3.UP, color)
 
 
+## A convex outline (junction pads, curb patches, crosswalk stripes) as a fan.
+func _fan(batch: Batch, polygon: PackedVector2Array, height: float, color: Color) -> void:
+	if polygon.size() < 3:
+		return
+	var first: Vector3 = _v3(polygon[0], height)
+	for index in range(1, polygon.size() - 1):
+		batch.triangle(first, _v3(polygon[index], height), _v3(polygon[index + 1], height), Vector3.UP, color)
+
+
 ## A building: walls around the footprint and a flat roof.
 func _prism(batch: Batch, footprint: PackedVector2Array, height: float, color: Color) -> void:
 	footprint = _clean(footprint)
@@ -638,7 +834,7 @@ func _prism(batch: Batch, footprint: PackedVector2Array, height: float, color: C
 
 ## A flat strip of the given width (metres) along a polyline, with square ends
 ## pushed out by half a width so consecutive strips overlap at bends.
-func _ribbon(batch: Batch, path: PackedVector2Array, width_m: float, height: float, color: Color, widths_km: PackedFloat32Array = PackedFloat32Array()) -> void:
+func _ribbon(batch: Batch, path: PackedVector2Array, width_m: float, height: float, color: Color, widths_km: PackedFloat32Array = PackedFloat32Array(), extend_ends: bool = true) -> void:
 	for index in range(1, path.size()):
 		var a: Vector2 = _to_metres(path[index - 1])
 		var b: Vector2 = _to_metres(path[index])
@@ -650,8 +846,8 @@ func _ribbon(batch: Batch, path: PackedVector2Array, width_m: float, height: flo
 			w = maxf(4.0, (widths_km[index - 1] + widths_km[index]) * 500.0)
 		var along: Vector2 = (b - a) / length
 		var side := Vector2(-along.y, along.x) * w * 0.5
-		var start: Vector2 = a - along * w * 0.5
-		var end: Vector2 = b + along * w * 0.5
+		var start: Vector2 = a - along * w * 0.5 if extend_ends else a
+		var end: Vector2 = b + along * w * 0.5 if extend_ends else b
 		batch.quad(Vector3(start.x + side.x, height, start.y + side.y), Vector3(end.x + side.x, height, end.y + side.y),
 			Vector3(end.x - side.x, height, end.y - side.y), Vector3(start.x - side.x, height, start.y - side.y), Vector3.UP, color)
 

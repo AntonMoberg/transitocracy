@@ -252,6 +252,7 @@ func _exit_tree() -> void:
 func _process(delta: float) -> void:
 	var process_started: int = Time.get_ticks_usec()
 	_poll_generation()
+	_turn_map_with_keys(delta)
 	_poll_road_rebuild()
 	_poll_development_job()
 	_poll_road_preview()
@@ -3386,6 +3387,7 @@ func set_3d_view(on: bool) -> void:
 			hud.select_section("")
 		var center: Vector2 = map_view._screen_to_world(map_view.size * 0.5)
 		var width_km: float = map_view.size.x / maxf(0.001, map_view._map_scale() * map_view.zoom)
+		city_view.yaw = map_view.map_rotation
 		city_view.show_city(region.city_jurisdiction_ids.find(levels.area_id), center, width_km)
 		map_view.visible = false
 		view_toggle.text = "Map view"
@@ -3395,6 +3397,7 @@ func set_3d_view(on: bool) -> void:
 		city_view.hide_view()
 		map_view.visible = true
 		view_toggle.text = "3D view"
+		map_view.set_map_rotation(city_view.yaw)
 		if width_km > 0.0:
 			var wanted: float = map_view.size.x / maxf(0.001, width_km * map_view._map_scale())
 			map_view._set_camera(center, clampf(wanted, map_view.zoom_min, map_view.zoom_max))
@@ -3426,3 +3429,21 @@ func _on_city_view_hovered(world: Vector2, screen_position: Vector2) -> void:
 		transit_tool.hover(world)
 		return
 	_on_area_hovered(levels.area_at(world), screen_position)
+
+
+## Q/E turn the 2D map and Home faces north again (the 3D view handles its own).
+func _turn_map_with_keys(delta: float) -> void:
+	if region == null or not map_view.visible or main_menu.visible:
+		return
+	var focus: Control = get_viewport().gui_get_focus_owner()
+	if focus is LineEdit or focus is TextEdit or focus is SpinBox:
+		return
+	var turn := 0.0
+	if Input.is_key_pressed(KEY_Q):
+		turn += 1.0
+	if Input.is_key_pressed(KEY_E):
+		turn -= 1.0
+	if turn != 0.0:
+		map_view.set_map_rotation(map_view.map_rotation + turn * 1.6 * delta)
+	elif Input.is_key_pressed(KEY_HOME) and map_view.map_rotation != 0.0:
+		map_view.set_map_rotation(0.0)

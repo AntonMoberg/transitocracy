@@ -131,8 +131,7 @@ func tick() -> void:
 	tick_id += 1
 	transform = map._screen_transform()
 	var ppk: float = map._map_scale() * map.zoom
-	var first: Vector2 = map._screen_to_world(Vector2.ZERO)
-	visible_world = Rect2(first, map.size / ppk)
+	visible_world = map.world_bounds_of(Rect2(Vector2.ZERO, map.size))
 	_watch_geometry(started + 200)
 	var next_signature := signature()
 	if next_signature != requested_signature:

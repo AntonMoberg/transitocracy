@@ -140,6 +140,10 @@ var pan: Vector2 = Vector2.ZERO:
 	set(value):
 		pan = value
 		view_pan = value
+## Map heading in radians: world directions are turned by this much on screen.
+## Shared with the 3D City view's camera yaw (same sign and meaning).
+var map_rotation := 0.0
+var rotating_pointer := false
 # Bake-view state: static content is recorded once per zoom band at (bake_pan,
 # bake_zoom) covering an extended viewport; pans and zooms between rebakes only
 # move that canvas item via a transform.
@@ -1474,7 +1478,43 @@ func _screen_polyline(world_points: PackedVector2Array) -> PackedVector2Array:
 
 func _screen_transform() -> Transform2D:
 	var scale: float = _map_scale() * view_zoom
-	return Transform2D(Vector2(scale, 0.0), Vector2(0.0, scale), size * 0.5 + view_pan - _world_center() * scale)
+	return Transform2D(map_rotation, Vector2(scale, scale), 0.0, size * 0.5 + view_pan - (_world_center() * scale).rotated(map_rotation))
+
+
+## A world-aligned rectangle's footprint on screen (its corners' bounding box).
+func screen_bounds_of(world_rect: Rect2) -> Rect2:
+	var corners := [world_rect.position, Vector2(world_rect.end.x, world_rect.position.y), world_rect.end, Vector2(world_rect.position.x, world_rect.end.y)]
+	var result := Rect2(_world_to_screen(corners[0]), Vector2.ZERO)
+	for corner in corners:
+		result = result.expand(_world_to_screen(corner))
+	return result
+
+
+## The world area a screen rectangle covers (its corners' bounding box).
+func world_bounds_of(screen_rect: Rect2) -> Rect2:
+	var corners := [screen_rect.position, Vector2(screen_rect.end.x, screen_rect.position.y), screen_rect.end, Vector2(screen_rect.position.x, screen_rect.end.y)]
+	var result := Rect2(_screen_to_world(corners[0]), Vector2.ZERO)
+	for corner in corners:
+		result = result.expand(_screen_to_world(corner))
+	return result
+
+
+## The world point at the centre of the view.
+func view_center_world() -> Vector2:
+	return _world_center() - (pan / (_map_scale() * zoom)).rotated(-map_rotation)
+
+
+func _pan_for(world_center: Vector2, zoom_value: float) -> Vector2:
+	return ((_world_center() - world_center) * _map_scale() * zoom_value).rotated(map_rotation)
+
+
+## Turn the map about the centre of the view.
+func set_map_rotation(radians: float) -> void:
+	var center: Vector2 = view_center_world()
+	map_rotation = wrapf(radians, -PI, PI)
+	pan = _pan_for(center, zoom)
+	_sync_view()
+	refresh_static()
 
 
 func _offset_polyline(screen_points: PackedVector2Array, offset: float) -> PackedVector2Array:
@@ -1990,8 +2030,9 @@ func _draw_zoning_candidates(pen) -> void:
 	var visible_ids: Array[int] = []
 	var visible_seen: Dictionary = {}
 	if detailed:
-		var first: Vector2 = _screen_to_world(view_rect().position - Vector2(30.0, 30.0))
-		var last: Vector2 = _screen_to_world(view_rect().end + Vector2(30.0, 30.0))
+		var visible_cells: Rect2 = world_bounds_of(view_rect().grow(30.0))
+		var first: Vector2 = visible_cells.position
+		var last: Vector2 = visible_cells.end
 		var minimum := Vector2(INF, INF)
 		var maximum := Vector2(-INF, -INF)
 		for corner in [first, Vector2(last.x, first.y), last, Vector2(first.x, last.y)]:
@@ -2159,9 +2200,7 @@ func _draw_terrain_detail(pen) -> void:
 	var terrain = region.terrain
 	var step_km: float = TERRAIN_DETAIL_STEPS[level]
 	var tile_km: float = step_km * TerrainDetailTile.PIXELS
-	var first: Vector2 = _screen_to_world(view_rect().position)
-	var last: Vector2 = _screen_to_world(view_rect().end)
-	var visible_world: Rect2 = Rect2(first, last - first).intersection(terrain.bounds)
+	var visible_world: Rect2 = world_bounds_of(view_rect()).intersection(terrain.bounds)
 	terrain_detail_visible.clear()
 	if not visible_world.has_area():
 		return
@@ -2216,17 +2255,19 @@ func _draw_cached_terrain_level(pen, terrain, level: int, visible_world: Rect2, 
 				continue
 			var tile: Dictionary = terrain_detail_tiles[key]
 			var origin: Vector2 = terrain.bounds.position + Vector2(x, y) * tile_km
-			var screen_rect := Rect2(_world_to_screen(origin), Vector2.ONE * tile_km * pixels_per_km)
+			# Tiles are drawn in their own frame, turned with the map.
+			var screen_rect := Rect2(Vector2.ZERO, Vector2.ONE * tile_km * pixels_per_km)
 			var texture_key: String = "terrain" if show_terrain_overlay else "color"
+			pen.draw_set_transform(_world_to_screen(origin), map_rotation)
 			if not show_terrain_overlay and tile.get("map_mesh") != null:
-				var transform := Transform2D(Vector2(pixels_per_km, 0.0), Vector2(0.0, pixels_per_km), screen_rect.position)
-				pen.draw_mesh(tile["map_mesh"], null, transform)
+				pen.draw_mesh(tile["map_mesh"], null, Transform2D(Vector2(pixels_per_km, 0.0), Vector2(0.0, pixels_per_km), Vector2.ZERO))
 			else:
 				pen.draw_texture_rect(tile[texture_key], screen_rect, false)
 			if show_slope_overlay:
 				pen.draw_texture_rect(tile["slope"], screen_rect, false)
 			if show_contours:
 				pen.draw_texture_rect(tile["contours"], screen_rect, false)
+			pen.draw_set_transform(Vector2.ZERO)
 
 
 func _neighborhood_borders_visible(city) -> bool:
@@ -2248,8 +2289,7 @@ func _draw_polygon_border(pen, area, color: Color, width: float) -> void:
 
 
 func _jurisdiction_screen_rect(area) -> Rect2:
-	var upper_left: Vector2 = _world_to_screen(area.bounds_km.position)
-	return Rect2(upper_left, _world_to_screen(area.bounds_km.end) - upper_left)
+	return screen_bounds_of(area.bounds_km)
 
 
 ## Darker border tones that stay readable on the light map.
@@ -2339,7 +2379,7 @@ func _ensure_jurisdiction_labels() -> void:
 	# Cache world-space anchors within zoom bands and 256-pixel pan cells.
 	# Recompute when new areas enter view, not on every navigation frame.
 	var band := _zoom_band()
-	var key: String = "%d:%s:%d:%s:%d:%s:%d:%s" % [region.generation_seed, size, band, detail_level, selected_jurisdiction_id, Vector2i(pan / 256.0), region.current_day_key, str(label_kinds) + str(hash(label_area_ids))]
+	var key: String = "%d:%s:%d:%s:%d:%s:%d:%s:%.3f" % [region.generation_seed, size, band, detail_level, selected_jurisdiction_id, Vector2i(pan / 256.0), region.current_day_key, str(label_kinds) + str(hash(label_area_ids)), map_rotation]
 	if key == jurisdiction_layout_key:
 		return
 	jurisdiction_layout_key = key
@@ -3095,11 +3135,18 @@ func _gui_input(event: InputEvent) -> void:
 				pointer_down = false
 				pointer_double_clicked = false
 			accept_event()
-		elif mouse_button.button_index == MOUSE_BUTTON_RIGHT and mouse_button.pressed and map_mode == "Roads":
-			road_cancel_requested.emit()
+		elif mouse_button.button_index == MOUSE_BUTTON_RIGHT:
+			# Right-drag turns the map; a right click still cancels road drawing.
+			rotating_pointer = mouse_button.pressed
+			if mouse_button.pressed and map_mode == "Roads":
+				road_cancel_requested.emit()
 			accept_event()
 	elif event is InputEventMouseMotion:
 		var motion := event as InputEventMouseMotion
+		if rotating_pointer and motion.button_mask & MOUSE_BUTTON_MASK_RIGHT:
+			set_map_rotation(map_rotation - motion.relative.x * 0.006)
+			accept_event()
+			return
 		if transit_drawing:
 			transit_hovered.emit(_screen_to_world(motion.position))
 		_sync_view()
@@ -3288,9 +3335,9 @@ func _scale_for_size(viewport_size: Vector2) -> float:
 func _on_view_resized() -> void:
 	if region != null and camera_view_size.x > 110.0 and camera_view_size.y > 110.0:
 		var previous_pixels: float = _scale_for_size(camera_view_size) * zoom
-		var anchor: Vector2 = _world_center() - pan / previous_pixels
+		var anchor: Vector2 = _world_center() - (pan / previous_pixels).rotated(-map_rotation)
 		zoom = clampf(previous_pixels / _map_scale(), 1.0, minf(MAX_ZOOM, MAX_PIXELS_PER_KM / _map_scale()))
-		pan = (_world_center() - anchor) * _map_scale() * zoom
+		pan = _pan_for(anchor, zoom)
 		_sync_view()
 	camera_view_size = size
 	refresh_static()
@@ -3320,11 +3367,11 @@ func _polyline_visible(points: PackedVector2Array) -> bool:
 
 
 func _world_to_screen(world_position: Vector2) -> Vector2:
-	return size * 0.5 + view_pan + (world_position - _world_center()) * _map_scale() * view_zoom
+	return size * 0.5 + view_pan + ((world_position - _world_center()) * _map_scale() * view_zoom).rotated(map_rotation)
 
 
 func _screen_to_world(screen_position: Vector2) -> Vector2:
-	return _world_center() + (screen_position - size * 0.5 - view_pan) / (_map_scale() * view_zoom)
+	return _world_center() + ((screen_position - size * 0.5 - view_pan) / (_map_scale() * view_zoom)).rotated(-map_rotation)
 
 
 func _node_radius(population: int) -> float:
@@ -3352,11 +3399,10 @@ func refresh_dynamic() -> void:
 
 func _sync_view() -> void:
 	if pan_bounds.has_area() and (camera_tween == null or not camera_tween.is_running()):
-		var scale: float = _map_scale() * zoom
-		var center: Vector2 = _world_center() - pan / scale
+		var center: Vector2 = view_center_world()
 		var clamped := Vector2(clampf(center.x, pan_bounds.position.x, pan_bounds.end.x), clampf(center.y, pan_bounds.position.y, pan_bounds.end.y))
 		if clamped != center:
-			pan = (_world_center() - clamped) * scale
+			pan = _pan_for(clamped, zoom)
 	view_pan = pan
 	view_zoom = zoom
 
@@ -3377,13 +3423,13 @@ func focus_bounds(bounds: Rect2, animate: bool = true, duration: float = 0.35, f
 	if fixed_zoom > 0.0:
 		free_center = size * 0.5
 	# World point to put at screen centre so that `bounds` sits centred in the free area.
-	var target_center: Vector2 = bounds.get_center() - (free_center - size * 0.5) / (_map_scale() * target_zoom)
+	var target_center: Vector2 = bounds.get_center() - ((free_center - size * 0.5) / (_map_scale() * target_zoom)).rotated(-map_rotation)
 	_stop_camera_animation()
 	if not animate or not is_inside_tree():
 		_set_camera(target_center, target_zoom)
 		return
 	var start_zoom: float = zoom
-	var start_center: Vector2 = _world_center() - pan / (_map_scale() * zoom)
+	var start_center: Vector2 = view_center_world()
 	camera_tween = create_tween()
 	camera_tween.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
 	camera_tween.tween_method(func(t: float) -> void:
@@ -3394,7 +3440,7 @@ func focus_bounds(bounds: Rect2, animate: bool = true, duration: float = 0.35, f
 
 func _set_camera(world_center: Vector2, new_zoom: float) -> void:
 	zoom = new_zoom
-	pan = (_world_center() - world_center) * _map_scale() * zoom
+	pan = _pan_for(world_center, zoom)
 	_sync_view()
 	refresh_dynamic()
 
@@ -3415,7 +3461,7 @@ func _band_zoom(band: int) -> float:
 
 
 func _static_bake_key(band: int) -> String:
-	return "%s:%s:%s:%s:%d" % [size, map_mode, show_transit_overlay, selected_candidate_id, band]
+	return "%s:%s:%s:%s:%d:%.4f" % [size, map_mode, show_transit_overlay, selected_candidate_id, band, map_rotation]
 
 
 func _static_update() -> void:

@@ -29,11 +29,29 @@ func _run() -> void:
 	main._navigate_to(city_area)
 	await _settle()
 	_check(main.view_toggle.visible, "the City level offers the 3D view")
+	# The 2D map turns too, and screen <-> world conversions stay exact.
+	var map = main.map_view
+	var probe: Vector2 = region.jurisdictions[city_area].center_km + Vector2(0.7, -0.4)
+	var probe_center: Vector2 = map.view_center_world()
+	map.set_map_rotation(0.6)
+	_check(absf(map.map_rotation - 0.6) < 0.0001 and map.view_center_world().distance_to(probe_center) < 0.001, "the map turns about the centre of the view")
+	_check(map._screen_to_world(map._world_to_screen(probe)).distance_to(probe) < 0.001, "screen and world positions round-trip on a turned map")
+	_check(map._screen_transform() * probe == map._world_to_screen(probe) or (map._screen_transform() * probe).distance_to(map._world_to_screen(probe)) < 0.01, "the map's drawing transform includes the turn")
+	for step in range(6):
+		map._zoom_at(map._world_to_screen(region.jurisdictions[levels.children(city_area)[0]].center_km), 1.5)
+	await _settle()
+	if DisplayServer.get_name() != "headless":
+		await UiFixture.settle_map(self, map, 8000)
+	await _capture("city_map_turned")
+	for step in range(6):
+		map._zoom_at(map.size * 0.5, 1.0 / 1.5)
+	await _settle()
 	var map_center: Vector2 = main.map_view._screen_to_world(main.map_view.size * 0.5)
 	var started: int = Time.get_ticks_msec()
 	main.view_toggle.button_pressed = true
 	_check(view.visible and not main.map_view.visible, "the toggle switches to the 3D view")
 	_check(view.view_center_km().distance_to(map_center) < 0.05, "3D opens on the same place the map showed")
+	_check(absf(view.yaw - 0.6) < 0.0001, "3D opens facing the way the map was turned")
 	var deadline: int = Time.get_ticks_msec() + 120000
 	var longest := 0
 	var last: int = Time.get_ticks_msec()
@@ -42,7 +60,7 @@ func _run() -> void:
 		longest = maxi(longest, Time.get_ticks_msec() - last)
 		last = Time.get_ticks_msec()
 	print("3D city filled in after %d ms (longest frame %d ms), %d buildings in %d neighborhoods" % [Time.get_ticks_msec() - started, longest, view.built_buildings, view.chunks.size()])
-	print("Synchronous parts: %s" % view.timings)
+
 	_check(view.is_ready() and view.built_buildings > 100, "the city's buildings are built in 3D")
 	await _capture("city_3d_overview")
 	print("Overview frame: %.1f ms" % await _frame_ms())
@@ -56,10 +74,17 @@ func _run() -> void:
 	_check(view.distance < distance_before * 0.2, "the wheel zooms in")
 	_check(view.view_center_km().distance_to(focus_point) < view.view_width_km(), "zooming keeps the pointed-at place in view")
 	view.rotate_by(deg_to_rad(40.0))
-	_check(absf(view.yaw - deg_to_rad(40.0)) < 0.001, "the camera rotates")
+	_check(absf(view.yaw - (0.6 + deg_to_rad(40.0))) < 0.001, "the camera rotates")
 	await _capture("city_3d_close")
 	for step in range(5):
 		view.zoom_at(view.size * 0.5, 1.3)
+	deadline = Time.get_ticks_msec() + 60000
+	while not view.is_ready() and Time.get_ticks_msec() < deadline:
+		await process_frame
+	await _settle()
+	_check(view.street_node != null and view.street_node.get_child_count() > 0, "3D streets come from the map's detailed features")
+	_check(view.labels_node != null and view.labels_node.get_child_count() > 0, "street names appear close in")
+	print("Street timings: %s" % view.timings)
 	await _capture("city_3d_street")
 	for step in range(5):
 		view.zoom_at(view.size * 0.5, 1.0 / 1.3)
@@ -70,7 +95,7 @@ func _run() -> void:
 	_check(main.selected_jurisdiction_id == levels.area_at(focus_point) and levels.level() == "City", "clicking in 3D selects the neighborhood")
 
 	# Draw a bus line in 3D.
-	view.rotate_by(-deg_to_rad(40.0))
+	view.rotate_by(-deg_to_rad(40.0) - 0.6)
 	for step in range(10):
 		view.zoom_at(view.size * 0.5, 1.0 / 1.3)
 	main.hud.select_section("Transit")
@@ -91,12 +116,15 @@ func _run() -> void:
 	_check(view.transit_node != null and view.transit_node.get_child_count() == 1, "the built line shows in 3D")
 	await _capture("city_3d_line")
 
-	# Road tools return to the map, which keeps the 3D camera's place.
+	# Road tools return to the map, which keeps the 3D camera's place and heading.
+	view.rotate_by(-0.9)
+	var yaw_3d: float = view.yaw
 	var center_3d: Vector2 = view.view_center_km()
 	main.hud.select_section("Roads")
 	await _settle()
 	_check(not view.visible and main.map_view.visible, "road tools switch back to the map")
 	_check(main.map_view._screen_to_world(main.map_view.size * 0.5).distance_to(center_3d) < 0.3, "the map opens where the 3D camera was")
+	_check(absf(main.map_view.map_rotation - yaw_3d) < 0.0001, "the map keeps the 3D camera's heading")
 	main.set_3d_view(true)
 	_check(view.visible and main.hud.section != "Roads", "the 3D view closes road tools")
 	main._navigate_up()
