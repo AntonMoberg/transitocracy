@@ -446,6 +446,10 @@ Phases 5 and 6 do not depend on each other. Phase 6 changes how the game feels t
 - Save and load of generated provinces (needed from here on, as the world now depends on play).
 - **Done when:** a new game starts in one town in well under the current ~1 minute, joining a neighbour adds its province and ring without a pause in play, and a test of many seeds and unlock orders finds no broken rivers, coastlines or border seams.
 
+**Phase 7 is done in two steps (decided 2026-12-08).** Measuring a 32-city world (50 s) showed where the time goes: terrain and settlement sites for the whole state take about 9 s; the rest is detail for 20 starting towns (regional and city roads 22 s, development suggestions 10 s, buildings 7 s).
+- **7a: one-town start with lazy city detail.** Terrain and settlement sites are still generated for the fixed state. Each city gets a status: **Joined** (yours to edit), **Discovered** (visible, simulated, grows on its own, locked) or **Hidden** (a site only: no people, streets or roads). A new game joins one town in a coastal or river setting and discovers the inhabited towns near it. Only those get streets, buildings and roads; the countryside road network covers only the revealed area. Joining a discovered town (on a worker) discovers the towns around it, builds their streets and buildings and connects them by road. Region and State cannot be entered until joined cities span them.
+- **7b: province world.** The fixed state outline is replaced by provinces generated outward with a continentalness field, border constraints and river obligations; save and load.
+
 ### Phase 8: Progression and the upper levels
 - Unlock conditions and milestones; tool unlocks (§8.6).
 - Region view appears with the first joined neighbour, State view with the second region: bounded 2D bakes in a minimal style, county overlay and inspector (moved from Phase 4).
