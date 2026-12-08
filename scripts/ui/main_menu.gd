@@ -4,6 +4,8 @@ extends Control
 signal start_requested(seed_value: int)
 signal continue_requested
 signal quit_requested
+signal save_requested
+signal load_requested
 
 const GameHUD = preload("res://scripts/ui/game_hud.gd")
 const MAX_SEED = 9999999
@@ -15,6 +17,9 @@ var reroll_button: Button
 var start_button: Button
 var continue_button: Button
 var replace_note: Label
+var save_button: Button
+var load_button: Button
+var save_note: Label
 var can_continue := false
 var rng := RandomNumberGenerator.new()
 var _lines: Array = []
@@ -56,6 +61,24 @@ func _ready() -> void:
 	continue_button = _primary("Continue")
 	continue_button.pressed.connect(func(): continue_requested.emit())
 	column.add_child(continue_button)
+	var save_row := HBoxContainer.new()
+	save_row.add_theme_constant_override("separation", 6)
+	column.add_child(save_row)
+	save_button = Button.new()
+	save_button.text = "Save state"
+	save_button.tooltip_text = "Save this state, as it has grown, to continue it later (Ctrl+S)"
+	save_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	save_button.pressed.connect(func(): save_requested.emit())
+	save_row.add_child(save_button)
+	load_button = Button.new()
+	load_button.text = "Load saved state"
+	load_button.tooltip_text = "Continue the state saved last"
+	load_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	load_button.pressed.connect(func(): load_requested.emit())
+	save_row.add_child(load_button)
+	save_note = _caption("")
+	save_note.visible = false
+	column.add_child(save_note)
 
 	column.add_child(_section("NEW STATE"))
 	column.add_child(_caption("Seed"))
@@ -92,8 +115,9 @@ func _ready() -> void:
 	_build_backdrop()
 
 
-func open(allow_continue: bool) -> void:
+func open(allow_continue: bool, can_load: bool = false) -> void:
 	set_can_continue(allow_continue)
+	load_button.visible = can_load
 	show()
 	(continue_button if allow_continue else start_button).grab_focus()
 
@@ -104,12 +128,21 @@ func set_can_continue(value: bool) -> void:
 		return
 	continue_button.visible = value
 	replace_note.visible = value
+	save_button.visible = value
+
+
+## A line under the save buttons ("Saved at 21:04", or why saving failed).
+func show_save_note(text: String) -> void:
+	save_note.text = text
+	save_note.visible = not text.is_empty()
 
 
 func set_busy(busy: bool) -> void:
 	seed_input.editable = not busy
 	reroll_button.disabled = busy
 	start_button.disabled = busy
+	save_button.disabled = busy
+	load_button.disabled = busy
 
 
 func reroll_seed() -> void:

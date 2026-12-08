@@ -32,6 +32,7 @@ const RoadRouteBuilder = preload("res://scripts/simulation/road_route_builder.gd
 const RoadDrawTool = preload("res://scripts/simulation/road_draw_tool.gd")
 const CityUnlocks = preload("res://scripts/world/city_unlocks.gd")
 const MainMenu = preload("res://scripts/ui/main_menu.gd")
+const SaveGame = preload("res://scripts/game/save_game.gd")
 const SpeedControls = preload("res://scripts/ui/speed_controls.gd")
 const LevelStack = preload("res://scripts/levels/level_stack.gd")
 const Breadcrumb = preload("res://scripts/ui/breadcrumb.gd")
@@ -202,6 +203,8 @@ var road_draw_notice := ""
 var join_city_button: Button
 ## One-off message shown at the top of the next area inspector (e.g. a town joined).
 var inspector_notice := ""
+## Where Save and Load write and read (tests use their own file).
+var save_path: String = SaveGame.DEFAULT_PATH
 var road_build_button: Button
 var road_cancel_button: Button
 var zoning_tool_message: String = "Amber dots mark suggested districts. Zoom in and click one to review and approve it."
@@ -234,7 +237,7 @@ func _ready() -> void:
 	get_window().min_size = Vector2i(1024, 700)
 	generation_rng.randomize()
 	_build_interface()
-	main_menu.open(false)
+	main_menu.open(false, SaveGame.exists(save_path))
 
 
 func _exit_tree() -> void:
@@ -399,6 +402,10 @@ func _input(event: InputEvent) -> void:
 	if not event is InputEventKey:
 		return
 	var key_event := event as InputEventKey
+	if key_event.pressed and not key_event.echo and key_event.keycode == KEY_S and (key_event.ctrl_pressed or key_event.meta_pressed):
+		_save_game()
+		get_viewport().set_input_as_handled()
+		return
 	if key_event.pressed and not key_event.echo and key_event.keycode == KEY_Z and (key_event.ctrl_pressed or key_event.meta_pressed):
 		var focus := get_viewport().gui_get_focus_owner()
 		if not (focus is LineEdit or focus is TextEdit):
@@ -528,6 +535,8 @@ func _build_interface() -> void:
 	main_menu.start_requested.connect(_generate_region)
 	main_menu.continue_requested.connect(_close_main_menu)
 	main_menu.quit_requested.connect(_on_quit_pressed)
+	main_menu.save_requested.connect(_save_game)
+	main_menu.load_requested.connect(func(): _generate_region(0, save_path))
 	seed_input = main_menu.seed_input
 	generate_button = main_menu.reroll_button
 	seed_generate_button = main_menu.start_button
@@ -1042,7 +1051,7 @@ func _open_main_menu() -> void:
 	playing = false
 	hud.select_section("")
 	_show_speed_state()
-	main_menu.open(region != null)
+	main_menu.open(region != null, SaveGame.exists(save_path))
 
 
 func _close_main_menu() -> void:
@@ -1374,7 +1383,20 @@ func _show_jurisdiction_inspector(reset_scroll: bool = true) -> void:
 		inspector.get_v_scroll_bar().value = previous_scroll
 
 
-func _generate_region(seed_value: int) -> void:
+## Saves the published world (workers only read it). The game pauses for the
+## moment it takes (well under a second for a few towns).
+func _save_game() -> void:
+	if region == null or is_instance_valid(generation_overlay) or generation_thread != null:
+		return
+	var saved: Dictionary = SaveGame.save(region, calendar_clock.unix_seconds, save_path)
+	var text: String = "Saved at %s." % Time.get_time_string_from_system().left(5) if saved.ok else String(saved.reason)
+	main_menu.show_save_note(text)
+	inspector_notice = text
+	_refresh_inspector(false)
+
+
+## With a save path, loads that save instead of generating from the seed.
+func _generate_region(seed_value: int, load_path: String = "") -> void:
 	if generation_thread != null or generation_start_pending or generation_render_pending:
 		return
 	generation_start_pending=true
@@ -1387,7 +1409,7 @@ func _generate_region(seed_value: int) -> void:
 	generation_overlay=preload("res://scripts/ui/generation_overlay.gd").new()
 	generation_overlay.reporter=generation_progress
 	generation_overlay.can_return=region!=null
-	generation_overlay.retry_requested.connect(func():_generate_region(seed_value))
+	generation_overlay.retry_requested.connect(func():_generate_region(seed_value, load_path))
 	generation_overlay.back_requested.connect(_dismiss_generation_failure)
 	add_child(generation_overlay)
 	discard_road_rebuild = road_rebuild_thread != null
@@ -1404,10 +1426,10 @@ func _generate_region(seed_value: int) -> void:
 		_set_park_tool(0)
 	development_waiting_approval.clear()
 	approving_keys.clear()
-	seed_input.set_value_no_signal(seed_value)
+	if load_path.is_empty(): seed_input.set_value_no_signal(seed_value)
 	main_menu.set_busy(true)
 	main_menu.hide()
-	summary_label.text = "Generating a new world…"
+	summary_label.text = "Generating a new world…" if load_path.is_empty() else "Loading the saved state…"
 	# Show the loading interface before starting CPU work. Drain old workers
 	# asynchronously so generation cannot race their shared routing helpers.
 	await get_tree().process_frame
@@ -1417,6 +1439,9 @@ func _generate_region(seed_value: int) -> void:
 	generation_start_pending=false
 	var worker := Thread.new()
 	var task := Callable(RegionSetup, "build").bind(seed_value, tax_input.value / 100.0, generation_progress, large_scale_simulation)
+	if not load_path.is_empty():
+		generation_progress.report("Loading the saved state")
+		task = Callable(SaveGame, "load_game").bind(load_path)
 	if worker.start(task, Thread.PRIORITY_NORMAL) != OK:
 		main_menu.set_busy(false)
 		push_error("Could not start region generation worker.")
@@ -1444,8 +1469,8 @@ func _poll_generation() -> void:
 		_generation_failed("Generation returned no data. Please retry.")
 		return
 	if not result.get("errors",PackedStringArray()).is_empty():
-		push_error("Invalid generated region: "+str(result.errors))
-		_generation_failed("The generated world failed validation. Try another seed or retry.")
+		if not result.get("load_failed", false): push_error("Invalid generated region: "+str(result.errors))
+		_generation_failed(String(result.errors[0]) if result.get("load_failed", false) else "The generated world failed validation. Try another seed or retry.")
 		_retire_simulation_data(result)
 		return
 	_apply_generated_region(result)
@@ -1467,7 +1492,7 @@ func _dismiss_generation_failure() -> void:
 	if is_instance_valid(generation_overlay): generation_overlay.queue_free()
 	playing=generation_previous_playing
 	if region!=null: _refresh_region_summary()
-	else: main_menu.open(false)
+	else: main_menu.open(false, SaveGame.exists(save_path))
 
 
 func _apply_generated_region(result: Dictionary) -> void:
