@@ -23,14 +23,20 @@ func _run() -> void:
 	var cold_durations: Array[float] = []
 	var city_id := -1
 	for step in range(12):
+		# Prefer the same city; enclosed land runs out quickly, so move on to
+		# another city's suggestions when it does.
 		var id := -1
-		for candidate in region.development_candidates:
-			if candidate.neighborhood_id < 0 and candidate.frontage_link_id >= 0 and (city_id < 0 or candidate.city_id == city_id):
-				id = candidate.id
-				city_id = candidate.city_id
+		for pass_index in range(2):
+			for candidate in region.development_candidates:
+				if candidate.neighborhood_id < 0 and candidate.frontage_link_id >= 0 and (pass_index == 1 or city_id < 0 or candidate.city_id == city_id):
+					id = candidate.id
+					city_id = candidate.city_id
+					break
+			if id >= 0:
 				break
 		if id < 0:
-			errors.append("No proposal at step %d" % step)
+			if step < 4:
+				errors.append("Only %d approvals were possible" % step)
 			break
 		var candidate: Dictionary = region.development_candidates[id]
 		var preparation_region = Snapshot.copy_region(region)

@@ -58,6 +58,13 @@ var development_candidates: Array = []
 var development_candidate_keys: Dictionary = {}
 var development_candidate_cells: Dictionary = {}
 var development_candidate_city_ids: Dictionary = {}
+# Terrain masks for development-area analysis, keyed by city and window.
+# Entries are never mutated after they are stored, so copies share them.
+var development_area_cache: Dictionary = {}
+# Opt-out infill: per suggestion key, {"due_day", "status"} where status is
+# "waiting", "paused" or "rejected". growth_paused stops all infill.
+var infill_state: Dictionary = {}
+var growth_paused: bool = false
 var urban_route_cache: Dictionary = {}
 var urban_route_revision: int = -1
 var street_spatial_cache: Dictionary = {}

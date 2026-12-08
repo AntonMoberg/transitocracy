@@ -1,5 +1,7 @@
 extends SceneTree
 
+const StateGeography = preload("res://scripts/simulation/state_geography.gd")
+
 const Setup = preload("res://scripts/simulation/region_setup.gd")
 const Roads = preload("res://scripts/simulation/road_link_data.gd")
 const UrbanGraph = preload("res://scripts/simulation/urban_street_graph.gd")
@@ -57,15 +59,15 @@ func _run() -> void:
 			_fail("The starting state has no regional highway network")
 			return
 		for candidate in region.development_candidates:
-			if int(candidate["neighborhood_id"]) >= 0 or not candidate.has("urban_sector"):
+			if int(candidate["neighborhood_id"]) >= 0 or not candidate.has("area_piece"):
 				continue
-			if region.urban_sector_claims.has(UrbanGraph.sector_key(int(candidate["city_id"]), candidate["urban_sector"])):
-				_fail("A suggested phase overlaps built graph blocks")
-				return
-			for cell in candidate["urban_cells"]:
-				if region.urban_block_claims.has(UrbanGraph.block_key(int(candidate["city_id"]), cell)):
-					_fail("A suggested district overlaps already claimed street blocks")
-					return
+			for neighborhood in region.neighborhoods:
+				if neighborhood.street_layout == null:
+					continue
+				for shared in Geometry2D.intersect_polygons(candidate["polygon"], region.jurisdictions[neighborhood.jurisdiction_id].polygon_km):
+					if StateGeography.polygon_area(shared) > 0.001:
+						_fail("A suggested district overlaps a built district")
+						return
 		if city_count == 32:
 			var repeated: Dictionary = Setup.build(42, city_count, 0.1)
 			var replica = repeated["region"]

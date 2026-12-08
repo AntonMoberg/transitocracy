@@ -25,6 +25,7 @@ const CompactHourPrecompute = preload("res://scripts/simulation/compact_hour_pre
 const RegionSetup = preload("res://scripts/simulation/region_setup.gd")
 const RoadRebuild = preload("res://scripts/simulation/road_rebuild.gd")
 const DevelopmentPlanner = preload("res://scripts/simulation/development_planner.gd")
+const InfillDirector = preload("res://scripts/simulation/infill_director.gd")
 const DevelopmentBudget = preload("res://scripts/simulation/development_budget.gd")
 const DevelopmentControls = preload("res://scripts/ui/development_controls.gd")
 const RoadTrafficSummary = preload("res://scripts/simulation/road_traffic_summary.gd")
@@ -187,6 +188,9 @@ var review_queue: ItemList
 var review_queue_label: Label
 var review_queue_keys: Array[String] = []
 var review_approve_button: Button
+var review_pause_button: Button
+var review_reject_button: Button
+var growth_pause_toggle: CheckButton
 var road_tool_selector: OptionButton
 var road_draw_selector: OptionButton
 var road_snap_toggle: CheckBox
@@ -778,10 +782,15 @@ func _build_interface() -> void:
 	zoning_controls.visibility_changed.connect(func() -> void: development_controls.visible = zoning_controls.visible)
 	_build_park_controls()
 	review_queue_label = Label.new()
-	review_queue_label.text = "GROWTH REVIEW · select several to approve"
+	review_queue_label.text = "GROWTH · land enclosed by roads fills in by itself"
 	review_queue_label.visible = false
 	hud.slots.Zoning.add_child(review_queue_label)
 	review_queue_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	growth_pause_toggle = CheckButton.new()
+	growth_pause_toggle.text = "Pause all growth"
+	growth_pause_toggle.visible = false
+	growth_pause_toggle.toggled.connect(_on_growth_pause_toggled)
+	hud.slots.Zoning.add_child(growth_pause_toggle)
 	review_queue = ItemList.new()
 	review_queue.select_mode = ItemList.SELECT_MULTI
 	review_queue.custom_minimum_size.y = 112
@@ -791,12 +800,28 @@ func _build_interface() -> void:
 			var candidate_id: int = int(region.development_candidate_keys.get(review_queue_keys[index], -1))
 			if candidate_id >= 0:
 				_on_candidate_selected(candidate_id))
+	review_queue.multi_selected.connect(func(_index: int, _selected: bool) -> void: _update_review_buttons())
 	hud.slots.Zoning.add_child(review_queue)
+	var review_buttons := HBoxContainer.new()
+	hud.slots.Zoning.add_child(review_buttons)
 	review_approve_button = Button.new()
-	review_approve_button.text = "Approve selected projects"
+	review_approve_button.text = "Start now"
+	review_approve_button.tooltip_text = "Start building the selected districts today instead of waiting for their countdown."
 	review_approve_button.visible = false
 	review_approve_button.pressed.connect(_approve_review_selection)
-	hud.slots.Zoning.add_child(review_approve_button)
+	review_buttons.add_child(review_approve_button)
+	review_pause_button = Button.new()
+	review_pause_button.text = "Pause"
+	review_pause_button.tooltip_text = "Keep the selected districts from starting until you resume them."
+	review_pause_button.visible = false
+	review_pause_button.pressed.connect(func() -> void: _set_review_status(InfillDirector.PAUSED))
+	review_buttons.add_child(review_pause_button)
+	review_reject_button = Button.new()
+	review_reject_button.text = "Reject"
+	review_reject_button.tooltip_text = "Never build the selected districts. Select a rejected one and press Resume to undo."
+	review_reject_button.visible = false
+	review_reject_button.pressed.connect(func() -> void: _set_review_status(InfillDirector.REJECTED))
+	review_buttons.add_child(review_reject_button)
 	growth_policy_controls = VBoxContainer.new()
 	growth_policy_controls.visible = false
 	inspector_controls.add_child(growth_policy_controls)
@@ -2322,7 +2347,7 @@ func _on_urban_policy_selected(value: int, field: String) -> void:
 	policy[field] = value
 	city["urban_policy"] = policy
 	region.cities[city_id] = city
-	DevelopmentPlanner.refresh_candidates(region)
+	DevelopmentPlanner.refresh_candidates(region, [city_id])
 	_refresh_inspector(false)
 	map_view.queue_redraw()
 
@@ -2380,7 +2405,7 @@ func _on_planning_point(point: Vector2) -> void:
 			road_status_label.text = "Rail corridor reserved for %s." % region.get_city_name(city_id)
 		planning_has_start = false
 		map_view.set_planning_preview(Vector2.INF)
-	DevelopmentPlanner.refresh_candidates(region)
+	DevelopmentPlanner.refresh_candidates(region, [city_id])
 	_refresh_inspector(false)
 	map_view.queue_redraw()
 
@@ -2886,8 +2911,12 @@ func _refresh_review_queue() -> void:
 	review_queue_label.visible = showing
 	review_queue.visible = showing
 	review_approve_button.visible = showing
+	review_pause_button.visible = showing
+	review_reject_button.visible = showing
+	growth_pause_toggle.visible = showing
 	if not showing:
 		return
+	growth_pause_toggle.set_pressed_no_signal(region.growth_paused)
 	var selected_keys: Dictionary = {}
 	for index in review_queue.get_selected_items():
 		if index < review_queue_keys.size():
@@ -2895,9 +2924,9 @@ func _refresh_review_queue() -> void:
 	review_queue.clear()
 	review_queue_keys.clear()
 	var city_filter: int = region.city_jurisdiction_ids.find(selected_jurisdiction_id)
-	review_queue_label.text = "GROWTH REVIEW · %s" % ("city projects" if city_filter >= 0 else "top 80 state projects; select a city for more")
+	review_queue_label.text = "GROWTH · land enclosed by roads fills in by itself (%s)" % ("this city" if city_filter >= 0 else "top 80; select a city for more")
 	for candidate in region.development_candidates:
-		if int(candidate["neighborhood_id"]) >= 0 or not candidate.has("urban_sector"):
+		if int(candidate["neighborhood_id"]) >= 0 or not candidate.has("area_piece"):
 			continue
 		if city_filter >= 0 and int(candidate["city_id"]) != city_filter:
 			continue
@@ -2905,20 +2934,73 @@ func _refresh_review_queue() -> void:
 			break
 		var key: String = candidate["key"]
 		var city_name: String = region.cities[int(candidate["city_id"])]["name"]
-		review_queue.add_item("%s · %.0f ha · $%s" % [city_name, StateGeography.polygon_area(candidate["polygon"]) * 100.0, _format_count(candidate["layout"].total_cost())])
+		review_queue.add_item("%s · %.0f ha · $%s · %s" % [city_name, StateGeography.polygon_area(candidate["polygon"]) * 100.0, _format_count(candidate["layout"].total_cost()), InfillDirector.describe(region, candidate)])
 		review_queue_keys.append(key)
 		if selected_keys.has(key):
 			review_queue.select(review_queue_keys.size() - 1, false)
-	review_approve_button.disabled = review_queue_keys.is_empty()
+	_update_review_buttons()
+
+
+func _selected_review_keys() -> Array[String]:
+	var keys: Array[String] = []
+	for index in review_queue.get_selected_items():
+		if index < review_queue_keys.size():
+			keys.append(review_queue_keys[index])
+	return keys
+
+
+func _update_review_buttons() -> void:
+	var keys: Array[String] = _selected_review_keys()
+	review_approve_button.disabled = keys.is_empty()
+	review_reject_button.disabled = keys.is_empty()
+	review_pause_button.disabled = keys.is_empty()
+	# Pause turns into Resume when everything selected is paused or rejected.
+	var all_stopped: bool = not keys.is_empty()
+	for key in keys:
+		if InfillDirector.status(region, key).get("status", InfillDirector.WAITING) == InfillDirector.WAITING:
+			all_stopped = false
+	review_pause_button.text = "Resume" if all_stopped else "Pause"
+
+
+## Pause, resume or reject the selected suggestions. Like a policy change,
+## this restarts the next-day calculation so it cannot overwrite the choice.
+func _set_review_status(value: String) -> void:
+	if region == null:
+		return
+	var keys: Array[String] = _selected_review_keys()
+	if keys.is_empty():
+		return
+	if value == InfillDirector.PAUSED and review_pause_button.text == "Resume":
+		value = InfillDirector.WAITING
+	if _region_snapshot_busy():
+		deferred_region_edits.append(Callable(self, "_apply_review_status").bind(keys, value))
+		return
+	_apply_review_status(keys, value)
+
+
+func _apply_review_status(keys: Array[String], value: String) -> void:
+	_discard_pending_day()
+	for key in keys:
+		InfillDirector.set_status(region, key, value)
+	_refresh_review_queue()
+	map_view.queue_redraw()
+
+
+func _on_growth_pause_toggled(paused: bool) -> void:
+	if region == null or region.growth_paused == paused:
+		return
+	if _region_snapshot_busy():
+		deferred_region_edits.append(Callable(self, "_on_growth_pause_toggled").bind(paused))
+		return
+	_discard_pending_day()
+	region.growth_paused = paused
+	_refresh_review_queue()
 
 
 func _approve_review_selection() -> void:
 	if region == null:
 		return
-	var keys: Array[String] = []
-	for index in review_queue.get_selected_items():
-		if index < review_queue_keys.size():
-			keys.append(review_queue_keys[index])
+	var keys: Array[String] = _selected_review_keys()
 	if keys.is_empty():
 		return
 	if _region_snapshot_busy():

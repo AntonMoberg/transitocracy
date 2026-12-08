@@ -431,6 +431,14 @@ Phases 5 and 6 do not depend on each other. Phase 6 changes how the game feels t
 - Demand and default density raised by transit accessibility.
 - **Done when:** a player who draws a loop of arterials sees the enclosed area develop without opening Zoning, and a tram line makes the areas along it fill first.
 
+**Phase 6 progress (2026-12-08).** Areas enclosed by the road network, district pieces and opt-out infill are done; the old sector proposals (`graph_growth_planner.gd`) and their tests are removed. How it works:
+- `development_areas.gd` rasterizes a window around each town's built-up land at 60 m (roads, built districts, water and steep ground as barriers), closes gaps under about 400 m, labels the open areas and measures each edge. An area qualifies at ≥ 70% enclosure, ≥ 10% access-road edge and ≤ 6 km². Its traced outline is grown to the road centrelines and cut by the roads and districts around it.
+- `area_growth_planner.gd` picks a street chart (the city grid if the main frontage is within 8° of it, else a grid turned to that road), splits the area into chart-aligned pieces of 8 × 12 blocks (slivers join a neighbour) and lays each out with `GridFamily.fill`. Results are cached per city and stamped by the roads and districts in its window: an unchanged world refreshes in ~20 ms, a road edit in one town in ~0.5 s (was ~3 s for 19 towns).
+- `infill_director.gd` gives each new suggestion a 3-day countdown, then starts it in the daily step when the city has demand (< 12% empty homes or jobs), funds and fewer than 2 districts under construction. Zoning lists suggestions with their status and offers Start now, Pause/Resume, Reject and Pause all growth.
+- Finding: in a generated world most towns sit inside their own arterial frame, and the regional roads around them enclose large open areas, so about a third of towns have suggestions at the start and the rest grow once the player draws a frame.
+
+**Still to do in Phase 6:** zoning policy paint (replacing per-district land-use settings as the main lever), transit accessibility raising demand and default density, and showing paused, rejected and counting-down suggestions differently on the map.
+
 ### Phase 7: Province world and a one-city start
 - Continentalness field, provinces on a jittered grid, the frontier ring, border constraints, river obligations (§8.1).
 - New Game generates the start province and one ring; the start city is in a coastal plain or river valley (§8.4).
