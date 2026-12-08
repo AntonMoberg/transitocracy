@@ -1,8 +1,10 @@
 extends SceneTree
 const Fixture = preload("res://tests/ui_fixture.gd")
+const InfillSmoke = preload("res://tests/infill_growth_smoke.gd")
 var errors: Array[String] = []
 
-func _initialize() -> void: call_deferred("_run")
+func _initialize() -> void:
+	call_deferred("_run")
 
 func _run() -> void:
 	var main = await Fixture.attach_small(self)
@@ -10,6 +12,8 @@ func _run() -> void:
 	main._discard_pending_day()
 	main.dev_mode_enabled = true
 	main.region.dev_mode = true
+	# New districts only appear on land the roads enclose: frame open land.
+	InfillSmoke.frame_open_land(main.region, main.region.start_city_id)
 	var candidate_id := -1
 	for candidate in main.region.development_candidates:
 		if candidate.neighborhood_id < 0 and candidate.frontage_link_id >= 0:

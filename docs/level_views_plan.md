@@ -403,7 +403,7 @@ Every phase ends with a playable build. Work on a branch (`levels`) and keep `ma
 - Delete `region_map.gd`, the chunk renderer, terrain tiles and their tests.
 - **Done when:** the old renderer is gone, and frame time at each level is < 8 ms p95 on the reference machine.
 
-**Phase 4 progress and findings (2026-12-08).** `tests/level_frame_benchmark.gd` measures frame time per level while the camera moves (`--playing` keeps the clock running, `--bisect` hides map layers one at a time). The 2D map was not slow because of its renderer:
+**Phase 4 progress and findings (2026-12-08).** `tools/level_frame_benchmark.gd` measures frame time per level while the camera moves (`--playing` keeps the clock running, `--bisect` hides map layers one at a time). The 2D map was not slow because of its renderer:
 - The minimap refilled the whole state outline (~1,700 points, 6.4 ms to triangulate) on every camera move. Its view outline is now a separate layer.
 - Level borders were redrawn as antialiased lines every frame. They are now a retained layer moved by a transform and redrawn only past ±25% zoom (info-view fills likewise).
 - The simulation ran a full Minute step (~9 ms: 5.6 ms links, 3.2 ms local streets) on every frame, however few game seconds it covered. It now waits for a whole step (60 s in Minute mode, 15 min in Hour mode), and the clock shows the credit in between.

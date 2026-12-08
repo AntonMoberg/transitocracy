@@ -104,34 +104,44 @@ static func _generate(seed_value: int, city_count: int, neighborhood_count: int,
 
 static func _seed_anchor_neighborhoods(region) -> void:
 	for city_id in region.starting_city_ids:
-		var target: int = int(region.cities[city_id]["initial_neighborhood_count"])
-		var center: Vector2 = region.cities[city_id]["center_km"]
-		var origin: Vector2i = StateGeography.cell_grid_at_point(region.generation_seed, center)
-		var occupied: Dictionary = {}
-		for neighborhood_id in region.cities[city_id]["neighborhood_ids"]:
-			occupied[region.neighborhoods[neighborhood_id].cell_grid] = true
-		var added := 0
-		for radius in range(1, 10):
-			for offset_y in range(-radius, radius + 1):
-				for offset_x in range(-radius, radius + 1):
-					if maxi(absi(offset_x), absi(offset_y)) != radius or added >= target - 1:
-						continue
-					var grid := origin + Vector2i(offset_x, offset_y)
-					if occupied.has(grid):
-						continue
-					var cell_center: Vector2 = StateGeography.cell_site(region.generation_seed, grid)
-					if not region.jurisdictions[region.city_jurisdiction_ids[city_id]].contains_point(cell_center):
-						continue
-					var polygon: PackedVector2Array = StateGeography.cell_polygon(region, city_id, grid)
-					if polygon.size() < 3 or StateGeography.polygon_area(polygon) < 0.4:
-						continue
-					append_neighborhood(region, city_id, polygon, grid, false)
-					occupied[grid] = true
-					added += 1
-			if added >= target - 1:
-				break
-		if added!=target-1:
-			region.generation_errors.append("Could not fit all %d starting districts for city %d." % [target,city_id])
+		seed_city_districts(region, city_id)
+		if not region.generation_errors.is_empty():
+			return
+
+
+## Grow a town's single generated district into its founding districts on
+## the cells around its centre. Returns the districts it added.
+static func seed_city_districts(region, city_id: int) -> Array:
+	var created: Array = []
+	var target: int = int(region.cities[city_id]["initial_neighborhood_count"])
+	var center: Vector2 = region.cities[city_id]["center_km"]
+	var origin: Vector2i = StateGeography.cell_grid_at_point(region.generation_seed, center)
+	var occupied: Dictionary = {}
+	for neighborhood_id in region.cities[city_id]["neighborhood_ids"]:
+		occupied[region.neighborhoods[neighborhood_id].cell_grid] = true
+	var added := 0
+	for radius in range(1, 10):
+		for offset_y in range(-radius, radius + 1):
+			for offset_x in range(-radius, radius + 1):
+				if maxi(absi(offset_x), absi(offset_y)) != radius or added >= target - 1:
+					continue
+				var grid := origin + Vector2i(offset_x, offset_y)
+				if occupied.has(grid):
+					continue
+				var cell_center: Vector2 = StateGeography.cell_site(region.generation_seed, grid)
+				if not region.jurisdictions[region.city_jurisdiction_ids[city_id]].contains_point(cell_center):
+					continue
+				var polygon: PackedVector2Array = StateGeography.cell_polygon(region, city_id, grid)
+				if polygon.size() < 3 or StateGeography.polygon_area(polygon) < 0.4:
+					continue
+				created.append(append_neighborhood(region, city_id, polygon, grid, false))
+				occupied[grid] = true
+				added += 1
+		if added >= target - 1:
+			break
+	if added!=target-1:
+		region.generation_errors.append("Could not fit all %d starting districts for city %d." % [target,city_id])
+	return created
 
 
 static func append_neighborhood(region, city_id: int, polygon: PackedVector2Array, grid: Vector2i, populate: bool = true):
@@ -186,6 +196,18 @@ static func zone_defaults(region, city_id: int, grid: Vector2i) -> Dictionary:
 	for zone in RegionData.ZONE_TYPES:
 		density[zone] = clampi(int(urban_policy.get("density", region.cities[city_id]["density"])) + rng.randi_range(-1, 1), 0, 2)
 	return {"shares": shares, "density": density}
+
+
+## Zoning, capacity and residents of a founding district generated after the
+## world (when its town is discovered); seeded per district, not by world order.
+static func populate_founding_district(region, neighborhood) -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = absi(region.generation_seed * 7919 + neighborhood.city_id * 104729 + neighborhood.cell_grid.x * 31 + neighborhood.cell_grid.y * 1009)
+	neighborhood.jobs = 0
+	neighborhood.shopping_attraction = 0.0
+	neighborhood.jobs_by_skill = {"Entry": 0, "Skilled": 0, "Professional": 0}
+	_initial_zoning(region, neighborhood)
+	_populate_capacity_and_occupancy(neighborhood, rng, int(region.cities[neighborhood.city_id]["density"]))
 
 
 static func _initial_zoning(region, neighborhood) -> void:

@@ -41,7 +41,7 @@ func _run() -> void:
 					if RoadLand.polygon_intersects_masks(footprint, masks):
 						errors.append("Generated building footprint lies beneath a highway.")
 						break
-	var target = region.neighborhoods[0]
+	var target = region.neighborhoods[region.cities[region.start_city_id]["neighborhood_ids"][0]] # hidden towns have no streets
 	var original = target.street_layout
 	var center: Vector2 = original.blocks[original.blocks.size() / 2]["polygon"][0]
 	var points := PackedVector2Array([center + Vector2(-0.6, 0.0), center + Vector2(0.6, 0.0)])

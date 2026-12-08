@@ -137,7 +137,7 @@ func _build_footer() -> void:
 	for title in ["Roads","Transit","Zoning","Planning","Map","Statistics"]:
 		var button := Button.new()
 		button.name = title
-		button.custom_minimum_size = Vector2(66,54)
+		button.custom_minimum_size = Vector2(62,54) # six fit a 1024 px window
 		button.focus_mode = Control.FOCUS_NONE
 		button.toggle_mode = true
 		button.tooltip_text = title

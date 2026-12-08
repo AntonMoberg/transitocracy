@@ -1,0 +1,66 @@
+#!/bin/bash
+# Run the test suite in parallel from WSL or Git Bash.
+#
+#   tests/run.sh                 every tests/*_smoke.gd and *_regression.gd
+#   tests/run.sh foo_smoke bar   only these (with or without .gd)
+#   JOBS=8 GODOT=/path/to/godot tests/run.sh
+#
+# A GDScript runtime error aborts the test's function without quitting Godot,
+# which used to leave the test hanging until its timeout. The runner watches
+# each log and stops a test as soon as it reports a SCRIPT ERROR.
+# Logs and summary.txt go to $OUT (default: a temp folder, printed at the end).
+
+set -u
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+GODOT="${GODOT:-/mnt/c/Program Files (x86)/Godot/Godot_v4.7.2-stable_mono_win64_console.exe}"
+JOBS="${JOBS:-6}"
+LIMIT="${LIMIT:-300}"
+OUT="${OUT:-$(mktemp -d)}"
+mkdir -p "$OUT"
+: > "$OUT/summary.txt"
+# Godot on Windows wants a Windows project path.
+if command -v wslpath >/dev/null 2>&1; then PROJECT="$(wslpath -w "$ROOT")"; else PROJECT="$ROOT"; fi
+
+tests=()
+if [ $# -gt 0 ]; then
+	for name in "$@"; do tests+=("${name%.gd}.gd"); done
+else
+	for path in "$ROOT"/tests/*_smoke.gd "$ROOT"/tests/*_regression.gd; do tests+=("$(basename "$path")"); done
+fi
+
+stop_test() {
+	# Killing the WSL side does not stop the Windows process; match its command line.
+	if command -v powershell.exe >/dev/null 2>&1; then
+		powershell.exe -NoProfile -Command "Get-CimInstance Win32_Process -Filter \"Name like 'Godot%' and CommandLine like '%tests/$1%'\" | Invoke-CimMethod -MethodName Terminate" >/dev/null 2>&1
+	fi
+	kill "$2" 2>/dev/null
+}
+
+run_one() {
+	local name="$1" log="$OUT/$1.log" started=$SECONDS status="pass"
+	"$GODOT" --headless --path "$PROJECT" --script "res://tests/$name" > "$log" 2>&1 &
+	local pid=$!
+	while kill -0 "$pid" 2>/dev/null; do
+		if grep -q "SCRIPT ERROR" "$log"; then
+			sleep 1 # let the backtrace reach the log
+			stop_test "$name" "$pid"; status="script-error"; break
+		fi
+		if [ $((SECONDS - started)) -ge "$LIMIT" ]; then
+			stop_test "$name" "$pid"; status="timeout"; break
+		fi
+		sleep 1
+	done
+	wait "$pid" 2>/dev/null
+	local code=$?
+	if [ "$status" = "pass" ] && { [ "$code" -ne 0 ] || grep -q "^ERROR" "$log"; }; then status="fail"; fi
+	printf "%-14s %4ds  %s\n" "$status" $((SECONDS - started)) "$name" | tee -a "$OUT/summary.txt"
+}
+
+export -f run_one stop_test
+export GODOT PROJECT OUT LIMIT
+printf "%s\n" "${tests[@]}" | xargs -P "$JOBS" -I{} bash -c 'run_one "$@"' _ {}
+echo
+failed=$(grep -vc "^pass" "$OUT/summary.txt")
+echo "${#tests[@]} tests, $failed not passing. Logs: $OUT"
+grep -v "^pass" "$OUT/summary.txt" | sort
+[ "$failed" -eq 0 ]

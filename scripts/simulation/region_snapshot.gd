@@ -63,6 +63,10 @@ static func _copy_region(source):
 	copy.development_area_cache = source.development_area_cache.duplicate()
 	copy.infill_state = source.infill_state.duplicate(true)
 	copy.growth_paused = source.growth_paused
+	copy.city_status = source.city_status.duplicate()
+	copy.start_city_id = source.start_city_id
+	copy.inhabited_city_ids = source.inhabited_city_ids.duplicate()
+	copy.revealed_bounds = source.revealed_bounds
 	copy.road_reservations = source.road_reservations.duplicate(true)
 	copy.urban_sector_claims = source.urban_sector_claims.duplicate(true)
 	copy.urban_block_claims = source.urban_block_claims.duplicate(true)

@@ -8,6 +8,8 @@ const LEVELS = ["State", "Region", "City"]
 ## The areas each level is divided into (only the first two are enterable levels).
 const CHILD_KIND = {"State": "Region", "Region": "City", "City": "Neighborhood", "Neighborhood": ""}
 
+const Unlocks = preload("res://scripts/world/city_unlocks.gd")
+
 ## Object exposing the live `region` (main swaps region objects when edits publish).
 var host
 var region:
@@ -17,7 +19,15 @@ var area_id: int = 0
 
 
 func reset() -> void:
-	area_id = 0
+	area_id = home_area()
+
+
+## Where a game opens: the player's first town, or the state in worlds made
+## before towns were joined one at a time.
+func home_area() -> int:
+	if region == null or region.start_city_id < 0:
+		return 0
+	return region.city_jurisdiction_ids[region.start_city_id]
 
 
 func area():
@@ -43,12 +53,13 @@ func part_kind() -> String:
 	return CHILD_KIND.get(level(), "")
 
 
-## Areas from the state down to the current one, skipping counties.
+## Areas from the state down to the current one, skipping counties and the
+## levels the player has not opened up yet.
 func path() -> Array[int]:
 	var result: Array[int] = []
 	var id := area_id
 	while id >= 0:
-		if region.jurisdictions[id].kind in LEVELS:
+		if region.jurisdictions[id].kind in LEVELS and (id == area_id or can_enter(id)):
 			result.push_front(id)
 		id = region.jurisdictions[id].parent_id
 	return result
@@ -74,12 +85,33 @@ func parent_area() -> int:
 
 func is_developed(id: int) -> bool:
 	var target = region.jurisdictions[id]
-	if target.kind in ["State", "Region", "County"]:
+	if target.kind == "County":
 		return true
+	if target.kind in ["State", "Region"]:
+		return _joined_span(id) >= 2
+	if target.kind == "City" and not Unlocks.is_joined(region, region.city_jurisdiction_ids.find(id)):
+		return false
 	for neighborhood_id in target.neighborhood_ids:
 		if region.neighborhoods[neighborhood_id].street_layout != null:
 			return true
 	return false
+
+
+## How many joined towns (inside a Region) or regions with a joined town
+## (inside the State) an upper level holds; it opens at two. Worlds made
+## before towns were joined one at a time open everything.
+func _joined_span(id: int) -> int:
+	if region.city_status.is_empty():
+		return 2
+	var target = region.jurisdictions[id]
+	var found: Dictionary = {}
+	for city_id in Unlocks.joined_ids(region):
+		var city_area: int = region.city_jurisdiction_ids[city_id]
+		if target.kind == "State":
+			found[ancestor_of_kind(city_area, "Region")] = true
+		elif ancestor_of_kind(city_area, "Region") == id:
+			found[city_area] = true
+	return found.size()
 
 
 ## Whether the player can open this area as a level.

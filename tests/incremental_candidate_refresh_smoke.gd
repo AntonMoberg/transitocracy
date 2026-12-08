@@ -4,6 +4,7 @@ const RegionGenerator = preload("res://scripts/simulation/region_generator.gd")
 const RoadNetworkGenerator = preload("res://scripts/simulation/road_network_generator.gd")
 const DevelopmentPlanner = preload("res://scripts/simulation/development_planner.gd")
 const RegionSnapshot = preload("res://scripts/simulation/region_snapshot.gd")
+const InfillSmoke = preload("res://tests/infill_growth_smoke.gd")
 
 
 func _initialize() -> void:
@@ -13,7 +14,7 @@ func _initialize() -> void:
 func _run() -> void:
 	var region = RegionGenerator.generate_region(8752568)
 	RoadNetworkGenerator.generate(region)
-	DevelopmentPlanner.refresh_candidates(region)
+	InfillSmoke.frame_open_land(region, region.start_city_id)
 	var candidate_id := -1
 	for candidate in region.development_candidates:
 		if int(candidate["neighborhood_id"]) < 0 and int(candidate["frontage_link_id"]) >= 0:

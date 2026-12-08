@@ -117,6 +117,23 @@ static func _built_bounds(region, city_id: int) -> Rect2:
 	return bounds
 
 
+## Tests that approve districts need free land: new districts only appear on
+## land the roads enclose. Frames a square of open land beside the town (side
+## 0..3: east, west, south, north) with arterials and refreshes suggestions.
+static func frame_open_land(region, city_id: int, side: int = 0, size_km: float = 2.2) -> Rect2:
+	var town: Rect2 = _built_bounds(region, city_id)
+	var corner: Vector2 = [
+		Vector2(town.end.x + 0.15, town.get_center().y - size_km * 0.5),
+		Vector2(town.position.x - 0.15 - size_km, town.get_center().y - size_km * 0.5),
+		Vector2(town.get_center().x - size_km * 0.5, town.end.y + 0.15),
+		Vector2(town.get_center().x - size_km * 0.5, town.position.y - 0.15 - size_km),
+	][side]
+	var frame := Rect2(corner, Vector2(size_km, size_km))
+	_draw_loop(region, frame)
+	load("res://scripts/simulation/development_planner.gd").refresh_candidates(region)
+	return frame
+
+
 ## Four arterials around the frame, joined to the town's nearest junction.
 static func _draw_loop(region, frame: Rect2) -> void:
 	var corners := [frame.position, Vector2(frame.end.x, frame.position.y), frame.end, Vector2(frame.position.x, frame.end.y)]

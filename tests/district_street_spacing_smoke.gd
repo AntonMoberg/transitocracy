@@ -6,6 +6,7 @@ const Field = preload("res://scripts/simulation/street_direction_field.gd")
 const Geography = preload("res://scripts/simulation/state_geography.gd")
 const Roads = preload("res://scripts/simulation/road_link_data.gd")
 const Spatial = preload("res://scripts/simulation/street_spatial_index.gd")
+const InfillSmoke = preload("res://tests/infill_growth_smoke.gd")
 
 
 func _initialize() -> void:
@@ -17,6 +18,8 @@ func _run() -> void:
 	var widest_gap := 0.0
 	for seed_value in [1729, 8752568]:
 		var region = Setup.build(seed_value, 256, 0.1)["region"]
+		for side in range(4): # enclosed land on every side of the start town
+			InfillSmoke.frame_open_land(region, region.start_city_id, side, 2.6)
 		for candidate in region.development_candidates:
 			if int(candidate["neighborhood_id"]) >= 0:
 				continue
@@ -64,7 +67,7 @@ func _run() -> void:
 						return
 			checked += 1
 	# Only enclosed land is suggested, so a fresh world has fewer districts.
-	if checked < 10:
+	if checked < 8:
 		push_error("Expected a broad sample of new districts, got %d." % checked)
 		quit(1)
 		return

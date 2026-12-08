@@ -30,6 +30,7 @@ const DevelopmentControls = preload("res://scripts/ui/development_controls.gd")
 const RoadTrafficSummary = preload("res://scripts/simulation/road_traffic_summary.gd")
 const RoadRouteBuilder = preload("res://scripts/simulation/road_route_builder.gd")
 const RoadDrawTool = preload("res://scripts/simulation/road_draw_tool.gd")
+const CityUnlocks = preload("res://scripts/world/city_unlocks.gd")
 const MainMenu = preload("res://scripts/ui/main_menu.gd")
 const SpeedControls = preload("res://scripts/ui/speed_controls.gd")
 const LevelStack = preload("res://scripts/levels/level_stack.gd")
@@ -196,6 +197,9 @@ var road_draw_selector: OptionButton
 var road_snap_toggle: CheckBox
 var road_draw = RoadDrawTool.new()
 var road_draw_notice := ""
+var join_city_button: Button
+## One-off message shown at the top of the next area inspector (e.g. a town joined).
+var inspector_notice := ""
 var road_build_button: Button
 var road_cancel_button: Button
 var zoning_tool_message: String = "Amber dots mark suggested districts. Zoom in and click one to review and approve it."
@@ -843,6 +847,11 @@ func _build_interface() -> void:
 	open_area_button.tooltip_text = "Open this area • Enter or double-click it on the map"
 	open_area_button.pressed.connect(func(): _navigate_to(selected_jurisdiction_id))
 	inspector_controls.add_child(open_area_button)
+	join_city_button = Button.new()
+	join_city_button.visible = false
+	join_city_button.tooltip_text = "Make this town yours: you can edit it, and the towns around it are discovered"
+	join_city_button.pressed.connect(_on_join_city_pressed)
+	inspector_controls.add_child(join_city_button)
 	summaries = AreaSummaries.new()
 	summary_panel = SummaryPanel.new()
 	summary_panel.summaries = summaries
@@ -1172,6 +1181,7 @@ func _on_jurisdiction_selected(area_id: int, show_panel: bool = true) -> void:
 	_refresh_growth_policy_controls()
 	var enterable: bool = levels.is_child(area_id)
 	open_area_button.visible = enterable
+	_refresh_join_button(area)
 	if enterable:
 		open_area_button.text = "Open %s  ›" % area.name
 	summary_panel.show_area(area_id)
@@ -1324,12 +1334,19 @@ func _show_jurisdiction_inspector(reset_scroll: bool = true) -> void:
 		return
 	var totals: Dictionary = region.get_jurisdiction_totals(area.id)
 	var lines := PackedStringArray()
+	if not inspector_notice.is_empty():
+		lines.append("[color=#287b88][b]%s[/b][/color]" % inspector_notice)
+		inspector_notice = ""
 	lines.append("[font_size=22][b]%s[/b][/font_size]" % area.name)
 	lines.append("[color=#667d83]%s[/color]" % area.kind)
 	if area.kind == "City":
-		lines.append("Development: %s" % region.city_development_state(area.id))
-	if area.kind in ["State", "Region", "County", "City"]:
-		lines.append("New development awaits approval in the growth review queue. City policies guide its proposed street and land-use plans.")
+		var city_id: int = region.city_jurisdiction_ids.find(area.id)
+		var status: String = CityUnlocks.status(region, city_id)
+		lines.append("[b]%s[/b]  •  Development: %s" % [status, region.city_development_state(area.id)])
+		if status == CityUnlocks.DISCOVERED:
+			lines.append("A neighbouring town: it grows on its own and trades commuters with yours. Join it to build and plan in it.")
+		elif status == CityUnlocks.HIDDEN:
+			lines.append("Unexplored land.")
 	lines.append("")
 	lines.append("Population: %s" % _format_count(totals["population"]))
 	lines.append("Households: %s / %s homes" % [_format_count(totals["households"]), _format_count(totals["housing_capacity"])])
@@ -1509,7 +1526,7 @@ func _apply_generated_region(result: Dictionary) -> void:
 	undo_stack.clear()
 	summaries.clear()
 	last_day_traffic_profile = null
-	_navigate_to(0, false)
+	_navigate_to(levels.home_area(), false)
 	_sync_clock_view()
 	playing = true
 	world_info_label.text = "%s  •  seed %d  •  %s" % [region.state_name, region.generation_seed, map_size_selector.get_item_text(map_size_selector.selected).get_slice(" · ", 0)]
@@ -2651,6 +2668,9 @@ func _poll_road_rebuild() -> void:
 		_update_road_status()
 		road_status_label.text=result.reason
 		if result.edit_kind in ["approval","approvals"]: zoning_status_label.text=result.reason
+		if result.edit_kind=="join_city" and selected_jurisdiction_id >= 0:
+			_refresh_join_button(region.jurisdictions[selected_jurisdiction_id])
+			join_city_button.text = result.reason
 		if result.edit_kind=="parks":
 			_request_park_preview()
 			park_status.text=result.reason+"\nRefreshing park preview…"
@@ -2683,11 +2703,16 @@ func _poll_road_rebuild() -> void:
 			selected_road_link_id=-1
 			map_view.set_selected_road_link(-1)
 	var edit_kind: String = result.get("edit_kind","")
-	if edit_kind in ["road", "road_segments", "parks", "approval", "approvals"]:
+	if edit_kind in ["road", "road_segments", "parks", "approval", "approvals", "join_city"]:
 		undo_stack.push_region(_edit_label(result), old_data["region"], traffic_state.day_key)
-	if levels.area_id >= region.jurisdictions.size():
+	if levels.area_id >= region.jurisdictions.size() or not levels.can_enter(levels.area_id) and levels.area_id != levels.home_area():
 		levels.reset()
 	_refresh_navigation()
+	if result.get("edit_kind","")=="join_city":
+		var found: Array = result.edit_outcome.get("discovered", [])
+		var names: Array = found.map(func(id): return region.cities[id].name)
+		inspector_notice = "%s joined. Discovered: %s." % [region.cities[result.edit_outcome.joined].name, ", ".join(names) if not names.is_empty() else "no new towns"]
+		_on_jurisdiction_selected(region.city_jurisdiction_ids[result.edit_outcome.joined])
 	if result.get("edit_kind","")=="approval": zoning_status_label.text="Development updated."
 	if result.get("edit_kind","")=="approvals":
 		zoning_tool_message="%d projects approved. %s"%[result.edit_outcome.approved,result.edit_outcome.reason]
@@ -3079,7 +3104,7 @@ func _apply_park_packet(packet:Dictionary) -> void:
 func _navigate_to(area_id: int, animate: bool = true) -> void:
 	if region == null or area_id < 0 or area_id >= region.jurisdictions.size():
 		return
-	if area_id != 0 and not levels.can_enter(area_id):
+	if area_id != levels.home_area() and not levels.can_enter(area_id):
 		return
 	levels.area_id = area_id
 	var area = region.jurisdictions[area_id]
@@ -3132,8 +3157,31 @@ func _focus_bounds(area) -> Rect2:
 	return developed.grow(maxf(1.5, maxf(developed.size.x, developed.size.y) * 0.25))
 
 
+## Join appears on a discovered town; it explains what is still missing.
+func _refresh_join_button(area) -> void:
+	var city_id: int = region.city_jurisdiction_ids.find(area.id) if area.kind == "City" else -1
+	join_city_button.visible = city_id >= 0 and CityUnlocks.status(region, city_id) == CityUnlocks.DISCOVERED
+	if not join_city_button.visible:
+		return
+	var requirement: Dictionary = CityUnlocks.join_requirement(region, city_id)
+	join_city_button.disabled = not requirement.ok or road_rebuild_thread != null
+	join_city_button.text = "Join %s" % area.name if requirement.ok else "Join %s: %s" % [area.name, requirement.reason]
+
+
+func _on_join_city_pressed() -> void:
+	var city_id: int = region.city_jurisdiction_ids.find(selected_jurisdiction_id)
+	if city_id < 0 or not CityUnlocks.join_requirement(region, city_id).ok:
+		return
+	if _region_snapshot_busy() or not development_waiting_approval.is_empty():
+		deferred_region_edits.append(Callable(self, "_on_join_city_pressed"))
+		return
+	join_city_button.disabled = true
+	join_city_button.text = "Joining %s and exploring around it…" % region.cities[city_id].name
+	_start_region_edit({"kind": "join_city", "city_id": city_id})
+
+
 func _navigate_up() -> void:
-	if region != null and levels.parent_area() >= 0:
+	if region != null and levels.parent_area() >= 0 and levels.can_enter(levels.parent_area()):
 		_navigate_to(levels.parent_area())
 
 
@@ -3193,6 +3241,8 @@ func _edit_label(result: Dictionary) -> String:
 			if outcome.has("project"):
 				return "Fund %s" % str(outcome.project.kind).to_lower()
 			return "Road change"
+		"join_city":
+			return "Join %s" % region.cities[int(outcome.get("joined", 0))].name if outcome.has("joined") else "Join town"
 		"road_segments":
 			var built: int = int(outcome.get("built", 0))
 			return "Build %d road segment%s" % [built, "s" if built != 1 else ""]

@@ -3,7 +3,7 @@ extends SceneTree
 ## and a pan, after the view has settled. Reports p50, p95 and the worst frame,
 ## plus where the 2D map spends its time. Phase 4 target: p95 < 8 ms.
 ## Run with a graphical renderer (vsync is turned off):
-##   Godot --path . --script res://tests/level_frame_benchmark.gd [-- --size=1]
+##   Godot --path . --script res://tools/level_frame_benchmark.gd [-- --size=1]
 
 const UiFixture = preload("res://tests/ui_fixture.gd")
 const FRAMES = 240

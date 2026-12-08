@@ -11,6 +11,7 @@ func _initialize() -> void:
 func _run() -> void:
 	var main = load("res://scenes/main.tscn").instantiate()
 	root.add_child(main)
+	main.seed_input.value = 1729 # a fixed world: the menu rolls a random seed
 	main.seed_generate_button.pressed.emit() # start from the main menu
 	var deadline: int = Time.get_ticks_msec() + 120000
 	while main.region == null and Time.get_ticks_msec() < deadline:
@@ -19,6 +20,9 @@ func _run() -> void:
 		push_error("Region generation timed out")
 		quit(1)
 		return
+	# The game starts playing once the first map render lands: wait for it.
+	while (main.generation_start_pending or main.generation_thread != null or main.generation_render_pending) and Time.get_ticks_msec() < deadline:
+		await process_frame
 	main.playing = false
 	main._on_mode_selected(MultiScaleTraffic.HOUR)
 	main._on_speed_selected(0)
@@ -45,7 +49,7 @@ func _run() -> void:
 	main.playing = true
 	main._process(0.25)
 	if main.traffic_state.unix_seconds != committed_start or absf(main.calendar_clock.visual_offset_seconds - 900.0) > 0.01:
-		push_error("Hour mode advanced the simulation before the display crossed the hour")
+		push_error("Hour mode advanced the simulation before the display crossed the hour (clock %d -> %d, visual offset %.1f s)" % [committed_start, main.traffic_state.unix_seconds, main.calendar_clock.visual_offset_seconds])
 		quit(1)
 		return
 	if main.calendar_clock.get_minute() != 15 or absf(main.flow_timeline.actual_fraction - 0.25) > 0.01:

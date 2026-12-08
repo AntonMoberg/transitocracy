@@ -19,7 +19,8 @@ func _initialize() -> void:
 	NeighborhoodDynamics.refresh_desirability(low_tax)
 	NeighborhoodDynamics.refresh_desirability(high_tax)
 	NeighborhoodDynamics.refresh_desirability(repeat)
-	_check(low_tax.neighborhoods[0].desirability > high_tax.neighborhoods[0].desirability, "higher income tax must lower affordability and desirability")
+	var home: int = low_tax.cities[low_tax.start_city_id]["neighborhood_ids"][0] # hidden towns have no residents
+	_check(low_tax.neighborhoods[home].desirability > high_tax.neighborhoods[home].desirability, "higher income tax must lower affordability and desirability")
 	var original_population: int = baseline.get_region_totals()["population"]
 	var original_profile = TripFlowCalculator.build(baseline)
 	for day_index in range(90):

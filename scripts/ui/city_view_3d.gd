@@ -626,6 +626,12 @@ func _build_streets() -> void:
 	street_thread.start(_street_batches.bind(source, ids), Thread.PRIORITY_LOW)
 
 
+## The street worker calls back into this view: let it finish before the
+## view is freed (e.g. when the game quits mid-build).
+func _exit_tree() -> void:
+	_finish_street_thread(true)
+
+
 func _finish_street_thread(discard: bool) -> void:
 	if street_thread == null:
 		return

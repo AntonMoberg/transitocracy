@@ -20,10 +20,8 @@ func _run() -> void:
 	var main = await UiFixture.attach_small(self)
 	var levels = main.levels
 	var region = main.region
-	var city_id: int = TransitLineSmoke.busiest_city(region)
+	var city_id: int = region.start_city_id # the player's town, where a new game opens
 	var city_area: int = region.city_jurisdiction_ids[city_id]
-	main._navigate_to(levels.ancestor_of_kind(city_area, "Region"))
-	await _settle()
 	main._navigate_to(city_area)
 	await _settle()
 	# Let the simulation route the morning so roads carry traffic.

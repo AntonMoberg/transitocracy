@@ -17,6 +17,9 @@ static func generate(region, _rng: RandomNumberGenerator, progress=null) -> void
 	region.terrain.geography_kind = shape.get("kind", "Coastal")
 	load("res://scripts/simulation/settlement_generator.gd").generate(region,progress)
 	if not region.generation_errors.is_empty(): return
+	# One town is the player's; only it and its nearest neighbours are generated
+	# in detail (scripts/world/city_unlocks.gd).
+	load("res://scripts/world/city_unlocks.gd").assign_start(region)
 	for city in region.cities:
 		var area = region.jurisdictions[city["jurisdiction_id"]]
 		var center: Vector2 = city.center_km
@@ -67,21 +70,27 @@ static func _good_starter_site(terrain, center: Vector2) -> bool:
 
 static func initialize_development(region) -> void:
 	for neighborhood in region.neighborhoods:
-		neighborhood.development_jobs_by_skill = neighborhood.jobs_by_skill.duplicate()
-		neighborhood.development_retail_share = neighborhood.shopping_attraction / maxf(1.0, float(neighborhood.jobs))
-		neighborhood.people_per_household = float(neighborhood.population) / maxf(1.0, float(neighborhood.households))
-		neighborhood.baseline_monthly_rent = neighborhood.monthly_rent
-		var local_id: int = region.cities[neighborhood.city_id]["neighborhood_ids"].find(neighborhood.id)
-		neighborhood.initially_developed = region.starting_city_ids.has(neighborhood.city_id) and local_id < int(region.cities[neighborhood.city_id].get("initial_neighborhood_count", 4))
-		neighborhood.development_approved = neighborhood.initially_developed
-		neighborhood.development_state = "Established" if neighborhood.initially_developed else "Dormant"
-		if not neighborhood.initially_developed:
-			neighborhood.households = 0
-			neighborhood.population = 0
-			neighborhood.jobs = 0
-			neighborhood.jobs_by_skill = {"Entry": 0, "Skilled": 0, "Professional": 0}
-			neighborhood.shopping_attraction = 0.0
-			neighborhood.monthly_rent = 0
+		initialize_neighborhood_development(region, neighborhood)
+
+
+## Development baselines of a generated district; districts of towns that are
+## not inhabited yet start empty and dormant.
+static func initialize_neighborhood_development(region, neighborhood) -> void:
+	neighborhood.development_jobs_by_skill = neighborhood.jobs_by_skill.duplicate()
+	neighborhood.development_retail_share = neighborhood.shopping_attraction / maxf(1.0, float(neighborhood.jobs))
+	neighborhood.people_per_household = float(neighborhood.population) / maxf(1.0, float(neighborhood.households))
+	neighborhood.baseline_monthly_rent = neighborhood.monthly_rent
+	var local_id: int = region.cities[neighborhood.city_id]["neighborhood_ids"].find(neighborhood.id)
+	neighborhood.initially_developed = region.starting_city_ids.has(neighborhood.city_id) and local_id < int(region.cities[neighborhood.city_id].get("initial_neighborhood_count", 4))
+	neighborhood.development_approved = neighborhood.initially_developed
+	neighborhood.development_state = "Established" if neighborhood.initially_developed else "Dormant"
+	if not neighborhood.initially_developed:
+		neighborhood.households = 0
+		neighborhood.population = 0
+		neighborhood.jobs = 0
+		neighborhood.jobs_by_skill = {"Entry": 0, "Skilled": 0, "Professional": 0}
+		neighborhood.shopping_attraction = 0.0
+		neighborhood.monthly_rent = 0
 
 
 static func _generate_outline(seed_value: int) -> Dictionary:

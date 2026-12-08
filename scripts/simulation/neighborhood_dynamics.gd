@@ -18,31 +18,36 @@ const DAILY_DECLINE_RATE = 0.02
 static func initialize(region) -> void:
 	var max_access := _maximum_access(region)
 	for neighborhood in region.neighborhoods:
-		var weighted_income := 0.0
-		var skill_mix: Dictionary = neighborhood.development_jobs_by_skill if not neighborhood.development_jobs_by_skill.is_empty() else neighborhood.jobs_by_skill
-		var template_jobs := 0
-		for skill in JOB_MONTHLY_INCOME:
-			weighted_income += float(skill_mix[skill]) * float(JOB_MONTHLY_INCOME[skill])
-			template_jobs += int(skill_mix[skill])
-		var local_wage: float = weighted_income / maxf(1.0, float(template_jobs))
-		var access_ratio: float = region.accessibility[neighborhood.id] / max_access
-		neighborhood.development_income = roundi(local_wage * 1.1 * (0.85 + 0.15 * access_ratio))
-		neighborhood.average_monthly_income = neighborhood.development_income if neighborhood.households > 0 else 0
-		neighborhood.average_household_wealth = float(neighborhood.average_monthly_income) * 2.0
-		if neighborhood.households > 0:
-			neighborhood.people_per_household = float(neighborhood.population) / float(neighborhood.households)
-		if neighborhood.baseline_monthly_rent == 0:
-			neighborhood.baseline_monthly_rent = neighborhood.monthly_rent
-		neighborhood.baseline_occupancy = float(neighborhood.households) / float(neighborhood.housing_capacity) if neighborhood.households > 0 else 0.75
-		neighborhood.rent_level = float(neighborhood.monthly_rent)
-		neighborhood.migration_remainder = 0.0
-		neighborhood.job_growth_remainder = 0.0
-		neighborhood.last_household_change = 0
-		neighborhood.last_population_change = 0
+		initialize_neighborhood(region, neighborhood, max_access)
 	region.last_population_change = 0
 	region.last_household_change = 0
 	FiscalCalculator.assess_homes(region)
 	refresh_desirability(region)
+
+
+## Incomes, rents and baselines of one generated district.
+static func initialize_neighborhood(region, neighborhood, max_access: float) -> void:
+	var weighted_income := 0.0
+	var skill_mix: Dictionary = neighborhood.development_jobs_by_skill if not neighborhood.development_jobs_by_skill.is_empty() else neighborhood.jobs_by_skill
+	var template_jobs := 0
+	for skill in JOB_MONTHLY_INCOME:
+		weighted_income += float(skill_mix[skill]) * float(JOB_MONTHLY_INCOME[skill])
+		template_jobs += int(skill_mix[skill])
+	var local_wage: float = weighted_income / maxf(1.0, float(template_jobs))
+	var access_ratio: float = region.accessibility[neighborhood.id] / max_access
+	neighborhood.development_income = roundi(local_wage * 1.1 * (0.85 + 0.15 * access_ratio))
+	neighborhood.average_monthly_income = neighborhood.development_income if neighborhood.households > 0 else 0
+	neighborhood.average_household_wealth = float(neighborhood.average_monthly_income) * 2.0
+	if neighborhood.households > 0:
+		neighborhood.people_per_household = float(neighborhood.population) / float(neighborhood.households)
+	if neighborhood.baseline_monthly_rent == 0:
+		neighborhood.baseline_monthly_rent = neighborhood.monthly_rent
+	neighborhood.baseline_occupancy = float(neighborhood.households) / float(neighborhood.housing_capacity) if neighborhood.households > 0 else 0.75
+	neighborhood.rent_level = float(neighborhood.monthly_rent)
+	neighborhood.migration_remainder = 0.0
+	neighborhood.job_growth_remainder = 0.0
+	neighborhood.last_household_change = 0
+	neighborhood.last_population_change = 0
 
 
 static func refresh_desirability(region) -> void:

@@ -47,10 +47,10 @@ func _run() -> void:
 			for value in row:
 				grouped_total += value
 		_check(absf(grouped_total - detailed_total) < 0.01 * maxf(1.0, detailed_total), "layers with focus %d conserve trips" % focus)
-	var focus_layers: Dictionary = SimLayers.build(region, 0)
-	_check(focus_layers.gateways.size() == region.cities.size() - 1 + region.cities[0]["neighborhood_ids"].size(), "the focus city routes each neighborhood, others use one gateway")
+	var focus_layers: Dictionary = SimLayers.build(region, region.start_city_id)
+	_check(focus_layers.gateways.size() == region.cities.size() - 1 + region.cities[region.start_city_id]["neighborhood_ids"].size(), "the focus city routes each neighborhood, others use one gateway")
 	state = MultiScaleTraffic.new_day(region, flow, first_time)
-	var policy_city_id: int = region.city_jurisdiction_ids[0]
+	var policy_city_id: int = region.city_jurisdiction_ids[region.start_city_id]
 	var old_parking: float = region.jurisdictions[policy_city_id].parking_fee
 	FiscalCalculator.queue_policy(region, policy_city_id, "parking_fee", old_parking + 3.0, first_time)
 	MultiScaleTraffic.advance(region, flow, state, first_time + 900, MultiScaleTraffic.MINUTE)
@@ -111,10 +111,11 @@ func _run() -> void:
 		_check(junction_served <= junction_state.junction_capacity_hr[hub_id] * 0.25 + 0.1, "shared junction capacity limits simultaneous approaches")
 	var gateway_layers: Dictionary = SimLayers.build(region, SimLayers.NO_FOCUS)
 	var internal_only: Array[PackedFloat32Array] = []
+	var start_group: int = gateway_layers.city_group[region.start_city_id] # hidden towns have no streets
 	for group_id in range(gateway_layers.gateways.size()):
 		var row := PackedFloat32Array()
 		row.resize(gateway_layers.gateways.size())
-		if group_id == 0:
+		if group_id == start_group:
 			row[group_id] = 1000.0
 		internal_only.append(row)
 	var internal_volume := PackedVector2Array()
@@ -124,7 +125,7 @@ func _run() -> void:
 	for link_volume in internal_volume:
 		assigned_internal += link_volume.x + link_volume.y
 	_check(assigned_internal > 0.0, "gateway cities retain trips that stay inside them")
-	var first_city_neighborhoods: Array = region.cities[0]["neighborhood_ids"]
+	var first_city_neighborhoods: Array = region.cities[region.start_city_id]["neighborhood_ids"]
 	var local_origin: int = first_city_neighborhoods[0]
 	var local_destination: int = first_city_neighborhoods[1]
 	var free_link_times: PackedVector2Array = junction_state.profile.hourly_link_times[0]
@@ -134,7 +135,7 @@ func _run() -> void:
 		var link_times: PackedVector2Array = free_link_times.duplicate()
 		for link_index in range(region.road_links.size()):
 			var link = region.road_links[link_index]
-			if SimLayers.coarse_group_for_link(junction_region, layers, link.from_node_id, link.to_node_id) == 0:
+			if SimLayers.coarse_group_for_link(junction_region, layers, link.from_node_id, link.to_node_id) == layers.city_group[region.start_city_id]:
 				link_times[link_index] *= 2.0
 		junction_state.profile.quarter_hour_link_times[quarter] = link_times
 	MultiScaleTraffic._finish_hour(junction_region, junction_state, 7)

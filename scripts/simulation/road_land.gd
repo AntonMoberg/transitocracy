@@ -44,14 +44,25 @@ static func _masks_for_paths(paths: Array[PackedVector2Array], road_class: Strin
 static func initialize(region) -> void:
 	region.road_reservations.clear()
 	for link in region.road_links:
-		if link.road_class in ["Arterial", "Highway"]:
-			var surface_paths: Array[PackedVector2Array] = []
-			if region.terrain != null and not link.terrain_spans.is_empty():
-				surface_paths = RoadTerrain.surface_paths(region, link.points, link.road_class)
-			region.road_reservations.append(_reservation(link.points, link.road_class, link.id, -1, surface_paths))
+		reserve_link(region, link)
 	for neighborhood in region.neighborhoods:
-		if neighborhood.street_layout == null:
-			continue
+		prepare_neighborhood(region, neighborhood)
+
+
+## The land a generated arterial or highway keeps clear.
+static func reserve_link(region, link) -> void:
+	if link.road_class not in ["Arterial", "Highway"]:
+		return
+	var surface_paths: Array[PackedVector2Array] = []
+	if region.terrain != null and not link.terrain_spans.is_empty():
+		surface_paths = RoadTerrain.surface_paths(region, link.points, link.road_class)
+	region.road_reservations.append(_reservation(link.points, link.road_class, link.id, -1, surface_paths))
+
+
+## Clear a generated district's blocks from highway land and set its baseline
+## capacity. Runs once per district when it is generated.
+static func prepare_neighborhood(region, neighborhood) -> void:
+	if neighborhood.street_layout != null:
 		var highway_masks: Array[PackedVector2Array] = []
 		for reservation in region.road_reservations:
 			if reservation["road_class"] == "Highway" and reservation["bounds"].intersects(neighborhood.street_layout.bounds):
@@ -68,9 +79,8 @@ static func initialize(region) -> void:
 			for reservation in region.road_reservations:
 				if reservation["road_class"] == "Highway" and reservation["bounds"].intersects(neighborhood.street_layout.bounds):
 					_rebuild_streets(neighborhood, reservation["points"], reservation["road_class"], reservation["clearance_masks"])
-	for neighborhood in region.neighborhoods:
-		neighborhood.baseline_developable_area_ha = neighborhood.developable_area_ha
-		_recalculate_neighborhood(region, neighborhood)
+	neighborhood.baseline_developable_area_ha = neighborhood.developable_area_ha
+	_recalculate_neighborhood(region, neighborhood)
 
 
 static func preview(region, points: PackedVector2Array, road_class: String, surface_paths: Array[PackedVector2Array] = []) -> Dictionary:

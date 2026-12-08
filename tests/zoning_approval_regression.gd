@@ -1,4 +1,5 @@
 extends SceneTree
+const InfillSmoke = preload("res://tests/infill_growth_smoke.gd")
 
 const Setup = preload("res://scripts/simulation/region_setup.gd")
 const Planner = preload("res://scripts/simulation/development_planner.gd")
@@ -8,7 +9,8 @@ const Flow = preload("res://scripts/simulation/trip_flow_calculator.gd")
 const DevelopmentJob = preload("res://scripts/simulation/development_job.gd")
 var errors: Array[String] = []
 
-func _initialize() -> void: call_deferred("_run")
+func _initialize() -> void:
+	call_deferred("_run")
 
 func _run() -> void:
 	var cities := 32
@@ -17,8 +19,13 @@ func _run() -> void:
 	var setup: Dictionary = Setup.build(8752568, cities, .1)
 	var region = setup.region
 	region.dev_mode = true
-	var previous_flow = setup.flow
-	var traffic = setup.traffic_state
+	for side in range(4): # enclosed land to approve, on every side of the start town
+		InfillSmoke.frame_open_land(region, region.start_city_id, side)
+	# The new roads change the network: rebuild traffic on it, as an edit would.
+	var framed: Dictionary = Rebuild.build(region, setup.traffic_state, setup.clock.unix_seconds, [region.start_city_id], setup.flow, false, true)
+	region = framed.region
+	var previous_flow = framed.flow
+	var traffic = framed.traffic_state
 	var durations: Array[float] = []
 	var cold_durations: Array[float] = []
 	var city_id := -1
@@ -68,9 +75,10 @@ func _run() -> void:
 			publication_region.road_geometry_revision += 1
 			_check(not DevelopmentJob.publish_suggestions(publication_region, suggestions), "Stale suggestions were published after a geometry edit")
 			publication_region.road_geometry_revision -= 1
-			var latest_population: int = publication_region.neighborhoods[0].population+19
-			publication_region.neighborhoods[0].population = latest_population
-			_check(DevelopmentJob.publish_suggestions(publication_region, suggestions) and publication_region.neighborhoods[0].population == latest_population, "Suggestion publication replaced current simulation state")
+			var home: int = publication_region.cities[publication_region.start_city_id]["neighborhood_ids"][0]
+			var latest_population: int = publication_region.neighborhoods[home].population+19
+			publication_region.neighborhoods[home].population = latest_population
+			_check(DevelopmentJob.publish_suggestions(publication_region, suggestions) and publication_region.neighborhoods[home].population == latest_population, "Suggestion publication replaced current simulation state")
 			var paid_region = Snapshot.copy_region(region)
 			paid_region.dev_mode = false
 			var payer = paid_region.jurisdictions[paid_region.city_jurisdiction_ids[city_id]]

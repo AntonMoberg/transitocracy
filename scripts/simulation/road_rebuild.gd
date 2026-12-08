@@ -57,6 +57,11 @@ static func edit(source_region, previous_state, unix_seconds:int, previous_flow,
 		outcome=load("res://scripts/simulation/municipal_parks.gd").commit(region,request.preview)
 	elif request.kind=="road_segments":
 		outcome=_build_segments(region,request.segments,request.day_key)
+	elif request.kind=="join_city":
+		outcome=load("res://scripts/world/city_unlocks.gd").join(region,int(request.city_id))
+		if outcome.get("ok",false):
+			cities.append(int(request.city_id))
+			cities.append_array(outcome.discovered)
 	elif request.kind=="approvals":
 		var approved:=0
 		var reason:=""

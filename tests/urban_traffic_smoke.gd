@@ -37,10 +37,11 @@ func _run() -> void:
 	var before: Dictionary = Local.copy_districts(one_step.local_districts)
 	Traffic.change_mode(region, profile, one_step, Traffic.MINUTE, Traffic.DAY)
 	Traffic.change_mode(region, profile, one_step, Traffic.DAY, Traffic.MINUTE)
-	_check(one_step.local_clock == start + 900 and one_step.local_districts[0]["queues"] == before[0]["queues"], "zoom and simulation mode changes must preserve local queues")
-	var layout = region.neighborhoods[0].street_layout
+	var home: int = region.cities[region.start_city_id]["neighborhood_ids"][0] # hidden towns have no streets
+	_check(one_step.local_clock == start + 900 and one_step.local_districts[home]["queues"] == before[home]["queues"], "zoom and simulation mode changes must preserve local queues")
+	var layout = region.neighborhoods[home].street_layout
 	var congested_edge := -1
-	var record: Dictionary = one_step.local_districts[0]
+	var record: Dictionary = one_step.local_districts[home]
 	for edge_id in range(layout.edges.size()):
 		if Local.edge_rate(record, edge_id).length() > 0.0 and layout.classes[edge_id] == "Local":
 			congested_edge = edge_id
@@ -51,7 +52,7 @@ func _run() -> void:
 		var queues: PackedVector2Array = record["queues"]
 		queues[congested_edge] = Vector2(1000000, 1000000)
 		record["queues"] = queues
-		Local._reroute(region.neighborhoods[0], record)
+		Local._reroute(region.neighborhoods[home], record)
 		_check(record["weights"] != old_weights, "hourly local routing must react to queued delay and use alternatives")
 	if failures == 0:
 		print("Congested local flow, conservation, batching, mode invariance, and alternatives passed.")

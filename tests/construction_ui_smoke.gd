@@ -2,6 +2,7 @@ extends SceneTree
 
 const Fixture=preload("res://tests/ui_fixture.gd")
 const Planner=preload("res://scripts/simulation/road_planner.gd")
+const InfillSmoke=preload("res://tests/infill_growth_smoke.gd")
 var errors:=PackedStringArray()
 
 func _initialize() -> void:
@@ -30,6 +31,12 @@ func _run() -> void:
 	main.dev_mode_enabled=true
 	main.region.dev_mode=true
 	await process_frame
+	# New districts only appear on land the roads enclose: frame a block of
+	# open land beside the start town so there are several to approve.
+	InfillSmoke.frame_open_land(main.region,main.region.start_city_id)
+	var free_count:int=main.region.development_candidates.filter(func(c): return c.neighborhood_id<0 and c.frontage_link_id>=0).size()
+	print("Free candidates: %d" % free_count)
+	if free_count<5: errors.append("The framed land offers only %d districts" % free_count)
 	var candidate_id:=-1
 	for candidate in main.region.development_candidates:
 		if candidate.neighborhood_id<0 and candidate.frontage_link_id>=0:
@@ -100,6 +107,7 @@ func _run() -> void:
 			keys.append(candidate.key)
 			queued_ids.append(candidate.id)
 			if keys.size()==2: break
+	if queued_ids.size()<2: errors.append("No districts left for the queued approvals")
 	count=main.region.neighborhoods.size()
 	for id in queued_ids:
 		main._apply_candidate_approval(id,true,-1,{},{})

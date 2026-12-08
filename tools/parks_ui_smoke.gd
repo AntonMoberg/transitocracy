@@ -14,7 +14,7 @@ func _run() -> void:
 	main._discard_pending_day()
 	main.dev_mode_enabled=true; main.region.dev_mode=true
 	var map=main.map_view
-	var n=main.region.neighborhoods[main.region.cities[0].neighborhood_ids[0]]
+	var n=main.region.neighborhoods[main.region.cities[main.region.start_city_id].neighborhood_ids[0]]
 	var address:=Vector2i(-1,-1)
 	for id in range(n.street_layout.blocks.size()):
 		if not n.street_layout.blocks[id].park and not n.street_layout.blocks[id].get("demolished",false): address=Vector2i(n.id,id); break
