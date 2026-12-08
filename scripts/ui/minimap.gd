@@ -9,6 +9,9 @@ const MAP_SIZE = Vector2(220, 150)
 var levels
 var map
 var canvas: Control
+## The view's outline on its own layer: moving the camera redraws only this,
+## not the state outline (filling it triangulates ~1,700 points, ~6 ms).
+var view_canvas: Control
 var _last_view := Rect2()
 
 
@@ -23,6 +26,11 @@ func _ready() -> void:
 	canvas.gui_input.connect(_on_input)
 	canvas.tooltip_text = "Click to jump there"
 	add_child(canvas)
+	view_canvas = Control.new()
+	view_canvas.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	view_canvas.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	view_canvas.draw.connect(_draw_view)
+	canvas.add_child(view_canvas)
 
 
 func _process(_delta: float) -> void:
@@ -31,12 +39,13 @@ func _process(_delta: float) -> void:
 	var view: Rect2 = _view_world_rect()
 	if view != _last_view:
 		_last_view = view
-		canvas.queue_redraw()
+		view_canvas.queue_redraw()
 
 
 func refresh() -> void:
 	if canvas != null:
 		canvas.queue_redraw()
+		view_canvas.queue_redraw()
 
 
 func _transform() -> Transform2D:
@@ -70,11 +79,17 @@ func _draw_map() -> void:
 	for city_id in region.city_jurisdiction_ids:
 		if levels.is_developed(city_id):
 			canvas.draw_circle(xform * region.jurisdictions[city_id].center_km, 1.8, GameHUD.INK)
-	# The view's outline, turned with the map.
+
+
+## The view's outline, turned with the map.
+func _draw_view() -> void:
+	if levels == null or levels.region == null or map == null:
+		return
+	var xform := _transform()
 	var corners := PackedVector2Array()
 	for corner in [Vector2.ZERO, Vector2(map.size.x, 0.0), map.size, Vector2(0.0, map.size.y), Vector2.ZERO]:
 		corners.append(xform * map._screen_to_world(corner))
-	canvas.draw_polyline(corners, Color("e0644f"), 1.5, true)
+	view_canvas.draw_polyline(corners, Color("e0644f"), 1.5, true)
 
 
 func _on_input(event: InputEvent) -> void:

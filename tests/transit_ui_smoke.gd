@@ -6,6 +6,7 @@ const UiFixture = preload("res://tests/ui_fixture.gd")
 const TransitLineSmoke = preload("res://tests/transit_line_smoke.gd")
 const TransitNetwork = preload("res://scripts/simulation/transit_network.gd")
 var failures := 0
+var game
 
 
 func _initialize() -> void:
@@ -15,6 +16,7 @@ func _initialize() -> void:
 func _run() -> void:
 	root.size = Vector2i(1920, 1080)
 	var main = await UiFixture.attach_small(self)
+	game = main
 	main.playing = false
 	var levels = main.levels
 	var region = main.region
@@ -113,8 +115,14 @@ func _press_key(keycode: Key) -> void:
 	root.push_input(event)
 
 
+## Some frames, then until the camera flight (0.35 s) has landed: frames are
+## fast enough that 30 of them can end mid-flight.
 func _settle() -> void:
 	for step in range(30):
+		await process_frame
+	var map = game.map_view if game != null else null
+	var deadline: int = Time.get_ticks_msec() + 3000
+	while map != null and map.camera_tween != null and map.camera_tween.is_running() and Time.get_ticks_msec() < deadline:
 		await process_frame
 
 

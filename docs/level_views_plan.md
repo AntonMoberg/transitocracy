@@ -1,6 +1,6 @@
 # Transitocracy: level-based views and UX overhaul
 
-Status: Phases 0–2 implemented on the `levels` branch (Phase 2 in two commits: 2a mode choice and area summaries, 2b gateway-linked layers with speed as time step only); Phase 3 in progress (3a bus lines with preview on the 2D map done; after playtesting, the Neighborhood level was folded into a deep-zooming City level and stops snap to any street; 3b 3D City view done as a switchable mode of the City level, which will also take over the close-up building detail planned for the old Neighborhood 3D view; 3c tram and metro lines (tracks on main streets, tunnel or viaduct per metro leg, congestion slowing street-running lines) and info views (Traffic, Transit, Commute, Land use on keys 4–7), stops placed first and connected into lines, done; and "who uses this" flows for roads and lines done: Phase 3 complete) · Author: planning session, 2026-12-07
+Status: Phases 0–2 implemented on the `levels` branch (Phase 2 in two commits: 2a mode choice and area summaries, 2b gateway-linked layers with speed as time step only); Phase 3 in progress (3a bus lines with preview on the 2D map done; after playtesting, the Neighborhood level was folded into a deep-zooming City level and stops snap to any street; 3b 3D City view done as a switchable mode of the City level, which will also take over the close-up building detail planned for the old Neighborhood 3D view; 3c tram and metro lines (tracks on main streets, tunnel or viaduct per metro leg, congestion slowing street-running lines) and info views (Traffic, Transit, Commute, Land use on keys 4–7), stops placed first and connected into lines, done; and "who uses this" flows for roads and lines done: Phase 3 complete); Phase 4 started (frame time fixes, see Phase 4 below) · Author: planning session, 2026-12-07
 
 ## 1. Goal
 
@@ -280,6 +280,18 @@ Every phase ends with a playable build. Work on a branch (`levels`) and keep `ma
 - Highway and inter-town arterial tools move to Region.
 - Delete `region_map.gd`, the chunk renderer, terrain tiles and their tests.
 - **Done when:** the old renderer is gone, and frame time at each level is < 8 ms p95 on the reference machine.
+
+**Phase 4 progress and findings (2026-12-08).** `tests/level_frame_benchmark.gd` measures frame time per level while the camera moves (`--playing` keeps the clock running, `--bisect` hides map layers one at a time). The 2D map was not slow because of its renderer:
+- The minimap refilled the whole state outline (~1,700 points, 6.4 ms to triangulate) on every camera move. Its view outline is now a separate layer.
+- Level borders were redrawn as antialiased lines every frame. They are now a retained layer moved by a transform and redrawn only past ±25% zoom (info-view fills likewise).
+- The simulation ran a full Minute step (~9 ms: 5.6 ms links, 3.2 ms local streets) on every frame, however few game seconds it covered. It now waits for a whole step (60 s in Minute mode, 15 min in Hour mode), and the clock shows the credit in between.
+
+Result on the small map: p50 / p95 of 3.3 / 5.1 ms (State), 3.2 / 4.9 ms (Region), 3.8 / 6.9 ms (City 2D), 2.8 / 4.2 ms (City 3D); 2–3 ms while playing.
+
+**Still to do in Phase 4:**
+- **2D City view as the 3D view from above.** This is no longer needed for speed, but is still wanted: one renderer for the City level, and the 2D/3D toggle becomes a camera tilt. Port the road, zoning and park previews, junction handles and selections, and the per-lane traffic colours to 3D meshes or Label3D, matching the flat map style with unshaded materials. Then drop the chunk renderer, terrain tiles and LOD at City level.
+- **Split the first simulation step of each game hour** (~24 ms: it rebuilds the hour's demand) from the step itself, for example by building the hour in an idle frame before it is due, or by spreading link and local-street work over the frames between steps.
+- State and Region views baked once on entering, the commuter rail tool, the highway and arterial tools at Region, and deleting the old renderer (as listed above).
 
 ### Phase 5: Neighborhood 3D view
 - Free camera, extruded buildings, lanes and sidewalks from the cross-sections, stops, cosmetic agents spawned from flows.

@@ -302,7 +302,7 @@ func _process(delta: float) -> void:
 	speed_multiplier = target_rate / 3600.0
 	var compact_day: bool = simulation_mode == MultiScaleTraffic.DAY and region.is_large_scale
 	var compact_hour: bool = simulation_mode == MultiScaleTraffic.HOUR and region.is_large_scale
-	simulation_credit = minf(simulation_credit + delta * effective_rate, maxf(86400.0 if compact_day else (3600.0 if compact_hour else 1.0), effective_rate * 0.25))
+	simulation_credit = minf(simulation_credit + delta * effective_rate, maxf(86400.0 if compact_day else (3600.0 if compact_hour else float(maxi(1, _whole_step_seconds()))), effective_rate * 0.25))
 	var game_start: int = traffic_state.unix_seconds
 	var advance_started: int = Time.get_ticks_usec()
 	var budget_end: int = Time.get_ticks_usec() + 2500
@@ -320,6 +320,14 @@ func _process(delta: float) -> void:
 		if compact_hour and simulation_credit < float(mini(day_end, (traffic_state.unix_seconds / 3600 + 1) * 3600) - traffic_state.unix_seconds):
 			break
 		var quantum: int = 60 if simulation_mode == MultiScaleTraffic.MINUTE else (86400 if compact_day else 3600)
+		var whole_step: int = _whole_step_seconds()
+		if whole_step > 0:
+			# A step costs the same however short it is, so wait for a whole one
+			# (aligned, so it isn't split at a bin edge); the clock shows the credit.
+			whole_step = mini(whole_step, day_end - traffic_state.unix_seconds)
+			if simulation_credit < float(whole_step):
+				break
+			quantum = whole_step
 		var duration: int = mini(floori(simulation_credit), mini(quantum, day_end - traffic_state.unix_seconds))
 		if duration <= 0:
 			break
@@ -350,6 +358,8 @@ func _process(delta: float) -> void:
 			var seconds_until_hour_end: float = float((traffic_state.unix_seconds / 3600 + 1) * 3600 - traffic_state.unix_seconds)
 			display_window = minf(display_window, seconds_until_hour_end)
 		calendar_clock.visual_offset_seconds = minf(simulation_credit, maxf(0.0, display_window - 0.001))
+	elif _whole_step_seconds() > 0:
+		calendar_clock.visual_offset_seconds = minf(simulation_credit, maxf(0.0, float(_whole_step_seconds()) - 0.001))
 	else:
 		calendar_clock.visual_offset_seconds = 0.0
 	last_advance_us = Time.get_ticks_usec() - advance_started
@@ -370,6 +380,17 @@ func _process(delta: float) -> void:
 	_sync_clock_view()
 	last_sync_us = Time.get_ticks_usec() - sync_started
 	last_process_us = Time.get_ticks_usec() - process_started
+
+
+## Seconds to the end of the current simulation step in Minute (60 s) and Hour
+## (15 min) modes on small and medium maps, or 0 when steps aren't batched.
+func _whole_step_seconds() -> int:
+	if traffic_state == null or region.is_large_scale:
+		return 0
+	var step: int = 60 if simulation_mode == MultiScaleTraffic.MINUTE else (900 if simulation_mode == MultiScaleTraffic.HOUR else 0)
+	if step == 0:
+		return 0
+	return step - posmod(traffic_state.unix_seconds, step)
 
 
 func _input(event: InputEvent) -> void:

@@ -117,6 +117,14 @@ var area_resolver: Callable
 var label_kinds: Array = []
 ## Areas whose borders are emphasized at the current level.
 var border_area_ids: Array = []
+## Retained layers: drawn once and moved by a transform when the camera moves.
+## Info fills are in world km; borders in screen pixels at the zoom they were
+## drawn for (so antialiasing stays crisp), redrawn past ±25% zoom or on change.
+var info_layer: RetainedLayer
+var border_layer: RetainedLayer
+var border_key := 0
+var border_bake := Transform2D.IDENTITY
+var border_bake_scale := 0.0
 ## When set, only these areas get labels (the divisions of the current area).
 var label_area_ids: Array = []
 ## Transit line drawing (TransitTool): clicks become stops while active.
@@ -283,6 +291,16 @@ func _ready() -> void:
 	dynamic_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
 	add_child(dynamic_overlay)
 	move_child(dynamic_overlay, 3)
+	info_layer = RetainedLayer.new()
+	info_layer.painter = _paint_info_fills
+	info_layer.z_index = 100
+	add_child(info_layer)
+	move_child(info_layer, 3)
+	border_layer = RetainedLayer.new()
+	border_layer.painter = _paint_level_borders
+	border_layer.z_index = 100
+	add_child(border_layer)
+	move_child(border_layer, 4)
 	dynamic_overlay.mouse_exited.connect(func() -> void:
 		nav_hover_area_id = -1
 		area_hovered.emit(-1, Vector2.ZERO))
@@ -421,6 +439,7 @@ func _process(_delta: float) -> void:
 		urban_layer.last_street_count = chunk_renderer.visible_streets
 		last_drawn_neighborhood_borders = chunk_renderer.visible_districts
 		_apply_static_transform()
+		_sync_retained_layers()
 		var camera_key := "%s:%s:%s:%s:%s:%s" % [pan, zoom, size, show_terrain_overlay, show_slope_overlay, show_contours]
 		if camera_key != terrain_view_key:
 			terrain_view_key = camera_key
@@ -1049,8 +1068,7 @@ func _draw_dynamic_content(pen) -> void:
 	if region == null:
 		return
 	var draw_started: int = Time.get_ticks_usec()
-	_draw_info_overlay(pen)
-	_draw_level_borders(pen)
+	_draw_info_rings(pen)
 	_draw_transit(pen)
 	_draw_flow_trace(pen)
 	if selected_jurisdiction_id >= 0:
@@ -2126,26 +2144,45 @@ func _visible_zoning_candidate_at(point: Vector2) -> int:
 
 ## The current level's divisions (children and, in a Region, its counties), drawn
 ## live over the baked map: dark lines on a light halo so they read on any terrain.
-func _draw_level_borders(pen) -> void:
+## Move the retained layers with the camera; redraw borders when the level's
+## areas change or the zoom has drifted too far from the one they were drawn at.
+func _sync_retained_layers() -> void:
+	var screen: Transform2D = _screen_transform()
+	info_layer.transform = screen
+	var scale: float = _map_scale() * view_zoom
+	var key: int = hash([border_area_ids, region.jurisdictions.size(), size, map_rotation])
+	var ratio: float = scale / maxf(border_bake_scale, 0.000001)
+	if key != border_key or ratio < 0.8 or ratio > 1.25:
+		border_key = key
+		border_bake = screen
+		border_bake_scale = scale
+		border_layer.queue_redraw()
+	border_layer.transform = screen * border_bake.affine_inverse()
+
+
+func _paint_level_borders(pen: Node2D) -> void:
+	if region == null:
+		return
 	for area_id in border_area_ids:
 		if area_id < 0 or area_id >= region.jurisdictions.size():
 			continue
 		var area = region.jurisdictions[area_id]
-		if area.polygon_km.size() < 3 or not _jurisdiction_screen_rect(area).intersects(Rect2(Vector2.ZERO, size)):
+		if area.polygon_km.size() < 3:
 			continue
+		var points: PackedVector2Array = border_bake * area.polygon_km
+		points.append(points[0])
 		var width: float = {"Region": 2.6, "County": 2.2, "City": 1.8}.get(area.kind, 1.4)
-		_draw_polygon_border(pen, area, Color(1, 1, 1, 0.6), width + 2.5)
-		_draw_polygon_border(pen, area, Color(_jurisdiction_border_color(area.kind), 0.9), width)
+		pen.draw_polyline(points, Color(1, 1, 1, 0.6), width + 2.5, true)
+		pen.draw_polyline(points, Color(_jurisdiction_border_color(area.kind), 0.9), width, true)
 
 
 ## Built lines as colored ribbons on a white casing with stop markers, then the
 ## draft line being drawn (dashed) and the clicked stop points.
 ## Info view fills (one colour per area) and, for transit, each stop's walking reach.
-func _draw_info_overlay(pen) -> void:
+func _paint_info_fills(pen: Node2D) -> void:
 	if info_overlay.is_empty():
 		return
 	var canvas: RID = pen.get_canvas_item()
-	pen.draw_set_transform_matrix(_screen_transform())
 	for fill in info_overlay.fills:
 		var id: int = int(fill.area_id)
 		if not info_triangles.has(id):
@@ -2157,7 +2194,12 @@ func _draw_info_overlay(pen) -> void:
 		colors.resize(fill.polygon.size())
 		colors.fill(fill.color)
 		RenderingServer.canvas_item_add_triangle_array(canvas, indices, fill.polygon, colors)
-	pen.draw_set_transform_matrix(Transform2D.IDENTITY)
+
+
+## Each stop's walking reach (transit info view), drawn live: a handful of circles.
+func _draw_info_rings(pen) -> void:
+	if info_overlay.is_empty():
+		return
 	var pixels_per_km: float = _map_scale() * view_zoom
 	for ring in info_overlay.rings:
 		var at: Vector2 = _world_to_screen(ring[0])
@@ -2224,6 +2266,8 @@ func set_info_overlay(overlay: Dictionary) -> void:
 	info_overlay = overlay
 	info_revision += 1
 	info_triangles.clear()
+	if info_layer != null:
+		info_layer.queue_redraw()
 	queue_redraw()
 	if dynamic_overlay != null:
 		dynamic_overlay.queue_redraw()
@@ -3743,6 +3787,14 @@ class MapStaticLayer:
 	func _draw() -> void:
 		if map != null:
 			map._draw_static_content(self)
+
+
+class RetainedLayer:
+	extends Node2D
+	var painter: Callable
+	func _draw() -> void:
+		if painter.is_valid():
+			painter.call(self)
 
 
 class MapOverlay:
