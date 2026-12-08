@@ -21,6 +21,18 @@ const Section = preload("res://scripts/simulation/street_cross_section.gd")
 const MapStyle = preload("res://scripts/ui/map_style.gd")
 const MapGeometry = preload("res://scripts/ui/map_geometry.gd")
 const TransitNetwork = preload("res://scripts/simulation/transit_network.gd")
+const LocalTraffic = preload("res://scripts/simulation/local_street_traffic.gd")
+const TRAFFIC_SHADER = """
+shader_type spatial;
+render_mode unshaded, cull_disabled;
+uniform sampler2D traffic : source_color, filter_nearest;
+void fragment() {
+	vec3 lane = texelFetch(traffic, ivec2(UV), 0).rgb;
+	ALBEDO = mix(lane, COLOR.rgb, COLOR.a);
+}
+"""
+const TRAFFIC_LIFT = 0.32
+const TRAFFIC_NO_DATA = Color("647687")
 
 signal point_clicked(world_km: Vector2, double_click: bool)
 signal point_hovered(world_km: Vector2, screen_position: Vector2)
@@ -72,6 +84,19 @@ var info_key := -1
 var info_node: Node3D
 var flow_key := -1
 var flow_node: Node3D
+## Live traffic (the map's Traffic overlay): one lane ribbon per direction for
+## each road and local street, coloured from a texture with a pixel per slot and
+## direction, so an update rewrites pixels and the geometry is built once.
+var traffic_node: Node3D
+var traffic_key := 0
+var traffic_slots: Array = [] # [0, link index] or [1, neighborhood id, edge id]
+var traffic_paths: Array = [] # per slot: [path km, carriageway m]
+var traffic_band := -999 # line_scale_step the road-link lanes were built for
+var traffic_image: Image
+var traffic_texture: ImageTexture
+var traffic_material: ShaderMaterial
+var traffic_cursor := 0
+var traffic_next_msec := 0
 var street_key := ""
 var street_node: Node3D
 var street_thread: Thread
@@ -94,6 +119,11 @@ const RAIL_COLOR = Color("4a5055")
 const INFO_ALPHA = 0.4
 const PILLAR_SPACING_M = 60.0
 
+## Top-down: the City level's map view. The camera looks straight down with an
+## orthographic lens and follows the 2D map's camera, which handles input and
+## draws the tools on top; ground points line up exactly with the map's.
+var top_down := false
+var ortho_size_m := 1000.0
 var dragging := false
 var rotating := false
 var pressed_at := Vector2.ZERO
@@ -171,10 +201,36 @@ func show_city(new_city_id: int, center_km: Vector2, view_width_km: float) -> vo
 	# A tilted view loses detail towards the horizon, so open a little closer than
 	# the map's width would suggest.
 	distance = clampf(0.75 * view_width_km * 1000.0 / (2.0 * tan(deg_to_rad(FOV) * 0.5) * _aspect()), MIN_DISTANCE, max_distance)
+	if top_down:
+		_follow_map()
 	visible = true
 	set_process(true)
 	_refresh_content(true)
 	_update_camera()
+
+
+func set_top_down(on: bool) -> void:
+	top_down = on
+	mouse_filter = Control.MOUSE_FILTER_IGNORE if on else Control.MOUSE_FILTER_STOP
+	if on:
+		_follow_map()
+	else:
+		camera.projection = Camera3D.PROJECTION_PERSPECTIVE
+	if labels_node != null:
+		labels_node.visible = not on
+	_update_camera()
+
+
+## Copy the 2D map's camera: the ground at its centre, its scale and rotation.
+func _follow_map() -> void:
+	if map == null or map.size.y <= 0.0:
+		return
+	var pixels_per_km: float = map._map_scale() * map.view_zoom
+	target = _to_metres(map._screen_to_world(map.size * 0.5))
+	yaw = map.map_rotation
+	ortho_size_m = size.y / maxf(0.000001, pixels_per_km) * 1000.0
+	# The equivalent perspective distance drives detail and line widths.
+	distance = ortho_size_m / (2.0 * tan(deg_to_rad(FOV) * 0.5))
 
 
 func hide_view() -> void:
@@ -197,7 +253,7 @@ func clear() -> void:
 		chunk.node.queue_free()
 	chunks.clear()
 	pending.clear()
-	for node in [static_node, roads_node, transit_node, draft_node, street_node, labels_node, info_node, flow_node]:
+	for node in [static_node, roads_node, transit_node, draft_node, street_node, labels_node, info_node, flow_node, traffic_node]:
 		if node != null:
 			node.queue_free()
 	street_node = null
@@ -213,6 +269,8 @@ func clear() -> void:
 	info_key = -1
 	flow_node = null
 	flow_key = -1
+	traffic_node = null
+	traffic_key = 0
 	static_key = 0
 	roads_key = 0
 	transit_key = 0
@@ -244,6 +302,19 @@ func _v3(point_km: Vector2, height: float) -> Vector3:
 # --- Camera -------------------------------------------------------------------
 
 func _update_camera() -> void:
+	if top_down:
+		var look_down := Vector3(target.x, 0.0, target.y)
+		var north: Vector2 = Vector2(0.0, -1.0).rotated(-yaw)
+		camera.projection = Camera3D.PROJECTION_ORTHOGONAL
+		camera.size = ortho_size_m
+		camera.position = look_down + Vector3.UP * 4000.0
+		camera.look_at(look_down, Vector3(north.x, 0.0, north.y))
+		camera.near = 10.0
+		camera.far = 6000.0
+		environment.fog_density = 0.0
+		sun.directional_shadow_max_distance = clampf(ortho_size_m * 1.5 + 4000.0, 4600.0, 16000.0)
+		sun.shadow_enabled = ortho_size_m < 6000.0
+		return
 	var offset := Vector3(0.0, sin(PITCH), cos(PITCH)) * distance
 	offset = offset.rotated(Vector3.UP, yaw)
 	var look := Vector3(target.x, 0.0, target.y)
@@ -380,7 +451,10 @@ func _keyboard_motion(delta: float) -> void:
 func _process(delta: float) -> void:
 	if not visible or host == null or host.region == null or city_id < 0:
 		return
-	if get_viewport().gui_get_focus_owner() == self or get_global_rect().has_point(get_viewport().get_mouse_position()):
+	if top_down:
+		_follow_map()
+		_update_camera()
+	elif get_viewport().gui_get_focus_owner() == self or get_global_rect().has_point(get_viewport().get_mouse_position()):
 		_keyboard_motion(delta)
 	check_timer -= delta
 	if check_timer <= 0.0:
@@ -400,6 +474,7 @@ func _process(delta: float) -> void:
 	if map != null and hash([map.flow_trace_revision, line_scale_step]) != flow_key:
 		flow_key = hash([map.flow_trace_revision, line_scale_step])
 		_replace("flow_node", _build_flows(map.flow_trace))
+	_sync_traffic()
 	var started: int = Time.get_ticks_msec()
 	while not pending.is_empty() and Time.get_ticks_msec() - started < BUILD_BUDGET_MSEC:
 		_build_neighborhood(pending.pop_front())
@@ -628,6 +703,7 @@ func _place_street_names() -> void:
 	labels_key = key
 	var node := Node3D.new()
 	node.name = "StreetNames"
+	node.visible = not top_down # the map draws street names from above
 	_replace("labels_node", node)
 	if not close:
 		return
@@ -957,6 +1033,178 @@ func _build_info(overlay: Dictionary) -> Node3D:
 		_ribbon(batch, circle, 6.0, INFO_LIFT + 0.05, color)
 	_add_mesh(node, batch, "info")
 	return node
+
+
+# --- Live traffic ---------------------------------------------------------------
+
+func _sync_traffic() -> void:
+	var region = host.region
+	if map == null or not map.show_traffic_overlay:
+		if traffic_node != null:
+			_replace("traffic_node", null)
+		traffic_key = 0
+		return
+	var key: int = hash([city_id, region.road_geometry_revision, region.road_links.size(), street_key])
+	if key != traffic_key:
+		traffic_key = key
+		var started: int = Time.get_ticks_msec()
+		_replace("traffic_node", _build_traffic(region))
+		timings["traffic"] = Time.get_ticks_msec() - started
+		traffic_band = -999
+		traffic_cursor = 0
+		traffic_next_msec = 0
+	if traffic_node != null and traffic_band != line_scale_step:
+		# Roads widen as the camera pulls back; local streets keep their width.
+		traffic_band = line_scale_step
+		var old: Node = traffic_node.get_node_or_null("Roads")
+		if old != null:
+			old.free()
+		var roads: MeshInstance3D = _traffic_mesh(func(slot: int) -> bool: return traffic_slots[slot][0] == 0, maxf(1.0, _line_scale()))
+		if roads != null:
+			roads.name = "Roads"
+			traffic_node.add_child(roads)
+	_update_traffic_colors(region, Time.get_ticks_usec() + 1500)
+
+
+## Slots for the city's roads (first) and local streets, and the local streets'
+## lanes; the roads' lanes follow from _sync_traffic at the current width.
+func _build_traffic(region) -> Node3D:
+	traffic_slots.clear()
+	traffic_paths.clear()
+	var reach: Rect2 = city_bounds.grow(2.0)
+	for index in range(region.road_links.size()):
+		var link = region.road_links[index]
+		if link.points.size() < 2 or not reach.intersects(_bounds(link.points)):
+			continue
+		traffic_slots.append([0, index])
+		traffic_paths.append([link.points, Section.carriageway(link.road_class, link.lanes_per_direction)])
+	for neighborhood_id in region.cities[city_id]["neighborhood_ids"]:
+		var layout = region.neighborhoods[neighborhood_id].street_layout
+		if layout == null:
+			continue
+		for edge_id in range(layout.edges.size()):
+			if layout.classes[edge_id] != Roads.LOCAL or layout.closed_edges.has(edge_id):
+				continue
+			var ends: Vector2 = layout.edges[edge_id]
+			traffic_slots.append([1, neighborhood_id, edge_id])
+			traffic_paths.append([layout.edge_paths.get(edge_id, PackedVector2Array([layout.nodes[int(ends.x)], layout.nodes[int(ends.y)]])), Section.carriageway(Roads.LOCAL, 1)])
+	if traffic_slots.is_empty():
+		return null
+	var rows: int = maxi(2, ceili(float(traffic_slots.size()) / 256.0) * 2)
+	if traffic_image == null or traffic_image.get_height() != rows:
+		traffic_image = Image.create(256, rows, false, Image.FORMAT_RGBA8)
+		traffic_image.fill(TRAFFIC_NO_DATA)
+		traffic_texture = ImageTexture.create_from_image(traffic_image)
+	if traffic_material == null:
+		var shader := Shader.new()
+		shader.code = TRAFFIC_SHADER
+		traffic_material = ShaderMaterial.new()
+		traffic_material.shader = shader
+	traffic_material.set_shader_parameter("traffic", traffic_texture)
+	var node := Node3D.new()
+	node.name = "Traffic"
+	var local: MeshInstance3D = _traffic_mesh(func(slot: int) -> bool: return traffic_slots[slot][0] == 1, 1.0)
+	if local != null:
+		local.name = "LocalStreets"
+		node.add_child(local)
+	return node
+
+
+func _traffic_mesh(include: Callable, scale: float) -> MeshInstance3D:
+	var vertices := PackedVector3Array()
+	var uvs := PackedVector2Array()
+	var colors := PackedColorArray()
+	for slot in range(traffic_slots.size()):
+		if include.call(slot):
+			_traffic_slot(vertices, uvs, colors, slot, traffic_paths[slot][0], traffic_paths[slot][1], scale)
+	if vertices.is_empty():
+		return null
+	var arrays: Array = []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = vertices
+	arrays[Mesh.ARRAY_TEX_UV] = uvs
+	arrays[Mesh.ARRAY_COLOR] = colors
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	mesh.surface_set_material(0, traffic_material)
+	var instance := MeshInstance3D.new()
+	instance.mesh = mesh
+	instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	return instance
+
+
+## Two lanes for one slot, each on the right of its direction of travel, with
+## white chevrons every so often pointing the way.
+func _traffic_slot(vertices: PackedVector3Array, uvs: PackedVector2Array, colors: PackedColorArray, slot: int, path_km: PackedVector2Array, carriageway_m: float, scale: float) -> void:
+	var lane_width: float = maxf(1.4, carriageway_m * 0.35) * scale
+	var offset: float = maxf(carriageway_m * 0.25, lane_width * 0.55)
+	var spacing: float = 45.0 * scale
+	var clear := Color(0, 0, 0, 0)
+	var arrow := Color(1, 1, 1, 0.85)
+	for direction in range(2):
+		var texel := Vector2(slot % 256, (slot / 256) * 2 + direction) + Vector2(0.5, 0.5)
+		var forward: PackedVector2Array = path_km
+		if direction == 1:
+			forward = path_km.duplicate()
+			forward.reverse()
+		var lane: PackedVector2Array = _offset_path(forward, offset)
+		var travelled := 0.0
+		var next_arrow: float = spacing * 0.5
+		for index in range(1, lane.size()):
+			var a: Vector2 = _to_metres(lane[index - 1])
+			var b: Vector2 = _to_metres(lane[index])
+			var length: float = a.distance_to(b)
+			if length < 0.01:
+				continue
+			var along: Vector2 = (b - a) / length
+			var side: Vector2 = Vector2(-along.y, along.x) * lane_width * 0.5
+			var corners: Array = [a + side, b + side, b - side, a + side, b - side, a - side]
+			for corner in corners:
+				vertices.append(Vector3(corner.x, TRAFFIC_LIFT, corner.y))
+				uvs.append(texel)
+				colors.append(clear)
+			while next_arrow <= travelled + length:
+				var at: Vector2 = a + along * (next_arrow - travelled)
+				var tip: Vector2 = at + along * lane_width * 0.6
+				var back: Vector2 = at - along * lane_width * 0.4
+				var wing: Vector2 = side * 0.7
+				for corner in [tip, back + wing, back - wing]:
+					vertices.append(Vector3(corner.x, TRAFFIC_LIFT + 0.02, corner.y))
+					uvs.append(texel)
+					colors.append(arrow)
+				next_arrow += spacing
+			travelled += length
+
+
+## Recolour slots a few at a time; publish the texture once a full pass is done.
+func _update_traffic_colors(region, deadline: int) -> void:
+	if traffic_image == null or traffic_slots.is_empty():
+		return
+	if traffic_cursor == 0 and Time.get_ticks_msec() < traffic_next_msec:
+		return
+	var state = map.live_traffic_state
+	while traffic_cursor < traffic_slots.size() and Time.get_ticks_usec() < deadline:
+		var entry: Array = traffic_slots[traffic_cursor]
+		var slot: int = traffic_cursor
+		var pair: Array = [TRAFFIC_NO_DATA, TRAFFIC_NO_DATA]
+		if entry[0] == 0:
+			var load: Vector3 = map._road_load_ratio(entry[1], region.road_links[entry[1]])
+			if load.z > 0.0:
+				pair = [map._congestion_color(load.x), map._congestion_color(load.y)]
+		elif state != null:
+			var record: Dictionary = state.local_districts.get(entry[1], {})
+			if not record.is_empty() and int(entry[2]) < record.queues.size():
+				var rate: Vector2 = LocalTraffic.edge_rate(record, entry[2])
+				var queue: Vector2 = record.queues[entry[2]]
+				var capacity: float = maxf(0.001, float(record.capacity))
+				pair = [map._congestion_color(rate.x / capacity + queue.x / 50.0), map._congestion_color(rate.y / capacity + queue.y / 50.0)]
+		for direction in range(2):
+			traffic_image.set_pixel(slot % 256, (slot / 256) * 2 + direction, pair[direction])
+		traffic_cursor += 1
+	if traffic_cursor >= traffic_slots.size():
+		traffic_texture.update(traffic_image)
+		traffic_cursor = 0
+		traffic_next_msec = Time.get_ticks_msec() + 250
 
 
 ## "Who uses this" desire lines as arcs over the city, as wide as their share.

@@ -289,7 +289,7 @@ Every phase ends with a playable build. Work on a branch (`levels`) and keep `ma
 Result on the small map: p50 / p95 of 3.3 / 5.1 ms (State), 3.2 / 4.9 ms (Region), 3.8 / 6.9 ms (City 2D), 2.8 / 4.2 ms (City 3D); 2–3 ms while playing.
 
 **Still to do in Phase 4:**
-- **2D City view as the 3D view from above.** This is no longer needed for speed, but is still wanted: one renderer for the City level, and the 2D/3D toggle becomes a camera tilt. Port the road, zoning and park previews, junction handles and selections, and the per-lane traffic colours to 3D meshes or Label3D, matching the flat map style with unshaded materials. Then drop the chunk renderer, terrain tiles and LOD at City level.
+- ~~2D City view as the 3D view from above.~~ Done (2026-12-08): the City level renders only through `city_view_3d.gd`. Its top view is an orthographic camera looking straight down that follows the 2D map's camera, so the map's tools, borders, labels and selections draw on top in place, with the map's own world drawing turned off (`world_hidden`). V tilts it. Live traffic, colour per lane and direction from a texture, moved to the 3D view. Still on the old map at City level: its feature data (the 3D streets are built from it) and the tool overlays.
 - **Split the first simulation step of each game hour** (~24 ms: it rebuilds the hour's demand) from the step itself, for example by building the hour in an idle frame before it is due, or by spreading link and local-street work over the frames between steps.
 - State and Region views baked once on entering, the commuter rail tool, the highway and arterial tools at Region, and deleting the old renderer (as listed above).
 

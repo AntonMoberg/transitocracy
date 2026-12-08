@@ -117,6 +117,11 @@ var area_resolver: Callable
 var label_kinds: Array = []
 ## Areas whose borders are emphasized at the current level.
 var border_area_ids: Array = []
+## True at the City level, where the 3D view (looking straight down, behind this
+## control) draws the world: terrain, streets, buildings, transit lines, info
+## fills and flows. This map then only takes input and draws tools, borders and
+## labels on top.
+var world_hidden := false
 ## Retained layers: drawn once and moved by a transform when the camera moves.
 ## Info fills are in world km; borders in screen pixels at the zoom they were
 ## drawn for (so antialiasing stays crisp), redrawn past ±25% zoom or on change.
@@ -434,7 +439,7 @@ func _process(_delta: float) -> void:
 	view_origin = Vector2.ZERO
 	view_size = size
 	if region != null:
-		chunk_renderer.tick()
+		chunk_renderer.tick(world_hidden)
 		urban_layer.last_building_count = chunk_renderer.visible_buildings
 		urban_layer.last_street_count = chunk_renderer.visible_streets
 		last_drawn_neighborhood_borders = chunk_renderer.visible_districts
@@ -444,9 +449,11 @@ func _process(_delta: float) -> void:
 		if camera_key != terrain_view_key:
 			terrain_view_key = camera_key
 			_static_update()
-			_draw_terrain_detail(null)
+			if not world_hidden:
+				_draw_terrain_detail(null)
 			refresh_dynamic()
-		terrain_layer.sync()
+		if not world_hidden:
+			terrain_layer.sync()
 		if overlays_dirty or Time.get_ticks_msec() - last_overlay_refresh_msec >= 67 and map_mode == "Trips":
 			overlays_dirty = true
 			_static_update()
@@ -1021,8 +1028,20 @@ func _hit_aggregate_node(screen_position: Vector2) -> int:
 	return -1
 
 
+func set_world_hidden(hidden: bool) -> void:
+	if hidden == world_hidden:
+		return
+	world_hidden = hidden
+	terrain_layer.visible = not hidden
+	chunk_renderer.visible = not hidden
+	info_layer.visible = not hidden
+	refresh_static()
+	queue_redraw()
+
+
 func _draw() -> void:
-	draw_rect(Rect2(Vector2.ZERO, size), MapStyle.WATER)
+	if not world_hidden:
+		draw_rect(Rect2(Vector2.ZERO, size), MapStyle.WATER)
 	# The control supplies the water background. Retained terrain/geometry
 	# and interactive overlays draw above it. External redraws refresh labels.
 	if dynamic_overlay != null:
@@ -1070,7 +1089,8 @@ func _draw_dynamic_content(pen) -> void:
 	var draw_started: int = Time.get_ticks_usec()
 	_draw_info_rings(pen)
 	_draw_transit(pen)
-	_draw_flow_trace(pen)
+	if not world_hidden:
+		_draw_flow_trace(pen)
 	if selected_jurisdiction_id >= 0:
 		var selected = region.jurisdictions[selected_jurisdiction_id]
 		_draw_polygon_border(pen, selected, Color("26363c", 0.7), 6.0)
@@ -2275,11 +2295,13 @@ func set_info_overlay(overlay: Dictionary) -> void:
 
 func _draw_transit(pen) -> void:
 	var ribbon: float = clampf(1.5 + zoom * 0.35, 2.0, 6.0)
-	for line in region.transit_lines:
-		_draw_transit_line(pen, line, Color(String(line.color)), ribbon, false)
-	if not transit_draft_line.is_empty():
-		_draw_transit_line(pen, transit_draft_line, Color("26363c", 0.75), ribbon, true)
-	_draw_transit_stops(pen, ribbon)
+	# With the world hidden the 3D view draws lines, stops and the draft line.
+	if not world_hidden:
+		for line in region.transit_lines:
+			_draw_transit_line(pen, line, Color(String(line.color)), ribbon, false)
+		if not transit_draft_line.is_empty():
+			_draw_transit_line(pen, transit_draft_line, Color("26363c", 0.75), ribbon, true)
+		_draw_transit_stops(pen, ribbon)
 	for index in range(transit_draft_points.size()):
 		var stop: Dictionary = TransitNetwork.find_stop(region, int(transit_draft_stop_ids[index])) if index < transit_draft_stop_ids.size() else {}
 		var at: Vector2 = _stop_screen_position(stop, ribbon) if not stop.is_empty() else _world_to_screen(transit_draft_points[index])
@@ -3465,7 +3487,7 @@ func _draw_hidden_road_selection(pen) -> void:
 	var points := PackedVector2Array()
 	var ppk: float = _map_scale() * zoom
 	if selected_local_street.x >= 0:
-		if MapStyle.visibility(ppk, MapStyle.road_range(MapStyle.RoadStyle.LOCAL)) > 0.05: return
+		if not world_hidden and MapStyle.visibility(ppk, MapStyle.road_range(MapStyle.RoadStyle.LOCAL)) > 0.05: return
 		var neighborhood = region.neighborhoods[selected_local_street.x]
 		var layout = neighborhood.street_layout
 		var index: int = selected_local_street.y
@@ -3474,10 +3496,16 @@ func _draw_hidden_road_selection(pen) -> void:
 			points = layout.edge_paths.get(index, PackedVector2Array([layout.nodes[int(edge.x)],layout.nodes[int(edge.y)]]))
 	elif selected_road_link_id >= 0:
 		var index: int = RoadGraph.link_index(region, selected_road_link_id)
-		if index >= 0 and not MapStyle.road_visible(region.road_links[index], ppk):
+		if index >= 0 and (world_hidden or not MapStyle.road_visible(region.road_links[index], ppk)):
 			points = region.road_links[index].points
 	if points.size() >= 2:
-		pen.draw_polyline(_screen_polyline(points), Color("f7e3a1"), 3.0, true)
+		# With the world in the 3D view, the selection is drawn here at any zoom.
+		var screen_points: PackedVector2Array = _screen_polyline(points)
+		if world_hidden:
+			pen.draw_polyline(screen_points, Color("26363c", 0.6), 7.0, true)
+			pen.draw_polyline(screen_points, Color("ffd65c"), 4.0, true)
+		else:
+			pen.draw_polyline(screen_points, Color("f7e3a1"), 3.0, true)
 
 
 func _hit_road_link(screen_position: Vector2) -> int:

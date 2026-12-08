@@ -154,7 +154,7 @@ func _run() -> void:
 	var center_3d: Vector2 = view.view_center_km()
 	main.hud.select_section("Roads")
 	await _settle()
-	_check(not view.visible and main.map_view.visible, "road tools switch back to the map")
+	_check(not main.city_tilted and view.visible and view.top_down and main.map_view.visible, "road tools switch the City back to the top view (still the 3D renderer, under the map's tools)")
 	_check(main.map_view._screen_to_world(main.map_view.size * 0.5).distance_to(center_3d) < 0.3, "the map opens where the 3D camera was")
 	_check(absf(main.map_view.map_rotation - yaw_3d) < 0.0001, "the map keeps the 3D camera's heading")
 	main.set_3d_view(true)

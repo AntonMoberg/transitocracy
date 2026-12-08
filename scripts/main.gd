@@ -108,6 +108,9 @@ var transit_tool
 var info_view := ""
 var info_traffic_roads := false
 var city_view
+## The City level renders through city_view only: straight down under the 2D
+## map's tools by default, or tilted (V) with the map hidden.
+var city_tilted := false
 var view_toggle: Button
 var smoothed_day_rate := 0.0
 var summary_panel
@@ -439,7 +442,7 @@ func _input(event: InputEvent) -> void:
 			set_info_view("" if view == info_view else view)
 		KEY_V:
 			if levels.level() == "City" and region != null:
-				set_3d_view(not city_view.visible)
+				set_3d_view(not city_tilted)
 		KEY_ESCAPE:
 			_dismiss_hud()
 		KEY_BACKSPACE:
@@ -473,6 +476,7 @@ func _build_interface() -> void:
 	city_view.host = self
 	city_view.map = map_view
 	add_child(city_view)
+	move_child(city_view, map_view.get_index()) # behind the map and its tools
 	city_view.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
 	hud = GameHUD.new()
@@ -906,7 +910,7 @@ func _build_hud_map_controls() -> void:
 
 
 func _on_hud_section(value: String) -> void:
-	if value in ["Roads", "Zoning", "Planning"] and city_view.visible:
+	if value in ["Roads", "Zoning", "Planning"] and city_tilted:
 		set_3d_view(false)
 	if value != "Transit" and transit_tool.drawing:
 		transit_tool.cancel()
@@ -3188,11 +3192,7 @@ func _navigate_to(area_id: int, animate: bool = true) -> void:
 		map_view.set_detail_level(_map_detail_level())
 	view_toggle.visible = levels.level() == "City"
 	refresh_info_view()
-	if city_view.visible:
-		if levels.level() == "City":
-			city_view.show_city(region.city_jurisdiction_ids.find(area_id), bounds.get_center(), maxf(bounds.size.x, bounds.size.y))
-		else:
-			set_3d_view(false)
+	_sync_city_renderer(bounds)
 	var tools: Array = LEVEL_TOOLS[levels.level()]
 	hud.set_sections(tools[0])
 	hud.set_tools(tools[1])
@@ -3415,7 +3415,7 @@ func _on_transit_changed() -> void:
 
 ## Kilometres per screen pixel in the view showing, for picking stops by click.
 func transit_pick_km() -> float:
-	if city_view != null and city_view.visible:
+	if city_view != null and city_tilted:
 		return city_view.view_width_km() / maxf(1.0, city_view.size.x)
 	return 1.0 / maxf(0.001, map_view._map_scale() * map_view.zoom)
 
@@ -3495,27 +3495,26 @@ func refresh_info_view() -> void:
 ## Switch the City level between the 2D map and the 3D view, keeping the same
 ## place and scale in view.
 func set_3d_view(on: bool) -> void:
+	if region == null or levels.level() != "City":
+		on = false
 	if view_toggle != null:
 		view_toggle.set_pressed_no_signal(on)
-	if region == null or (on and levels.level() != "City"):
-		on = false
-		if view_toggle != null:
-			view_toggle.set_pressed_no_signal(false)
-	if on == city_view.visible:
+	if on == city_tilted:
 		return
+	city_tilted = on
 	if on:
 		if hud.section in ["Roads", "Zoning", "Planning"]:
 			hud.select_section("")
 		var center: Vector2 = map_view._screen_to_world(map_view.size * 0.5)
 		var width_km: float = map_view.size.x / maxf(0.001, map_view._map_scale() * map_view.zoom)
 		city_view.yaw = map_view.map_rotation
+		city_view.set_top_down(false)
 		city_view.show_city(region.city_jurisdiction_ids.find(levels.area_id), center, width_km)
 		map_view.visible = false
-		view_toggle.text = "Map view"
+		view_toggle.text = "Top view"
 	else:
 		var center: Vector2 = city_view.view_center_km()
 		var width_km: float = city_view.view_width_km()
-		city_view.hide_view()
 		map_view.visible = true
 		view_toggle.text = "3D view"
 		map_view.set_map_rotation(city_view.yaw)
@@ -3523,8 +3522,27 @@ func set_3d_view(on: bool) -> void:
 			var wanted: float = map_view.size.x / maxf(0.001, width_km * map_view._map_scale())
 			map_view._set_camera(center, clampf(wanted, map_view.zoom_min, map_view.zoom_max))
 			map_view.refresh_static()
+		city_view.set_top_down(true)
 	hover_card.hide()
 	hover_card_area_id = -1
+
+
+## The City level draws its world in city_view (straight down unless tilted);
+## other levels draw everything in the 2D map.
+func _sync_city_renderer(bounds: Rect2) -> void:
+	var city_level: bool = region != null and levels.level() == "City"
+	if not city_level:
+		if city_tilted:
+			set_3d_view(false)
+		city_view.hide_view()
+		map_view.set_world_hidden(false)
+		return
+	var city_id: int = region.city_jurisdiction_ids.find(levels.area_id)
+	if city_view.city_id != city_id or not city_view.visible:
+		city_view.set_top_down(not city_tilted)
+		city_view.show_city(city_id, bounds.get_center(), maxf(bounds.size.x, bounds.size.y))
+	city_view.set_top_down(not city_tilted)
+	map_view.set_world_hidden(true)
 
 
 func _on_city_view_clicked(world: Vector2, double_click: bool) -> void:
