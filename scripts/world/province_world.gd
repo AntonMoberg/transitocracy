@@ -85,7 +85,7 @@ static func generate(seed_value: int, progress = null):
 ## missing, with their counties and (hidden, dormant) towns. Run on a worker
 ## after towns are revealed; the caller gives the region its own terrain copy.
 ## Returns the provinces added.
-static func grow_ring(region) -> Array[Vector2i]:
+static func grow_ring(region, stages: Dictionary = {}) -> Array[Vector2i]:
 	var missing: Array[Vector2i] = []
 	for grid in revealed_provinces(region):
 		for neighbour in Provinces.ring(grid, 1):
@@ -95,7 +95,12 @@ static func grow_ring(region) -> Array[Vector2i]:
 		return missing
 	var first_city: int = region.cities.size()
 	var first_district: int = region.neighborhoods.size()
-	expand(region, missing)
+	var started: int = Time.get_ticks_usec()
+	var terrain_stages: Dictionary = expand(region, missing)
+	for key in terrain_stages:
+		stages["new provinces: terrain " + key] = terrain_stages[key]
+	stages["new provinces: counties and town sites"] = Time.get_ticks_usec() - started - terrain_stages.values().reduce(func(a, b): return a + b, 0)
+	started = Time.get_ticks_usec()
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash([region.generation_seed, first_city])
 	for city_id in range(first_city, region.cities.size()):
@@ -106,6 +111,7 @@ static func grow_ring(region) -> Array[Vector2i]:
 		RegionGenerator._populate_capacity_and_occupancy(neighborhood, rng, region.cities[neighborhood.city_id]["density"])
 		StateGeography.initialize_neighborhood_development(region, neighborhood)
 	load("res://scripts/simulation/road_network_generator.gd").add_place_nodes(region, first_district, first_city)
+	stages["new provinces: town seeds"] = Time.get_ticks_usec() - started
 	return missing
 
 
@@ -118,15 +124,16 @@ static func revealed_provinces(region) -> Array[Vector2i]:
 
 
 ## Generates provinces: terrain, then a County with its town sites for each.
-static func expand(region, grids: Array[Vector2i]) -> void:
+## Returns the terrain's timings per stage (microseconds).
+static func expand(region, grids: Array[Vector2i]) -> Dictionary:
 	var field = region.terrain.world.field
 	var added: Array[Vector2i] = []
 	for grid in grids:
 		if not region.provinces.has(grid):
 			added.append(grid)
 	if added.is_empty():
-		return
-	WorldTerrain.grow(region.terrain, field, added)
+		return {}
+	var stages: Dictionary = WorldTerrain.grow(region.terrain, field, added)
 	var state = region.jurisdictions[0]
 	state.polygon_km = region.terrain.land_polygon
 	state.land_query = region.terrain.land_query
@@ -135,6 +142,7 @@ static func expand(region, grids: Array[Vector2i]) -> void:
 		_add_province(region, field, grid)
 	for status_index in range(region.city_status.size(), region.cities.size()):
 		region.city_status.append(CityUnlocks.HIDDEN)
+	return stages
 
 
 static func _add_province(region, field, grid: Vector2i) -> void:

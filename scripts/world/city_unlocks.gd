@@ -137,6 +137,12 @@ static func join(region, city_id: int) -> Dictionary:
 	if not requirement.ok:
 		return requirement
 	region.city_status[city_id] = JOINED
+	var stages: Dictionary = {}
+	var clock: Array = [Time.get_ticks_usec()]
+	var lap := func(name: String) -> void:
+		var now: int = Time.get_ticks_usec()
+		stages[name] = int(stages.get(name, 0)) + now - clock[0]
+		clock[0] = now
 	var found: Array[int] = []
 	var districts: Array = []
 	var targets: Array[int] = nearest_hidden(region, city_id, NEIGHBOURS_REVEALED)
@@ -147,6 +153,7 @@ static func join(region, city_id: int) -> Dictionary:
 	var newly_revealed: Array[Vector2i] = []
 	if region.terrain != null and region.terrain.world.has("generated"):
 		region.terrain = world_terrain.copy(region.terrain)
+		lap.call("terrain copy")
 		var revealed: Array[Vector2i] = province_world.revealed_provinces(region)
 		for other in targets:
 			var grid: Vector2i = region.cities[other].province
@@ -156,16 +163,20 @@ static func join(region, city_id: int) -> Dictionary:
 		# and bridges are laid out.
 		if not newly_revealed.is_empty():
 			world_terrain.reveal(region.terrain, newly_revealed)
+		lap.call("reveal rivers")
 	for other in targets:
-		var created: Array = discover(region, other)
+		var created: Array = discover(region, other, stages)
+		clock[0] = Time.get_ticks_usec()
 		if created.is_empty():
 			continue
 		found.append(other)
 		districts.append_array(created)
 	var grown: Array[Vector2i] = []
 	if region.terrain != null and region.terrain.world.has("generated"):
-		grown = province_world.grow_ring(region)
+		grown = province_world.grow_ring(region, stages)
+		clock[0] = Time.get_ticks_usec()
 	AccessibilityCalculator.recalculate(region)
+	lap.call("accessibility")
 	var max_access := 1.0
 	for value in region.accessibility:
 		max_access = maxf(max_access, value)
@@ -173,19 +184,26 @@ static func join(region, city_id: int) -> Dictionary:
 		NeighborhoodDynamics.initialize_neighborhood(region, neighborhood, max_access)
 	FiscalCalculator.assess_homes(region)
 	NeighborhoodDynamics.refresh_desirability(region)
-	return {"ok": true, "reason": "", "joined": city_id, "discovered": found, "provinces_added": grown.size()}
+	lap.call("residents and homes")
+	return {"ok": true, "reason": "", "joined": city_id, "discovered": found, "provinces_added": grown.size(), "stages_us": stages}
 
 
 ## Generate a hidden town in full: founding districts, residents and jobs,
 ## streets, country roads to its neighbours, land and buildings. Returns its
 ## districts (empty when it could not be placed).
-static func discover(region, city_id: int) -> Array:
+static func discover(region, city_id: int, stages: Dictionary = {}) -> Array:
+	var clock: Array = [Time.get_ticks_usec()]
+	var lap := func(name: String) -> void:
+		var now: int = Time.get_ticks_usec()
+		stages[name] = int(stages.get(name, 0)) + now - clock[0]
+		clock[0] = now
 	var first_link: int = region.next_road_link_id
 	var errors_before: int = region.generation_errors.size()
 	if not region.starting_city_ids.has(city_id):
 		region.starting_city_ids.append(city_id)
 	region.city_status[city_id] = DISCOVERED
 	var districts: Array = RoadGenerator.build_city(region, city_id)
+	lap.call("town founding (streets)")
 	if region.generation_errors.size() > errors_before:
 		# A town without room for its founding districts keeps what fitted.
 		region.generation_errors.resize(errors_before)
@@ -195,9 +213,11 @@ static func discover(region, city_id: int) -> Array:
 	for neighborhood in districts:
 		founding[neighborhood.id] = [neighborhood.households, neighborhood.population, neighborhood.jobs, neighborhood.housing_capacity, neighborhood.job_capacity]
 	RoadGenerator.connect_city(region, city_id)
+	lap.call("country roads")
 	for link in region.road_links:
 		if link.id >= first_link:
 			RoadLand.reserve_link(region, link)
+	lap.call("road land")
 	var index: Dictionary = StreetIndex.cache(region)
 	for neighborhood in districts:
 		RoadLand.prepare_neighborhood(region, neighborhood)
@@ -211,7 +231,9 @@ static func discover(region, city_id: int) -> Array:
 			# Founding buildings are complete, as in a newly generated world.
 			neighborhood.buildings.clear()
 			BuildingInventory._initialize_neighborhood(region, neighborhood, index)
+	lap.call("land and buildings")
 	StreetNames.assign(region)
+	lap.call("street names")
 	_reveal_around(region, city_id)
 	return districts
 

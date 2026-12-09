@@ -68,6 +68,14 @@ func _run() -> void:
 	started = Time.get_ticks_msec()
 	var result: Dictionary = RoadRebuild.edit(region, built["traffic_state"], built["clock"].unix_seconds, built["flow"], {"kind": "join_city", "city_id": target})
 	print("Joining %s took %d ms" % [region.cities[target].name, Time.get_ticks_msec() - started])
+	var timings: Dictionary = result.get("edit_outcome", {}).get("stages_us", {}).duplicate()
+	for key in result.get("stages_us", {}):
+		if key != "edit":
+			timings["after: " + key] = result.stages_us[key]
+	var names: Array = timings.keys()
+	names.sort_custom(func(a, b): return timings[a] > timings[b])
+	for name in names:
+		print("  %6d ms  %s" % [timings[name] / 1000, name])
 	if result.get("edit_failed", false):
 		return _finish(errors + PackedStringArray(["Join failed: %s" % result.reason]))
 	var after = result["region"]
