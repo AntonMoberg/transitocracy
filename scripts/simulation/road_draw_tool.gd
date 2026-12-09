@@ -21,6 +21,12 @@ const MIN_LENGTH_KM := 0.1
 const SAME_POINT_KM := 0.002
 const GUIDE_REACH_KM := 1.2 # road ends this close offer extension guides
 const GUIDE_DRAW_KM := 0.35 # how far a guide is drawn past the cursor
+## Inside a town, arterials and collectors keep to its grid so placed
+## districts fit along them: 45° steps from the grid axis, lengths in whole
+## district cells, straight only.
+const TOWN_STEP := PI / 4.0
+const TOWN_CELL_KM := 0.04
+const TOWN_ANGLE_SLACK := 0.035 # ~2°: a road joined at its end may be this far off
 
 var road_class: String = Roads.ARTERIAL
 var mode: String = STRAIGHT
@@ -204,6 +210,7 @@ func _snap_to_guides(world: Vector2, lines: Array, tolerance_km: float, best: Di
 ## Recompute the ghost for the cursor. Cheap enough to run on every mouse move.
 func hover(region, world: Vector2, tolerance_km: float) -> Dictionary:
 	var target: Dictionary = snap(region, world, tolerance_km)
+	var town_rule: String = _keep_to_town_grid(region, target)
 	ghost = {"cursor": target.position, "snap": target.kind, "ok": false, "points": PackedVector2Array(), "label": "", "reason": ""}
 	if target.has("angle_deg"):
 		ghost["angle_deg"] = target.angle_deg
@@ -213,6 +220,11 @@ func hover(region, world: Vector2, tolerance_km: float) -> Dictionary:
 		ghost.ok = target.kind in ["node", "road"]
 		ghost.reason = "" if ghost.ok else "Start on a road or junction."
 		ghost.label = "Click to start" if ghost.ok else ghost.reason
+		return ghost
+	if not town_rule.is_empty():
+		ghost.points = PackedVector2Array([start, target.position])
+		ghost.reason = town_rule
+		ghost.label = town_rule
 		return ghost
 	if mode == CURVED and guide == Vector2.INF:
 		ghost.points = PackedVector2Array([start, target.position])
@@ -324,6 +336,7 @@ func _drawing_key(region) -> int:
 ## carry on from its end. Returns {"kind": started|guide|segment|error, ...}.
 func click(region, world: Vector2, tolerance_km: float) -> Dictionary:
 	var target: Dictionary = snap(region, world, tolerance_km)
+	_keep_to_town_grid(region, target)
 	hover(region, world, tolerance_km)
 	if not active:
 		if not ghost.ok:
@@ -354,6 +367,48 @@ func click(region, world: Vector2, tolerance_km: float) -> Dictionary:
 		guide = Vector2.INF
 	ghost = {}
 	return {"kind": "segment", "segment": segment}
+
+
+## The town grid's axis where the road being drawn starts, for arterials and
+## collectors; ZERO outside towns or for other roads.
+func _town_axis(region) -> Vector2:
+	if road_class not in [Roads.ARTERIAL, Roads.COLLECTOR] or start == Vector2.INF:
+		return Vector2.ZERO
+	var city_id: int = Streets.city_at(region, start)
+	if city_id < 0:
+		return Vector2.ZERO
+	var axis: Vector2 = region.cities[city_id].get("street_axis", Vector2.ZERO)
+	return axis.normalized() if axis.length_squared() > 0.01 else Vector2.ZERO
+
+
+## Inside a town, moves a free end onto the grid (45° steps, whole cells) and
+## refuses a join off it or a curve. Returns why the road cannot go, or "".
+func _keep_to_town_grid(region, target: Dictionary) -> String:
+	if not active:
+		return ""
+	var axis: Vector2 = _town_axis(region)
+	if axis == Vector2.ZERO:
+		return ""
+	if mode == CURVED:
+		return "In town, main roads run straight along the town grid. Curve them outside town."
+	var delta: Vector2 = target.position - start
+	if delta.length() < 0.001:
+		return ""
+	var direction: Vector2 = axis
+	for step in range(8):
+		var option: Vector2 = axis.rotated(float(step) * TOWN_STEP)
+		if option.dot(delta) > direction.dot(delta):
+			direction = option
+	if target.kind in ["node", "road"]:
+		if absf(direction.angle_to(delta)) > TOWN_ANGLE_SLACK:
+			return "In town, main roads follow the town grid (45° steps): this join is off it."
+		return ""
+	var length: float = maxf(TOWN_CELL_KM, snappedf(delta.dot(direction), TOWN_CELL_KM))
+	target.position = start + direction * length
+	target.kind = "grid"
+	target.erase("guides")
+	target.erase("angle_deg")
+	return ""
 
 
 func _origin() -> Vector2:

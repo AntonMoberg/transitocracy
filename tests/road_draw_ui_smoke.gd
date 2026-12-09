@@ -26,9 +26,14 @@ func _run() -> void:
 	if origin_id < 0:
 		return _finish(["No arterial junction to start from"])
 	var origin: Vector2 = main.region.road_nodes[origin_id].position_km
+	# In town, main roads keep to the town grid in whole 40 m cells.
+	var town: int = main.region.city_id_at_point(origin)
+	var axis: Vector2 = main.region.cities[town].get("street_axis", Vector2.RIGHT).normalized() if town >= 0 else Vector2.RIGHT
+	var first_leg: Vector2 = axis * 0.52
+	var second_leg: Vector2 = axis.orthogonal() * 0.52
 	var projects: int = main.region.road_projects.size()
 	var slowest := 0.0
-	for point in [origin, origin + Vector2(0.5, 0.0), origin + Vector2(0.5, 0.5)]:
+	for point in [origin, origin + first_leg, origin + first_leg + second_leg]:
 		var started: int = Time.get_ticks_usec()
 		main._on_road_draw_clicked(point, 0.03)
 		slowest = maxf(slowest, (Time.get_ticks_usec() - started) / 1000.0)
@@ -37,11 +42,16 @@ func _run() -> void:
 	if slowest > 33.4:
 		errors.append("A road click blocked the frame for %.1f ms" % slowest)
 	# The last click may snap to a road or junction within the tolerance.
-	if not main.road_draw.active or main.road_draw.start.distance_to(origin + Vector2(0.5, 0.5)) > 0.031:
+	if not main.road_draw.active or main.road_draw.start.distance_to(origin + first_leg + second_leg) > 0.031:
 		errors.append("Drawing must carry on from the last placed point")
 	if main.road_draw.sent.size() + main.road_draw.pending.size() != 2:
 		errors.append("Both segments must be queued at once, got %d" % (main.road_draw.sent.size() + main.road_draw.pending.size()))
-	main.map_view.road_draw.hover(main.region, origin + Vector2(0.9, 0.5), 0.03)
+	var off_grid: Dictionary = main.map_view.road_draw.hover(main.region, origin + first_leg + second_leg + axis.rotated(0.4) * 0.3, 0.03)
+	var heading: Vector2 = off_grid.cursor - main.road_draw.start
+	if town >= 0 and off_grid.snap == "grid":
+		var steps: float = axis.angle_to(heading) / (PI / 4.0)
+		if absf(steps - roundf(steps)) > 0.01 or absf(heading.length() / 0.04 - roundf(heading.length() / 0.04)) > 0.01:
+			errors.append("A main road in town left the grid: %.1f° off, %.0f m" % [rad_to_deg(axis.angle_to(heading)), heading.length() * 1000.0])
 	main.map_view.queue_redraw()
 	await process_frame
 	var deadline: int = Time.get_ticks_msec() + 120000
