@@ -492,3 +492,10 @@ The player now places predefined districts; towns no longer start districts on l
 - **Bulb-outs sit at the crosswalk:** the kerb bulges over the parking lane from the corner side of the crosswalk to 3 m past it, then tapers back over 2 m. The stalls' first and last Ts (against a bulb or a stretch's end) are left out.
 - **Every lot gets its paved front:** block sides' inward normals now come from the block's winding (`ParcelGeometry._counter_clockwise`); a point-in-polygon test half a metre off a side, at world coordinates in 32-bit floats, got half the sides wrong, so 40% of lots had no reserve strip while their houses still stood back from it.
 - **Sidewalks are warm concrete** (`MapStyle.SIDEWALK`, #dcd7cc) on the map and in 3D, as are the lots' paved fronts and the bulb-outs.
+
+### Round 14: one street per line, raised bulb-outs, arterial-only widening, courtyard blocks
+
+- **No doubled streets:** a district skips a border street its neighbours already have even when their streets are split at other junctions (`GridFamilyLayout._on_district_street` checks the edge's whole length against all of them together). Markings skip a street lying on one already marked.
+- **Bulb-outs are raised kerb slabs** (a prism in 3D, a kerb rim on the map), drawn at every junction end; the crosswalk spans only the travel lanes between them.
+- **Only arterials keep widening land** behind the sidewalk (to 3 lanes each way). Local streets and collectors widen into their parking lanes: at 2 lanes each way they have no parking (`StreetCrossSection.parking(class, lanes)`).
+- **Lots are at most 45 m deep** (`ParcelGeometry.MAX_LOT_DEPTH_KM`): a deeper block is lined with lots on all four sides around a lawn courtyard (`MapStyle.COURTYARD`) instead of lots a hundred metres long.

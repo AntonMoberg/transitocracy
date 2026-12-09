@@ -703,12 +703,15 @@ func _street_feature(street_batch: Batch, feature: Dictionary) -> void:
 			var lanes: int = feature.get("lanes", 1)
 			var style: int = int(feature.get("style", MapStyle.RoadStyle.HIGHWAY if highway else MapStyle.RoadStyle.ARTERIAL))
 			var base: Color = MapStyle.ROAD_COLORS[clampi(style, 0, MapStyle.ROAD_COLORS.size() - 1)]
-			var half: float = Section.carriageway("Highway" if highway else "Local", lanes) * 0.5
+			var half: float = Section.carriageway("Highway" if highway else String(feature.get("road_class", "Local")), lanes) * 0.5
 			# As on the map up close: a curb-coloured edge around the carriageway.
 			_ribbon(street_batch, points, (half + (2.0 if highway else 0.8)) * 2.0, 0.09, base.lerp(CASING_TINT, 0.28))
 			_ribbon(street_batch, points, half * 2.0, 0.11, ROAD_TINT if style <= MapStyle.RoadStyle.COLLECTOR else base)
 		"junctions":
-			if feature.kind == "block":
+			if feature.kind == "block" and feature.get("raised", false):
+				# A kerb bulb-out: a raised slab of sidewalk.
+				_prism(street_batch, points, 0.2, feature.get("color", SIDEWALK_COLOR))
+			elif feature.kind == "block":
 				_fan(street_batch, points, 0.12, feature.get("color", ROAD_TINT))
 		"street_details":
 			if feature.kind == "block":

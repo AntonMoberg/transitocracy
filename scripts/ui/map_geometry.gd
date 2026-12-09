@@ -235,7 +235,7 @@ static func build(source: Dictionary, key: Vector3i, layer: String) -> Dictionar
 					append_line(buffer, chunks, points, rect, Color(lanes * lane_m + median_m + 3.0, 4.5, -2.0, 0.0))
 				var local: bool = feature.get("local", false)
 				var body_min: float = 0.5 if local else (1.55 if highway else (0.7 if int(buffer.style) == Style.RoadStyle.COLLECTOR else 1.0))
-				var road_half_m: float = preload("res://scripts/simulation/street_cross_section.gd").carriageway("Highway" if highway else "Local",lanes)*.5
+				var road_half_m: float = preload("res://scripts/simulation/street_cross_section.gd").carriageway("Highway" if highway else String(feature.get("road_class","Local")),lanes)*.5
 				# A continuous road bed remains visible at every scale. Individual
 				# lanes only appear when their physical widths are resolvable.
 				append_line(buffer, chunks, points, rect, Color(road_half_m + (2.0 if highway else 0.8), body_min + (0.35 if local else 0.45), slot + 1, 1.0))

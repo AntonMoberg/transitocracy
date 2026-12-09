@@ -239,24 +239,25 @@ static func _road_already_covers(first: Vector2, last: Vector2, road_context: Di
 	return StreetLayoutOps._near_field_arterial(first, last, road_context, 0.075) or _on_district_street(first, last, road_context)
 
 
-## A neighbouring district already has a street along this edge (within
-## SHARED_STREET_KM, parallel, over its whole length).
+## Neighbouring districts already have streets along this edge (within
+## SHARED_STREET_KM, parallel), together over its whole length: their streets
+## may be split at other junctions than this edge's.
 static func _on_district_street(first: Vector2, last: Vector2, road_context: Dictionary) -> bool:
 	var direction: Vector2 = (last - first).normalized()
+	var parallel: Array = []
 	for street in road_context.get("district_streets", []):
 		var a: Vector2 = street[0]
 		var b: Vector2 = street[1]
-		if absf(direction.dot((b - a).normalized())) < 0.98:
-			continue
-		var close := true
-		for t in [0.1, 0.5, 0.9]:
-			var point: Vector2 = first.lerp(last, t)
-			if point.distance_to(Geometry2D.get_closest_point_to_segment(point, a, b)) >= SHARED_STREET_KM:
-				close = false
-				break
-		if close:
-			return true
-	return false
+		if a.distance_to(b) > 0.0005 and absf(direction.dot((b - a).normalized())) >= 0.98:
+			parallel.append(street)
+	if parallel.is_empty():
+		return false
+	var samples: int = maxi(3, ceili(first.distance_to(last) / 0.02))
+	for index in range(samples):
+		var point: Vector2 = first.lerp(last, (float(index) + 0.5) / float(samples))
+		if not parallel.any(func(street) -> bool: return point.distance_to(Geometry2D.get_closest_point_to_segment(point, street[0], street[1])) < SHARED_STREET_KM):
+			return false
+	return true
 
 
 static func _on_chart_divider(first: Vector2, last: Vector2, chart: Dictionary) -> bool:

@@ -16,12 +16,16 @@ const PLAZA = Color("e9dfcc")
 const PARKING = Color("cdd1d4")
 
 
-## The ground colour of a block: urban, park, plaza or parking.
+## Block ground between and behind the lots (a deep block's courtyard): lawn.
+const COURTYARD = Color("d8e4c9")
+
+
+## The ground colour of a block: courtyard lawn, park, plaza or parking.
 static func block_color(block: Dictionary) -> Color:
 	match String(block.get("fill", "")):
 		"Plaza": return PLAZA
 		"Parking": return PARKING
-	return PARK if block.get("park", false) else URBAN
+	return PARK if block.get("park", false) else COURTYARD
 const WATER = Color("94d9e8")
 
 static func road_style(link) -> int:

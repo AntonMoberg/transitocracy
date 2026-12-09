@@ -1,21 +1,25 @@
 extends RefCounted
 ## World-space dimensions shared by buildings and cartography, in metres.
 ## A street from its centre out: travel lanes, a parking lane (not on
-## highways), then the sidewalk.
+## highways), then the sidewalk. Local streets and collectors widen into
+## their parking lanes (two lanes each way, no parking); arterials keep land
+## behind their sidewalks to widen to three lanes each way.
 
-## Kerbside parking along every street but highways, each side.
+## Kerbside parking, each side.
 const PARKING_M := 2.4
 const LANE_M := 3.25
 const HIGHWAY_LANE_M := 3.6
 
 
-static func parking(road_class:String) -> float:
-	return 0.0 if road_class=="Highway" else PARKING_M
+static func parking(road_class:String, lanes:int=1) -> float:
+	if road_class=="Highway": return 0.0
+	if road_class!="Arterial" and lanes>=2: return 0.0 # the parking lane became a travel lane
+	return PARKING_M
 
 
 ## Kerb to kerb: travel lanes, the middle strip and both parking lanes.
 static func carriageway(road_class:String, lanes:int=1) -> float:
-	return travelway(road_class,lanes)+2.0*parking(road_class)
+	return travelway(road_class,lanes)+2.0*parking(road_class,lanes)
 
 
 ## The travel lanes and the middle strip alone, between the parking lanes.
@@ -24,13 +28,18 @@ static func travelway(road_class:String, lanes:int=1) -> float:
 
 ## Most lanes each way a road may be widened to (RoadPlanner.widen_preview).
 static func max_lanes(road_class:String) -> int:
-	return 5 if road_class=="Highway" else 3
+	match road_class:
+		"Highway": return 5
+		"Arterial": return 3
+	return 2
 
 
-## Land a street keeps beside it for widening, each side, in metres: the
-## lanes it may still gain. Lots run to the sidewalk; houses stand behind this.
+## Land an arterial keeps beside it for widening, each side, in metres: the
+## lanes it may still gain. Lots run to the sidewalk; houses stand behind
+## this. Other streets widen into their parking lanes and keep none.
 static func widening(road_class:String, lanes:int=1) -> float:
-	return maxf(0.0,float(max_lanes(road_class)-lanes))*(HIGHWAY_LANE_M if road_class=="Highway" else LANE_M)
+	if road_class!="Arterial": return 0.0
+	return maxf(0.0,float(max_lanes(road_class)-lanes))*LANE_M
 
 static func sidewalk(road_class:String) -> float:
 	return 0.0 if road_class=="Highway" else 2.0

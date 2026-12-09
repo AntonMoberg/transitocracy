@@ -329,23 +329,31 @@ static func _front_street_km(block: Dictionary, polygon: PackedVector2Array, poi
 
 
 
+## The deepest house lot: a deeper block keeps a shared courtyard in its
+## middle rather than lots a hundred metres long.
+const MAX_LOT_DEPTH_KM := 0.045
+
 ## Lots of a block in its frame (x along its longest side, y across), as
 ## [Rect2, facing]: facing 0/1 front on the y-low/y-high street, 2/3 on the
 ## x-low/x-high street. Like grid cities (Manhattan, San Francisco's Sunset,
-## Chicago), lots stand back to back in two rows and front the local streets
-## along the block's long sides. A long block's ends hold two or three wider
-## lots facing the collector across its short side.
+## Chicago), lots stand back to back in two rows and front the streets along
+## the block's long sides, half the block deep. A long block's ends hold two
+## or three wider lots facing the street across its short side. A block deeper
+## than two lots (Barcelona, Salt Lake City) is lined with lots on all four
+## sides around a courtyard left open in its middle.
 static func lot_rects(bounds: Rect2, profile: String, lot_width: float = -1.0) -> Array:
 	var result: Array = []
 	if lot_width <= 0.0:
 		lot_width = Character.frontage_km(profile)
 	var height: float = bounds.size.y
-	var rows: int = 2 if height >= (0.09 if profile == Character.LARGE_PLOT else 0.045) else 1
-	# Lots take half their block's depth, back to back, as in grid cities
-	# (San Francisco's Sunset: 120 ft lots), so the block is filled.
+	var large: bool = profile == Character.LARGE_PLOT
+	var rows: int = 2 if height >= (0.09 if large else 0.045) else 1
 	var lot_depth: float = height / float(rows)
-	var end_depth: float = minf(lot_depth, 4.0 * lot_width)
-	var ends: bool = rows == 2 and profile != Character.LARGE_PLOT and bounds.size.x >= 2.0 * end_depth + 4.0 * lot_width
+	if not large:
+		lot_depth = minf(lot_depth, MAX_LOT_DEPTH_KM)
+	var courtyard: bool = rows == 2 and height > 2.0 * lot_depth + 0.004
+	var end_depth: float = lot_depth if courtyard else minf(lot_depth, 4.0 * lot_width)
+	var ends: bool = rows == 2 and not large and bounds.size.x >= 2.0 * end_depth + (2.0 if courtyard else 4.0) * lot_width
 	var x0: float = bounds.position.x + (end_depth if ends else 0.0)
 	var x1: float = bounds.end.x - (end_depth if ends else 0.0)
 	var columns: int = clampi(roundi((x1 - x0) / lot_width), 1, 60)
@@ -356,7 +364,9 @@ static func lot_rects(bounds: Rect2, profile: String, lot_width: float = -1.0) -
 			var y: float = bounds.position.y if row == 0 else bounds.end.y - lot_depth
 			result.append([Rect2(Vector2(a, y), Vector2(b - a, lot_depth)), row])
 	if ends:
-		var count: int = clampi(roundi(height / (4.0 * lot_width)), 2, 3) if height >= 4.0 * lot_width else 1
+		# Around a courtyard the ends are lined with ordinary lots; on a
+		# shallow block two or three wide ones span it.
+		var count: int = clampi(roundi(height / lot_width), 2, 60) if courtyard else (clampi(roundi(height / (4.0 * lot_width)), 2, 3) if height >= 4.0 * lot_width else 1)
 		for side in range(2):
 			for index in range(count):
 				var y: float = bounds.position.y + height * float(index) / float(count)
