@@ -348,7 +348,7 @@ func _capture_neighborhood(neighborhood) -> bool:
 	var block: Dictionary = layout.blocks[block_id]
 	if int(block.phase) > plan.completed_phase or block.get("demolished", false):
 		return false
-	snapshot.features.append({"identity": "block:%d:%d" % [neighborhood.id, block_id], "kind": "block", "layer": "blocks", "points": block.polygon.duplicate(), "color": Style.PARK if block.park else Style.URBAN, "urban_fill": not block.park, "min_ppk": 0.0})
+	snapshot.features.append({"identity": "block:%d:%d" % [neighborhood.id, block_id], "kind": "block", "layer": "blocks", "points": block.polygon.duplicate(), "color": Style.block_color(block), "urban_fill": not block.park, "min_ppk": 0.0})
 	if neighborhood.building_model_version>0: return false
 	if block.park or block_id >= neighborhood.block_zoning.size() or neighborhood.block_zoning[block_id] == 0:
 		return false

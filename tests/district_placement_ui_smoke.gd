@@ -22,8 +22,14 @@ func _run() -> void:
 	main.district_buttons[Templates.TEMPLATES[0].id].emit_signal("pressed")
 	if main.map_view.district_placing != Templates.TEMPLATES[0].id or not main.district_buttons[Templates.TEMPLATES[0].id].button_pressed:
 		return _finish(["Pressing a shape did not start placing it"])
-	if not main.hud.shape_bar.visible or main.hud.shape_row.get_child_count() != Templates.TEMPLATES.size():
+	if not main.hud.shape_bar.visible or main.hud.shape_row.get_child_count() < Templates.TEMPLATES.size() + 3:
 		errors.append("The shape bar must show every district shape while Zoning is open")
+	if main.info_view != "Growth":
+		errors.append("Placing must show where the town wants to grow (the Growth view)")
+	if main.hud.demand_meter.values.is_empty():
+		errors.append("The demand meter shows nothing")
+	else:
+		print("Demand: homes %.2f, jobs %.2f" % [main.hud.demand_meter.values.homes, main.hud.demand_meter.values.jobs])
 	var city: int = main.region.start_city_id
 	var center: Vector2 = main.region.cities[city].center_km
 	# Find a spot where the selected template can be built.
@@ -72,7 +78,33 @@ func _run() -> void:
 			await process_frame
 		if main.region.neighborhoods.size() != count:
 			errors.append("Undo did not remove the placed district")
+	# Fill a gap between districts with a park.
+	main._choose_district("fill:Park")
+	var gap_point := Vector2.INF
+	for y in range(-15, 16):
+		for x in range(-15, 16):
+			var point: Vector2 = center + Vector2(x, y) * 0.07
+			if gap_point == Vector2.INF and load("res://scripts/simulation/gap_fill.gd").find(main.region, city, point).has("polygon"):
+				gap_point = point
+	if gap_point == Vector2.INF:
+		errors.append("No gap to fill in the town")
+	else:
+		main.map_view.district_hovered.emit(gap_point)
+		if not main.map_view.district_ghost.get("ok", false) or not main.map_view.district_ghost.has("fill"):
+			errors.append("Hovering a gap shows no fill (%s)" % main.district_status.text)
+		var before: int = main.region.neighborhoods.size()
+		main.map_view.district_clicked.emit(gap_point)
+		var wait: int = Time.get_ticks_msec() + 120000
+		while main.road_rebuild_thread != null and Time.get_ticks_msec() < wait:
+			await process_frame
+		await process_frame
+		if main.region.neighborhoods.size() != before + 1 or not main.region.neighborhoods[-1].street_layout.blocks[0].park:
+			errors.append("Filling the gap did not add a park (%s)" % main.district_status.text)
+		else:
+			print("Filled: %s" % main.district_status.text)
 	main._dismiss_hud()
+	if main.info_view == "Growth":
+		errors.append("Stopping placement must restore the previous map view")
 	if not main.map_view.district_placing.is_empty() or main.district_buttons[Templates.TEMPLATES[0].id].button_pressed:
 		errors.append("Esc must stop placing")
 	_finish(errors)

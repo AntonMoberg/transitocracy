@@ -6,7 +6,8 @@ extends SceneTree
 ## of each town's first park (or centre, or at=X,Y km) as user://town_<seed>_close.png;
 ## with tilt, also the same view in 3D as user://town_<seed>_<city>_3d.png.
 ## zoning also saves the town with the Zoning panel open and a district
-## ghost under the cursor as user://town_<seed>_zoning.png.
+## ghost under the cursor as user://town_<seed>_zoning.png, and the park fill
+## over a gap as user://town_<seed>_fill.png.
 
 const Fixture = preload("res://tests/ui_fixture.gd")
 const InfillSmoke = preload("res://tests/infill_growth_smoke.gd")
@@ -90,6 +91,23 @@ func _run() -> void:
 			var zoning_path := "user://town_%d_zoning.png" % seed_value
 			root.get_texture().get_image().save_png(zoning_path)
 			print("SHOT zoning %s" % ProjectSettings.globalize_path(zoning_path))
+			# The park fill over the first gap found near the centre.
+			main._choose_district("fill:Park")
+			var Fill = load("res://scripts/simulation/gap_fill.gd")
+			var gap_point := Vector2.INF
+			for y in range(-15, 16):
+				for x in range(-15, 16):
+					var point: Vector2 = main.region.cities[city_id].center_km + Vector2(x, y) * 0.07
+					if gap_point == Vector2.INF and Fill.find(main.region, city_id, point).has("polygon"):
+						gap_point = point
+			if gap_point != Vector2.INF:
+				main.map_view.district_hovered.emit(gap_point)
+			for i in range(20):
+				await process_frame
+			await RenderingServer.frame_post_draw
+			var fill_path := "user://town_%d_fill.png" % seed_value
+			root.get_texture().get_image().save_png(fill_path)
+			print("SHOT fill %s" % ProjectSettings.globalize_path(fill_path))
 			main._choose_district("")
 			main._on_map_mode_selected(0)
 		if close > 0.0:

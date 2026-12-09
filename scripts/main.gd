@@ -25,6 +25,9 @@ const RegionSetup = preload("res://scripts/simulation/region_setup.gd")
 const RoadRebuild = preload("res://scripts/simulation/road_rebuild.gd")
 const DevelopmentPlanner = preload("res://scripts/simulation/development_planner.gd")
 const DistrictTemplates = preload("res://scripts/simulation/district_templates.gd")
+const GapFill = preload("res://scripts/simulation/gap_fill.gd")
+## Fill colours for the shape bar's gap tools.
+const FILL_TINTS := {"Park": Color("a9d9b5"), "Plaza": Color("e8dcc6"), "Parking": Color("c7ccd0")}
 const GrowthDirector = preload("res://scripts/simulation/growth_director.gd")
 const LandValue = preload("res://scripts/simulation/land_value.gd")
 const GrowthPolicies = preload("res://scripts/simulation/growth_policies.gd")
@@ -162,6 +165,8 @@ var district_buttons: Dictionary = {}
 var district_status: Label
 var district_quarter := 0
 var district_cursor := Vector2.INF
+## The info view before placing a district switched the map to Growth.
+var view_before_placing := "-"
 var last_road_rebuild_publish_us:int=0
 var last_road_rebuild_stages_us:Dictionary={}
 var discard_road_rebuild: bool = false
@@ -1524,6 +1529,7 @@ func _apply_generated_region(result: Dictionary) -> void:
 
 
 func _refresh_region_summary(prepared_stats: Dictionary = {}) -> void:
+	_refresh_demand()
 	var totals: Dictionary = prepared_stats if not prepared_stats.is_empty() else region.get_region_totals()
 	summary_label.text = "%s  •  %d regions  •  %d counties  •  %d cities  •  %d neighborhoods  •  %s people  •  %s jobs" % [
 		region.state_name, region.region_ids.size(), region.county_ids.size(), region.cities.size(), region.neighborhoods.size(),
@@ -2505,7 +2511,7 @@ func _poll_road_rebuild() -> void:
 		if result.edit_kind=="join_city" and selected_jurisdiction_id >= 0:
 			_refresh_join_button(region.jurisdictions[selected_jurisdiction_id])
 			join_city_button.text = result.reason
-		if result.edit_kind=="place_district":
+		if result.edit_kind in ["place_district", "fill_gap"]:
 			district_status.text=result.reason
 		if result.edit_kind=="parks":
 			_request_park_preview()
@@ -2537,10 +2543,13 @@ func _poll_road_rebuild() -> void:
 			selected_road_link_id=-1
 			map_view.set_selected_road_link(-1)
 	var edit_kind: String = result.get("edit_kind","")
+	if edit_kind == "fill_gap":
+		_update_district_ghost()
+		district_status.text = "Built %s for $%s." % [region.neighborhoods[int(result.edit_outcome.neighborhood_id)].name, _format_count(result.edit_outcome.cost)]
 	if edit_kind == "place_district":
 		_update_district_ghost()
 		district_status.text = "District placed. Its streets open as the town grows."
-	if edit_kind in ["road", "road_segments", "parks", "join_city", "place_district"]:
+	if edit_kind in ["road", "road_segments", "parks", "join_city", "place_district", "fill_gap"]:
 		undo_stack.push_region(_edit_label(result), old_data["region"], traffic_state.day_key)
 	if levels.area_id >= region.jurisdictions.size() or not levels.can_enter(levels.area_id) and levels.area_id != levels.home_area():
 		levels.reset()
@@ -2786,6 +2795,15 @@ func _build_district_controls() -> void:
 		var template_id: String = template.id
 		button.pressed.connect(func() -> void: _choose_district("" if map_view.district_placing == template_id else template_id))
 		district_buttons[template_id] = button
+	hud.shape_row.add_child(VSeparator.new())
+	# Gap fills: an irregular gap between districts.
+	var gap := PackedVector2Array([Vector2(0, 0), Vector2(0.6, 0.05), Vector2(1.0, 0), Vector2(0.95, 0.5), Vector2(1.0, 0.8), Vector2(0.45, 0.75), Vector2(0.05, 0.8), Vector2(0.1, 0.4)])
+	for kind in GapFill.ORDER:
+		var spec: Dictionary = GapFill.KINDS[kind]
+		var button: Button = hud.add_shape_button(spec.name, "%s\n%s\nClick a gap between districts. $%s a hectare." % [spec.name, spec.about, _format_count(spec.cost_per_ha)], gap, [], FILL_TINTS[kind])
+		var fill_id: String = "fill:" + kind
+		button.pressed.connect(func() -> void: _choose_district("" if map_view.district_placing == fill_id else fill_id))
+		district_buttons[fill_id] = button
 	map_view.district_hovered.connect(func(point: Vector2) -> void:
 		district_cursor = point
 		_update_district_ghost())
@@ -2801,12 +2819,33 @@ func _choose_district(template_id: String) -> void:
 		park_tool_selector.select(0)
 		_set_park_tool(0)
 	map_view.set_district_placing(template_id)
+	# While placing, the map shows where land is worth most (where the town
+	# wants to grow); the previous view returns afterwards.
+	if not template_id.is_empty() and view_before_placing == "-":
+		view_before_placing = info_view
+		set_info_view(InfoViews.GROWTH)
+	elif template_id.is_empty() and view_before_placing != "-":
+		set_info_view(view_before_placing)
+		view_before_placing = "-"
+	_refresh_demand()
 	district_status.text = _district_hint() if not template_id.is_empty() else "Pick a district shape, then click the map to place it."
 	if not template_id.is_empty():
 		_update_district_ghost()
 
 
+func _refresh_demand() -> void:
+	if region == null or hud == null:
+		return
+	var city_id: int = region.city_jurisdiction_ids.find(selected_jurisdiction_id)
+	if city_id < 0:
+		city_id = region.start_city_id
+	if city_id >= 0:
+		hud.set_demand(GrowthDirector.demand(region, city_id))
+
+
 func _district_hint() -> String:
+	if map_view != null and map_view.district_placing.begins_with("fill:"):
+		return "Click a gap between districts to fill it · Esc stops."
 	return "Click to place · R or right-click turns · Esc stops. Snaps to districts and main roads."
 
 
@@ -2824,15 +2863,35 @@ func _update_district_ghost() -> void:
 	if region == null or map_view.district_placing.is_empty() or district_cursor == Vector2.INF:
 		return
 	var city_id: int = _district_city(district_cursor)
+	if map_view.district_placing.begins_with("fill:"):
+		_update_fill_ghost(city_id, map_view.district_placing.substr(5))
+		return
 	var placement: Dictionary = DistrictTemplates.snap(region, city_id, map_view.district_placing, district_cursor, district_quarter)
 	if placement.is_empty():
 		return
 	var reason: String = DistrictTemplates.check(region, city_id, placement)
 	map_view.district_ghost = {"placement": placement, "city_id": city_id, "polygon": DistrictTemplates.outline(placement), "streets": DistrictTemplates.preview_streets(placement), "ok": reason.is_empty(), "reason": reason}
+	var worth: Array = InfoViews.why_here(region, city_id, StateGeography._bounds(map_view.district_ghost.polygon).get_center())
 	var snapped: Array = placement.get("snapped", [])
 	var to: String = "" if snapped.is_empty() else "  •  Snapped to " + " and ".join(snapped.map(func(kind): return "a district" if kind == "district" else "a main road"))
 	if road_rebuild_thread == null:
-		district_status.text = (reason if not reason.is_empty() else "Click to place") + to
+		district_status.text = (reason if not reason.is_empty() else "Click to place") + to + ("\n%s · %s" % [worth[0], String(worth[1]).to_lower()] if worth.size() >= 2 else "")
+	map_view.refresh_dynamic()
+
+
+func _update_fill_ghost(city_id: int, kind: String) -> void:
+	var gap: Dictionary = GapFill.find(region, city_id, district_cursor)
+	if not gap.has("polygon"):
+		map_view.district_ghost = {}
+		if road_rebuild_thread == null:
+			district_status.text = gap.reason
+		map_view.refresh_dynamic()
+		return
+	var price: int = GapFill.cost(kind, gap.area_km2)
+	var affordable: bool = region.dev_mode or region.jurisdictions[region.city_jurisdiction_ids[city_id]].treasury >= price
+	map_view.district_ghost = {"fill": kind, "point": district_cursor, "city_id": city_id, "polygon": gap.polygon, "streets": [], "ok": affordable, "reason": "" if affordable else "Not enough money."}
+	if road_rebuild_thread == null:
+		district_status.text = "%s · %.1f ha · $%s%s" % [GapFill.KINDS[kind].name, gap.area_km2 * 100.0, _format_count(price), "" if affordable else " · not enough money"]
 	map_view.refresh_dynamic()
 
 
@@ -2844,6 +2903,10 @@ func _place_district(point: Vector2) -> void:
 		return
 	if _region_snapshot_busy():
 		district_status.text = "Still building the last change…"
+		return
+	if ghost.has("fill"):
+		district_status.text = "Building the %s…" % String(GapFill.KINDS[ghost.fill].name).to_lower()
+		_start_region_edit({"kind": "fill_gap", "city_id": ghost.city_id, "point": ghost.point, "fill": ghost.fill})
 		return
 	district_status.text = "Laying out the district's streets…"
 	_start_region_edit({"kind": "place_district", "city_id": ghost.city_id, "placement": ghost.placement})
@@ -3075,6 +3138,8 @@ func _edit_label(result: Dictionary) -> String:
 			return "Road change"
 		"place_district":
 			return "Place district"
+		"fill_gap":
+			return "Fill gap"
 		"join_city":
 			return "Join %s" % region.cities[int(outcome.get("joined", 0))].name if outcome.has("joined") else "Join town"
 		"road_segments":

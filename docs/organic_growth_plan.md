@@ -446,7 +446,7 @@ The player now places predefined districts; towns no longer start districts on l
 - **Checks:** inside the town, no overlap with a district, no highway through it, no arterial or collector through its interior (along an edge is fine), at most a quarter water, and an arterial or collector along a side (its frontage).
 - **Placing:** the Zoning panel's DISTRICTS list and Place button; left click places, R or right click turns, Esc stops. The ghost shows the outline and a sketch of its streets in about 3 ms per move; the real layout runs on the background worker as a `place_district` region edit (undoable), through `AreaGrowth.make_layout` with the template's chart, pattern and warp.
 - **Ribbon houses removed** (`ribbon_growth.gd` and its inventory exceptions).
-- Still to do: a gap-filler tool (parks, parking, plazas, landmarks), a demand meter with a map overlay of where demand is, and limiting arterial/collector drawing to fit district shapes. `tools/growth_shot.gd place=N` draws a town with N placed districts.
+- Still to do: limiting arterial/collector drawing to fit district shapes. `tools/growth_shot.gd place=N` draws a town with N placed districts.
 
 ### Round 7: towns founded from templates, shape toolbar
 
@@ -457,3 +457,9 @@ The player now places predefined districts; towns no longer start districts on l
 - **Snapping** uses only district edges along their district's grid, so a hexagon's slanted side no longer turns its neighbour off the town grid.
 - **Street joins:** districts with different block sizes meet on a shared border at junctions only one side has. New streets now split at junctions they pass through, a district's junctions split neighbouring streets that run through them, and a path counts as covered by existing collectors only if one collector runs along each stretch of it.
 - Known: a small organic district (octagon) can leave a piece of its collectors joined to the rest only by local streets; districts are never founded onto such a piece, but the piece itself remains.
+
+### Round 8: demand meter, demand map, gap fills
+
+- **Demand meter** (`GrowthDirector.demand`): the shape bar shows how much the town wants homes and jobs, 0–1 each, from vacancy. It is full when nothing stands empty and zero once twice the growth-stopping vacancy does (a desirable town tolerates more empty homes). The tooltip gives the numbers.
+- **Where demand is:** while a shape or fill is being placed, the map shows the Growth view (land value) and the ghost reports the land's value and best use; the previous view returns afterwards.
+- **Gap fills** (`gap_fill.gd`): Park, Plaza and Parking lot after the shapes. A gap is land inside the town's convex hull that no district or main road covers; the piece under the cursor, found in a 1.2 km window in about 2 ms. Gaps that reach the window are open land (place a district instead); gaps are 0.002–0.3 km². A fill becomes a one-block district without streets (`interior_style` "Fill"): parks are municipal parks (desirability within 500 m, land value), while plazas and parking are paved and drawn in their own colours. Each kind is priced per hectare, and fills are undoable region edits (`fill_gap`).

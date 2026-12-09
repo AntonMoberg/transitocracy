@@ -63,6 +63,11 @@ static func edit(source_region, previous_state, unix_seconds:int, previous_flow,
 		if outcome.get("ok",false):
 			cities.append(int(request.city_id))
 			new_district=true
+	elif request.kind=="fill_gap":
+		outcome=load("res://scripts/simulation/gap_fill.gd").apply(region,int(request.city_id),request.point,request.fill)
+		if outcome.get("ok",false):
+			cities.append(int(request.city_id))
+			new_district=true
 	elif request.kind=="join_city":
 		outcome=load("res://scripts/world/city_unlocks.gd").join(region,int(request.city_id))
 		if outcome.get("ok",false): cities.append(int(request.city_id))

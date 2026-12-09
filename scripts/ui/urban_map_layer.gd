@@ -210,6 +210,9 @@ func _draw_footprint(map, pen, neighborhood, deadline: int) -> bool:
 			var polygon: PackedVector2Array = block["polygon"]
 			var indices: PackedInt32Array = Geometry2D.triangulate_polygon(polygon)
 			var color := Color("bee5c9") if block["park"] else Color("f1f2ef")
+			match String(block.get("fill", "")):
+				"Plaza": color = Color("e9dfcc")
+				"Parking": color = Color("cdd1d4")
 			for index in indices:
 				vertices.append(polygon[index] - layout.bounds.position)
 				colors.append(color)
@@ -306,9 +309,13 @@ func _build_chunk_mesh(map, neighborhood, first: int, finish: int, clearance_key
 			continue
 		if block["park"]:
 			var park: PackedVector2Array = block["polygon"]
+			var shade := Color("3a5745")
+			match String(block.get("fill", "")):
+				"Plaza": shade = Color("8a7f6b")
+				"Parking": shade = Color("6f767b")
 			for vertex_id in Geometry2D.triangulate_polygon(park):
 				vertices.append(park[vertex_id] - layout.bounds.position)
-				colors.append(Color("3a5745"))
+				colors.append(shade)
 			continue
 		if block_id >= neighborhood.block_zoning.size() or neighborhood.block_zoning[block_id] == 0:
 			continue

@@ -4082,7 +4082,10 @@ func _draw_district_ghost(pen) -> void:
 	if district_placing.is_empty() or district_ghost.is_empty(): return
 	var ok:bool=district_ghost.get("ok",false)
 	var outline:=_screen_polyline(district_ghost.polygon)
-	pen.draw_colored_polygon(outline,Color("6fb7d6",.28) if ok else Color("e07a6a",.28))
+	var tint:Color=Color("6fb7d6",.28)
+	if district_ghost.has("fill"):
+		tint={"Park":Color("6fbf86",.45),"Plaza":Color("d9c39a",.55),"Parking":Color("9aa3a8",.55)}.get(district_ghost.fill,tint)
+	pen.draw_colored_polygon(outline,tint if ok else Color("e07a6a",.28))
 	for street in district_ghost.get("streets",[]):
 		pen.draw_polyline(_screen_polyline(street),Color("f4f1e8",.85),1.5,true)
 	outline.append(outline[0])

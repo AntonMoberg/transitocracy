@@ -563,7 +563,7 @@ func _build_neighborhood(neighborhood_id: int) -> void:
 			if int(block.get("phase", 1)) > open_step or block.get("demolished", false):
 				continue
 			var polygon: PackedVector2Array = block["polygon"]
-			_flat_polygon(ground, polygon, 0.05, MapStyle.PARK if block.get("park", false) else MapStyle.URBAN)
+			_flat_polygon(ground, polygon, 0.05, MapStyle.block_color(block))
 		_add_mesh(node, ground, "static")
 		var streets := Batch.new()
 		var layout = neighborhood.street_layout
@@ -1494,7 +1494,7 @@ func _build_details(neighborhood_id: int, deadline: int) -> bool:
 		var new_index := TreeIndex.new()
 		var new_streets: StreetIndex = _street_index(neighborhood)
 		for block in neighborhood.street_layout.blocks:
-			if block.get("park", false) and int(block.get("phase", 1)) <= open_step and not block.get("demolished", false):
+			if block.get("park", false) and String(block.get("fill", "")) not in ["Plaza", "Parking"] and int(block.get("phase", 1)) <= open_step and not block.get("demolished", false):
 				_park_trees(trees, new_index, new_streets, block["polygon"], int(block.get("seed", 0)))
 		detail_jobs[neighborhood_id] = {"cursor": 0, "index": new_index, "streets": new_streets, "fenced": {}}
 	var job: Dictionary = detail_jobs[neighborhood_id]

@@ -108,6 +108,38 @@ static func growth_budgets(region) -> Dictionary:
 	return budgets
 
 
+## How much a town wants new homes and new workplaces, 0..1 each, for the
+## demand meter: full when none of its homes (or workplaces) stand empty,
+## none once twice the vacancy that stops growth stands empty. A desirable
+## town tolerates more empty homes, as in _has_demand. Also the empty
+## shares and the town's homes, households, workplaces and jobs.
+static func demand(region, city_id: int) -> Dictionary:
+	var homes := 0
+	var households := 0
+	var workplaces := 0
+	var jobs := 0
+	var desirability := 0.0
+	for neighborhood in region.neighborhoods:
+		if neighborhood.city_id != city_id or neighborhood.development_state == "Dormant":
+			continue
+		homes += neighborhood.housing_capacity
+		households += neighborhood.households
+		workplaces += neighborhood.job_capacity
+		jobs += neighborhood.jobs
+		desirability += neighborhood.desirability * float(neighborhood.households)
+	var pull: float = maxf(0.0, (desirability / maxf(1.0, float(households)) - NEUTRAL_DESIRABILITY) / NEUTRAL_DESIRABILITY)
+	var home_trigger: float = VACANCY_TRIGGER + DESIRABILITY_SLACK * pull
+	var empty_homes: float = maxf(0.0, float(homes - households) / maxf(1.0, float(homes)))
+	var empty_jobs: float = maxf(0.0, float(workplaces - jobs) / maxf(1.0, float(workplaces)))
+	return {
+		"homes": clampf(1.0 - empty_homes / (2.0 * home_trigger), 0.0, 1.0) if homes > 0 else 1.0,
+		"jobs": clampf(1.0 - empty_jobs / (2.0 * VACANCY_TRIGGER), 0.0, 1.0) if workplaces > 0 else 1.0,
+		"empty_homes": empty_homes, "empty_jobs": empty_jobs,
+		"home_count": homes, "households": households, "workplaces": workplaces, "jobs_filled": jobs,
+		"growing": _has_demand(region, city_id),
+	}
+
+
 static func _active_projects(region, city_id: int) -> int:
 	var count := 0
 	for neighborhood in region.neighborhoods:

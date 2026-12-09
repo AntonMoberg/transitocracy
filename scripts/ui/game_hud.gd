@@ -41,7 +41,24 @@ var shape_row: HBoxContainer
 var shape_status: Label
 ## The Zoning drawer (parks, policies) opens from the shape bar.
 var zoning_details_button: Button
+var demand_meter: Control
 const SHAPE_BAR_HEIGHT = 92.0
+
+
+## Demand for new homes and jobs (GrowthDirector.demand): two bars, 0..1.
+class DemandMeter extends Control:
+	var values: Dictionary = {}
+	func _draw() -> void:
+		var font := get_theme_default_font()
+		var rows := [["Homes", "homes", Color("4f9a6e")], ["Jobs", "jobs", Color("c58a3a")]]
+		for index in range(rows.size()):
+			var top: float = 2.0 + float(index) * 18.0
+			var value: float = clampf(float(values.get(rows[index][1], 0.0)), 0.0, 1.0)
+			draw_string(font, Vector2(0, top + 12), rows[index][0] + " demand", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("344957"))
+			var bar := Rect2(96, top + 2, size.x - 98, 12)
+			draw_rect(bar, Color("e3e9e6"))
+			draw_rect(Rect2(bar.position, Vector2(bar.size.x * value, bar.size.y)), rows[index][2])
+			draw_rect(bar, Color("c9d5d1"), false, 1.0)
 
 
 ## A district shape on a toolbar button: its outline and a sketch of its
@@ -49,6 +66,7 @@ const SHAPE_BAR_HEIGHT = 92.0
 class ShapeGlyph extends Control:
 	var outline := PackedVector2Array()
 	var streets: Array = []
+	var tint := Color("dbe9e1")
 	func _draw() -> void:
 		if outline.size() < 3: return
 		var low := Vector2(INF, INF)
@@ -61,7 +79,7 @@ class ShapeGlyph extends Control:
 		var fit := func(point: Vector2) -> Vector2: return offset + (point - low) * scale
 		var shape := PackedVector2Array()
 		for point in outline: shape.append(fit.call(point))
-		draw_colored_polygon(shape, Color("dbe9e1"))
+		draw_colored_polygon(shape, tint)
 		for street in streets:
 			var line := PackedVector2Array()
 			for point in street: line.append(fit.call(point))
@@ -238,13 +256,23 @@ func _build_shape_bar() -> void:
 	shape_row = HBoxContainer.new()
 	shape_row.add_theme_constant_override("separation", 5)
 	scroll.add_child(shape_row)
+	# The demand meter above the status line, in one column.
+	var side := VBoxContainer.new()
+	side.add_theme_constant_override("separation", 0)
+	side.custom_minimum_size.x = 220
+	row.add_child(side)
+	demand_meter = DemandMeter.new()
+	demand_meter.custom_minimum_size = Vector2(150, 40)
+	demand_meter.mouse_filter = Control.MOUSE_FILTER_PASS
+	side.add_child(demand_meter)
 	shape_status = Label.new()
-	shape_status.custom_minimum_size.x = 230
+	shape_status.custom_minimum_size.x = 220
 	shape_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	shape_status.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	shape_status.add_theme_font_size_override("font_size", 12)
 	shape_status.add_theme_color_override("font_color", MUTED)
-	row.add_child(shape_status)
+	shape_status.max_lines_visible = 2
+	side.add_child(shape_status)
 	zoning_details_button = Button.new()
 	zoning_details_button.text = "Parks &\npolicies"
 	zoning_details_button.toggle_mode = true
@@ -257,9 +285,9 @@ func _build_shape_bar() -> void:
 
 
 ## A toolbar button for a district shape.
-func add_shape_button(title: String, tooltip: String, outline: PackedVector2Array, streets: Array) -> Button:
+func add_shape_button(title: String, tooltip: String, outline: PackedVector2Array, streets: Array, tint: Color = Color("dbe9e1")) -> Button:
 	var button := Button.new()
-	button.custom_minimum_size = Vector2(70, 72)
+	button.custom_minimum_size = Vector2(62, 72)
 	button.focus_mode = Control.FOCUS_NONE
 	button.toggle_mode = true
 	button.tooltip_text = tooltip
@@ -274,7 +302,8 @@ func add_shape_button(title: String, tooltip: String, outline: PackedVector2Arra
 	var glyph := ShapeGlyph.new()
 	glyph.outline = outline
 	glyph.streets = streets
-	glyph.custom_minimum_size = Vector2(56, 44)
+	glyph.tint = tint
+	glyph.custom_minimum_size = Vector2(50, 42)
 	glyph.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	glyph.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	column.add_child(glyph)
@@ -512,3 +541,15 @@ func _layout() -> void:
 		minimap.position = Vector2(12, size.y - FOOTER_HEIGHT - 12 - minimap.size.y)
 		minimap.visible = section.is_empty() or section == "Menu"
 	safe_area_changed.emit(Vector4(12,top,inspector_width+24 if inspector_panel.visible else 12.0,bottom))
+
+
+## Shows a town's demand (GrowthDirector.demand) in the shape bar.
+func set_demand(values: Dictionary) -> void:
+	if demand_meter == null:
+		return
+	demand_meter.values = values
+	demand_meter.tooltip_text = "Homes: %d%% empty (%d of %d)\nJobs: %d%% of workplaces empty\n%s" % [
+		roundi(float(values.get("empty_homes", 0.0)) * 100.0), int(values.get("home_count", 0)) - int(values.get("households", 0)), int(values.get("home_count", 0)),
+		roundi(float(values.get("empty_jobs", 0.0)) * 100.0),
+		"The town is growing: placed districts open new blocks." if values.get("growing", false) else "Few people want to move in: placed districts wait for demand."]
+	demand_meter.queue_redraw()

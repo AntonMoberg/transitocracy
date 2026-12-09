@@ -8,6 +8,17 @@ const OPEN = Color("f2efe3")
 const ROCK = Color("e8e1ce")
 const URBAN = Color("f3f2f1")
 const PARK = Color("b5e7cc")
+## Paved gap fills (GapFill): plazas and parking lots.
+const PLAZA = Color("e9dfcc")
+const PARKING = Color("cdd1d4")
+
+
+## The ground colour of a block: urban, park, plaza or parking.
+static func block_color(block: Dictionary) -> Color:
+	match String(block.get("fill", "")):
+		"Plaza": return PLAZA
+		"Parking": return PARKING
+	return PARK if block.get("park", false) else URBAN
 const WATER = Color("94d9e8")
 
 static func road_style(link) -> int:
