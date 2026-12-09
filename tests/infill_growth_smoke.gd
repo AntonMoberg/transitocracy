@@ -70,7 +70,7 @@ func _run() -> void:
 
 ## Places a district snapped into the frame's first corner. Returns the new
 ## district, or null.
-static func place_district(region, city_id: int, frame: Rect2, template_id: String = "rows_long"):
+static func place_district(region, city_id: int, frame: Rect2, template_id: String = "rect:5x2:4x5"):
 	var Templates = load("res://scripts/simulation/district_templates.gd")
 	var size: Vector2 = Templates.size_km(Templates.by_id(template_id))
 	var was_dev: bool = region.dev_mode

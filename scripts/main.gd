@@ -162,6 +162,10 @@ var park_apply:Button
 var park_tool_selector:OptionButton
 ## The district shape buttons in the HUD's shape bar, by template id.
 var district_buttons: Dictionary = {}
+## The district settings: shape id → button, and the block and size controls.
+var district_settings: Dictionary = {}
+var district_block := [4, 2]
+var district_size := [4, 4]
 var district_status: Label
 var district_quarter := 0
 var district_cursor := Vector2.INF
@@ -2787,14 +2791,28 @@ func _poll_development_job() -> void:
 func _build_district_controls() -> void:
 	district_status = hud.shape_status
 	district_status.text = "Pick a district shape, then click the map to place it."
-	for template in DistrictTemplates.TEMPLATES:
-		var size: Vector2 = DistrictTemplates.size_km(template) * 1000.0
-		var at_origin := {"template": template.id, "origin": Vector2.ZERO, "axis": Vector2.RIGHT}
-		var tooltip := "%s\n%d × %d m · blocks of %d × %d cells (%d × %d m)" % [template.name, roundi(size.x), roundi(size.y), template.block[0], template.block[1], template.block[0] * 40, template.block[1] * 40]
-		var button: Button = hud.add_shape_button(template.short, tooltip, DistrictTemplates.outline(at_origin), DistrictTemplates.preview_streets(at_origin))
-		var template_id: String = template.id
-		button.pressed.connect(func() -> void: _choose_district("" if map_view.district_placing == template_id else template_id))
-		district_buttons[template_id] = button
+	for shape in DistrictTemplates.SHAPES:
+		var shape_id: String = shape.id
+		var button: Button = hud.add_shape_button(shape.name, "", PackedVector2Array(), [])
+		button.pressed.connect(func() -> void: _choose_district("" if _placing_shape() == shape_id else _district_id(shape_id)))
+		district_buttons[shape_id] = button
+	var labels: Array = []
+	for block in DistrictTemplates.BLOCK_SIZES:
+		labels.append("%d×%d m" % [block[0] * 40, block[1] * 40])
+	district_settings = hud.add_shape_settings(labels, DistrictTemplates.MAX_BLOCKS)
+	district_settings.block.select(DistrictTemplates.BLOCK_SIZES.find(district_block))
+	district_settings.width.value = district_size[0]
+	district_settings.depth.value = district_size[1]
+	district_settings.block.item_selected.connect(func(index: int) -> void:
+		district_block = DistrictTemplates.BLOCK_SIZES[index]
+		_district_settings_changed())
+	district_settings.width.value_changed.connect(func(value: float) -> void:
+		district_size[0] = int(value)
+		_district_settings_changed())
+	district_settings.depth.value_changed.connect(func(value: float) -> void:
+		district_size[1] = int(value)
+		_district_settings_changed())
+	_refresh_shape_glyphs()
 	hud.shape_row.add_child(VSeparator.new())
 	# Gap fills: an irregular gap between districts.
 	var gap := PackedVector2Array([Vector2(0, 0), Vector2(0.6, 0.05), Vector2(1.0, 0), Vector2(0.95, 0.5), Vector2(1.0, 0.8), Vector2(0.45, 0.75), Vector2(0.05, 0.8), Vector2(0.1, 0.4)])
@@ -2811,10 +2829,42 @@ func _build_district_controls() -> void:
 	map_view.district_clicked.connect(_place_district)
 
 
+## The template id for `shape` at the current block and district size.
+func _district_id(shape: String) -> String:
+	return DistrictTemplates.make_id(shape, district_block, district_size)
+
+
+## The shape being placed, or "" (also for a gap fill).
+func _placing_shape() -> String:
+	if map_view == null or map_view.district_placing.is_empty() or map_view.district_placing.begins_with("fill:"):
+		return ""
+	return map_view.district_placing.get_slice(":", 0)
+
+
+## Shape glyphs and tooltips for the current settings.
+func _refresh_shape_glyphs() -> void:
+	for shape in DistrictTemplates.SHAPES:
+		var template: Dictionary = DistrictTemplates.by_id(_district_id(shape.id))
+		var at_origin := {"template": template.id, "origin": Vector2.ZERO, "axis": Vector2.RIGHT}
+		var size: Vector2 = DistrictTemplates.size_km(template) * 1000.0
+		var button: Button = district_buttons[shape.id]
+		hud.set_shape_glyph(button, DistrictTemplates.outline(at_origin), DistrictTemplates.preview_streets(at_origin))
+		button.tooltip_text = "%s\n%d × %d m" % [template.name, roundi(size.x), roundi(size.y)]
+
+
+func _district_settings_changed() -> void:
+	_refresh_shape_glyphs()
+	var shape: String = _placing_shape()
+	if not shape.is_empty():
+		map_view.set_district_placing(_district_id(shape))
+		_update_district_ghost()
+
+
 ## Starts placing a district shape, or stops with "".
 func _choose_district(template_id: String) -> void:
+	var pressed: String = template_id if template_id.begins_with("fill:") else template_id.get_slice(":", 0)
 	for id in district_buttons:
-		district_buttons[id].set_pressed_no_signal(id == template_id)
+		district_buttons[id].set_pressed_no_signal(id == pressed and not template_id.is_empty())
 	if not template_id.is_empty() and park_tool_selector != null and park_tool_selector.selected != 0:
 		park_tool_selector.select(0)
 		_set_park_tool(0)

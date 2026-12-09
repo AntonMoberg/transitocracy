@@ -2,8 +2,7 @@ extends RefCounted
 ## Predefined districts the player places (docs/organic_growth_plan.md,
 ## "Placed districts"). A template is an outline on a grid of CELL_KM cells
 ## and an interior: a street grid whose blocks are so many cells wide and deep
-## (Sunset-style 5×2, square 2×2 or 3×3, …), or flowing organic streets. Its
-## edges stay straight, so districts fit together and snap to each other and
+## (Sunset-style 5×2, square 2×2 or 3×3, …). Its edges stay straight, so districts fit together and snap to each other and
 ## to the main roads.
 ##
 ## A placement is {template, origin, axis}: the template's cell (0, 0) at
@@ -27,28 +26,68 @@ const OVERLAP_KM2 := 0.0004
 ## A main road may run along a district's edge, not through it.
 const ROAD_INSIDE_KM := 0.015
 
-## Outlines in cells, counter-clockwise; block = [cells along x, cells
-## along y]; organic interiors bend by warp_km (fading out at the edges).
-const TEMPLATES := [
-	{"id": "rows_square", "short": "Rows", "name": "Row houses · square", "cells": [[0, 0], [10, 0], [10, 10], [0, 10]], "block": [5, 2], "pattern": "Grid"},
-	{"id": "rows_long", "short": "Long rows", "name": "Row houses · long", "cells": [[0, 0], [20, 0], [20, 10], [0, 10]], "block": [5, 2], "pattern": "Grid"},
-	{"id": "square_blocks", "short": "Squares", "name": "Square blocks", "cells": [[0, 0], [12, 0], [12, 12], [0, 12]], "block": [3, 3], "pattern": "Grid"},
-	{"id": "downtown", "short": "Downtown", "name": "Downtown · small blocks", "cells": [[0, 0], [8, 0], [8, 8], [0, 8]], "block": [2, 2], "pattern": "Fine grid"},
-	{"id": "l_shape", "short": "L-shape", "name": "L-shape", "cells": [[0, 0], [16, 0], [16, 8], [8, 8], [8, 16], [0, 16]], "block": [4, 2], "pattern": "Grid"},
-	{"id": "t_shape", "short": "T-shape", "name": "T-shape", "cells": [[0, 0], [18, 0], [18, 6], [12, 6], [12, 16], [6, 16], [6, 6], [0, 6]], "block": [3, 2], "pattern": "Grid"},
-	{"id": "garden_hexagon", "short": "Hexagon", "name": "Garden suburb · hexagon", "cells": [[4, 0], [12, 0], [16, 7], [12, 14], [4, 14], [0, 7]], "block": [4, 2], "pattern": "Organic", "warp_km": 0.045, "warp_frequency": 3.5},
-	{"id": "flowing_square", "short": "Flowing", "name": "Flowing streets · square", "cells": [[0, 0], [14, 0], [14, 14], [0, 14]], "block": [4, 2], "pattern": "Organic", "warp_km": 0.05, "warp_frequency": 3.0},
-	{"id": "village_octagon", "short": "Village", "name": "Village · octagon", "cells": [[3, 0], [9, 0], [12, 3], [12, 9], [9, 12], [3, 12], [0, 9], [0, 3]], "block": [3, 2], "pattern": "Organic", "warp_km": 0.035, "warp_frequency": 4.5},
-	{"id": "crescent", "short": "Crescent", "name": "Crescent suburb", "cells": [[0, 0], [16, 0], [16, 6], [12, 10], [6, 12], [0, 12]], "block": [4, 2], "pattern": "Organic", "warp_km": 0.045, "warp_frequency": 3.0},
-	{"id": "industrial", "short": "Industrial", "name": "Industrial · large lots", "cells": [[0, 0], [16, 0], [16, 12], [0, 12]], "block": [8, 4], "pattern": "Industrial"},
+## The shapes. A template is a shape, a block size in cells and a district
+## size in blocks, named by its id "<shape>:<bw>x<bh>:<w>x<h>": "rect:4x2:4x4"
+## is a rectangle four blocks by four, each block 4 × 2 cells (160 × 80 m).
+const SHAPES := [
+	{"id": "rect", "name": "Rectangle", "min": [1, 1]},
+	{"id": "l", "name": "L-shape", "min": [2, 2]},
+	{"id": "t", "name": "T-shape", "min": [3, 2]},
 ]
+## Block sizes offered, in cells [along, across].
+const BLOCK_SIZES := [[2, 2], [3, 2], [4, 2], [5, 2], [3, 3], [4, 4], [8, 4]]
+## District sizes offered, in blocks.
+const MAX_BLOCKS := 10
+## Templates the tests and tools try: one of each kind of district.
+const PRESETS := ["rect:5x2:2x5", "rect:5x2:4x5", "rect:3x3:4x4", "rect:2x2:4x4", "l:4x2:4x8", "t:3x2:6x8", "rect:8x4:2x3"]
 
 
+static func make_id(shape: String, block: Array, blocks: Array) -> String:
+	return "%s:%dx%d:%dx%d" % [shape, block[0], block[1], blocks[0], blocks[1]]
+
+
+## The template an id names: {id, shape, short, name, cells (outline in
+## cells), block, blocks, pattern}; {} for a bad id.
 static func by_id(template_id: String) -> Dictionary:
-	for template in TEMPLATES:
-		if template.id == template_id:
-			return template
-	return {}
+	var parts: PackedStringArray = template_id.split(":")
+	if parts.size() != 3:
+		return {}
+	var shape: Dictionary = {}
+	for option in SHAPES:
+		if option.id == parts[0]:
+			shape = option
+	var block: PackedStringArray = parts[1].split("x")
+	var size: PackedStringArray = parts[2].split("x")
+	if shape.is_empty() or block.size() != 2 or size.size() != 2:
+		return {}
+	var bw: int = maxi(1, int(block[0]))
+	var bh: int = maxi(1, int(block[1]))
+	var w: int = clampi(int(size[0]), shape.min[0], MAX_BLOCKS)
+	var h: int = clampi(int(size[1]), shape.min[1], MAX_BLOCKS)
+	var outline: Array = []
+	match shape.id:
+		"rect":
+			outline = [[0, 0], [w, 0], [w, h], [0, h]]
+		"l":
+			var half_w: int = maxi(1, w / 2)
+			var half_h: int = maxi(1, h / 2)
+			outline = [[0, 0], [w, 0], [w, half_h], [half_w, half_h], [half_w, h], [0, h]]
+		"t":
+			var stem: int = maxi(1, roundi(float(w) / 3.0))
+			var left: int = (w - stem) / 2
+			var bar: int = clampi(roundi(float(h) * 0.4), 1, h - 1)
+			outline = [[0, 0], [w, 0], [w, bar], [left + stem, bar], [left + stem, h], [left, h], [left, bar], [0, bar]]
+	var cells: Array = []
+	for corner in outline:
+		cells.append([corner[0] * bw, corner[1] * bh])
+	# Small square blocks are a fine downtown grid; big ones industrial lots.
+	var pattern: String = StreetPatterns.GRID
+	if bw * bh >= 24:
+		pattern = StreetPatterns.INDUSTRIAL
+	elif bw <= 2 and bh <= 2:
+		pattern = StreetPatterns.FINE_GRID
+	return {"id": make_id(shape.id, [bw, bh], [w, h]), "shape": shape.id, "short": shape.name, "cells": cells, "block": [bw, bh], "blocks": [w, h], "pattern": pattern,
+		"name": "%s · %d × %d blocks of %d × %d m" % [shape.name, w, h, bw * roundi(CELL_KM * 1000.0), bh * roundi(CELL_KM * 1000.0)]}
 
 
 ## The outline in km, unplaced: cell (0, 0) at the origin, x along +x.

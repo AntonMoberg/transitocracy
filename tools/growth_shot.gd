@@ -114,7 +114,7 @@ func _place(region, count: int) -> void:
 		for step in range(16):
 			if placed >= count:
 				return
-			var template: Dictionary = Templates.TEMPLATES[tried % Templates.TEMPLATES.size()]
+			var template: Dictionary = Templates.by_id(Templates.PRESETS[tried % Templates.PRESETS.size()])
 			tried += 1
 			var cursor: Vector2 = center + Vector2.from_angle(TAU * float(step) / 16.0 + float(ring) * 0.4) * (0.35 * float(ring))
 			var placement: Dictionary = Templates.snap(region, city, template.id, cursor, step)

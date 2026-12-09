@@ -49,8 +49,8 @@ func _run() -> void:
 	city.treasury = -200.0
 	var Templates = load("res://scripts/simulation/district_templates.gd")
 	var approval: Dictionary = {}
-	for template in Templates.TEMPLATES:
-		var placement: Dictionary = Templates.first_fit(main.region, city_id, template.id, main.region.cities[city_id].center_km)
+	for template_id in Templates.PRESETS:
+		var placement: Dictionary = Templates.first_fit(main.region, city_id, template_id, main.region.cities[city_id].center_km)
 		if not placement.is_empty():
 			approval = Templates.apply(main.region, city_id, placement)
 			if approval.get("ok", false):

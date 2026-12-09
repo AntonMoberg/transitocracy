@@ -81,8 +81,8 @@ func _run() -> void:
 		if zoning:
 			var Templates = load("res://scripts/simulation/district_templates.gd")
 			main._on_map_mode_selected(2)
-			main._choose_district("l_shape")
-			var placement: Dictionary = Templates.first_fit(main.region, city_id, "l_shape", main.region.cities[city_id].center_km)
+			main._choose_district("l:4x2:4x8")
+			var placement: Dictionary = Templates.first_fit(main.region, city_id, "l:4x2:4x8", main.region.cities[city_id].center_km)
 			if not placement.is_empty():
 				main.map_view.district_hovered.emit(Templates.outline(placement)[0].lerp(Templates.outline(placement)[2], 0.4))
 			for i in range(20):

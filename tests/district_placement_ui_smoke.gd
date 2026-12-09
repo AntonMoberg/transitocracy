@@ -19,11 +19,18 @@ func _run() -> void:
 	main.dev_mode_enabled = true
 	main.region.dev_mode = true
 	main._on_map_mode_selected(2)
-	main.district_buttons[Templates.TEMPLATES[0].id].emit_signal("pressed")
-	if main.map_view.district_placing != Templates.TEMPLATES[0].id or not main.district_buttons[Templates.TEMPLATES[0].id].button_pressed:
+	main.district_buttons["rect"].emit_signal("pressed")
+	if not main.map_view.district_placing.begins_with("rect:") or not main.district_buttons["rect"].button_pressed:
 		return _finish(["Pressing a shape did not start placing it"])
-	if not main.hud.shape_bar.visible or main.hud.shape_row.get_child_count() < Templates.TEMPLATES.size() + 3:
+	if not main.hud.shape_bar.visible or main.hud.shape_row.get_child_count() < Templates.SHAPES.size() + 4:
 		errors.append("The shape bar must show every district shape while Zoning is open")
+	# The settings change the district being placed.
+	main.district_settings.block.select(Templates.BLOCK_SIZES.find([3, 3]))
+	main.district_settings.block.item_selected.emit(Templates.BLOCK_SIZES.find([3, 3]))
+	main.district_settings.width.value = 3
+	main.district_settings.depth.value = 5
+	if main.map_view.district_placing != "rect:3x3:3x5":
+		errors.append("The block and size settings did not change the district (%s)" % main.map_view.district_placing)
 	if main.info_view != "Growth":
 		errors.append("Placing must show where the town wants to grow (the Growth view)")
 	if main.hud.demand_meter.values.is_empty():
@@ -105,7 +112,7 @@ func _run() -> void:
 	main._dismiss_hud()
 	if main.info_view == "Growth":
 		errors.append("Stopping placement must restore the previous map view")
-	if not main.map_view.district_placing.is_empty() or main.district_buttons[Templates.TEMPLATES[0].id].button_pressed:
+	if not main.map_view.district_placing.is_empty() or main.district_buttons["rect"].button_pressed:
 		errors.append("Esc must stop placing")
 	_finish(errors)
 

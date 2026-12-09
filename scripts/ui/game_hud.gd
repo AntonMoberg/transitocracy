@@ -303,6 +303,7 @@ func add_shape_button(title: String, tooltip: String, outline: PackedVector2Arra
 	glyph.outline = outline
 	glyph.streets = streets
 	glyph.tint = tint
+	glyph.name = "Glyph"
 	glyph.custom_minimum_size = Vector2(50, 42)
 	glyph.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	glyph.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -315,6 +316,60 @@ func add_shape_button(title: String, tooltip: String, outline: PackedVector2Arra
 	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	column.add_child(label)
 	return button
+
+
+## Redraws a shape button's glyph.
+func set_shape_glyph(button: Button, outline: PackedVector2Array, streets: Array) -> void:
+	var glyph = button.find_child("Glyph", true, false)
+	if glyph != null:
+		glyph.outline = outline
+		glyph.streets = streets
+		glyph.queue_redraw()
+
+
+## The district settings beside the shapes: block size and district size in
+## blocks. Returns {block: OptionButton, width: SpinBox, depth: SpinBox}.
+func add_shape_settings(block_labels: Array, max_blocks: int) -> Dictionary:
+	var grid := GridContainer.new()
+	grid.columns = 2
+	grid.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	grid.add_theme_constant_override("v_separation", 4)
+	shape_row.add_child(grid)
+	var block_title := Label.new()
+	block_title.text = "Blocks"
+	block_title.add_theme_font_size_override("font_size", 11)
+	grid.add_child(block_title)
+	var block := OptionButton.new()
+	block.focus_mode = Control.FOCUS_NONE
+	block.tooltip_text = "Block size: the street spacing inside the district."
+	block.add_theme_font_size_override("font_size", 11)
+	for text in block_labels:
+		block.add_item(text)
+	grid.add_child(block)
+	var size_title := Label.new()
+	size_title.text = "Size"
+	size_title.add_theme_font_size_override("font_size", 11)
+	grid.add_child(size_title)
+	var size_row := HBoxContainer.new()
+	size_row.add_theme_constant_override("separation", 2)
+	grid.add_child(size_row)
+	var spins: Array = []
+	for index in range(2):
+		var spin := SpinBox.new()
+		spin.min_value = 1
+		spin.max_value = max_blocks
+		spin.step = 1
+		spin.custom_minimum_size.x = 58
+		spin.tooltip_text = "District size in blocks: %s." % ["width", "depth"][index]
+		spin.get_line_edit().add_theme_font_size_override("font_size", 11)
+		spin.get_line_edit().focus_mode = Control.FOCUS_CLICK
+		size_row.add_child(spin)
+		spins.append(spin)
+		if index == 0:
+			var times := Label.new()
+			times.text = "×"
+			size_row.add_child(times)
+	return {"block": block, "width": spins[0], "depth": spins[1]}
 
 
 func _build_drawer(title: String) -> void:

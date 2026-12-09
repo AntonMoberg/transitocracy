@@ -21,8 +21,9 @@ func _run() -> void:
 	var placed := 0
 	var snapped_to_district := 0
 	var reasons: Dictionary = {}
-	for template in Templates.TEMPLATES:
-		var placement: Dictionary = Templates.first_fit(region, city, template.id, center, 4.0)
+	for template_id in Templates.PRESETS:
+		var template: Dictionary = Templates.by_id(template_id)
+		var placement: Dictionary = Templates.first_fit(region, city, template_id, center, 4.0)
 		if placement.is_empty():
 			reasons["no spot"] = int(reasons.get("no spot", 0)) + 1
 			continue
@@ -40,9 +41,9 @@ func _run() -> void:
 		if absf(Geography.polygon_area(district.street_layout.polygon) - Geography.polygon_area(polygon)) > 0.002:
 			errors.append("%s: the district's outline is not the template's" % template.id)
 		print("placed %s: %d blocks, %d streets, snapped to %s" % [template.id, district.street_layout.blocks.size(), district.street_layout.edges.size(), placement.snapped])
-	print("placed %d of %d templates, %d snapped to a district; refused: %s" % [placed, Templates.TEMPLATES.size(), snapped_to_district, reasons])
-	if placed < Templates.TEMPLATES.size() - 3:
-		errors.append("Only %d of %d templates could be placed" % [placed, Templates.TEMPLATES.size()])
+	print("placed %d of %d templates, %d snapped to a district; refused: %s" % [placed, Templates.PRESETS.size(), snapped_to_district, reasons])
+	if placed < Templates.PRESETS.size() - 3:
+		errors.append("Only %d of %d templates could be placed" % [placed, Templates.PRESETS.size()])
 	if snapped_to_district == 0:
 		errors.append("No placement snapped to a district's edge")
 	# Every placed district joins the town's roads once its first step opens.
