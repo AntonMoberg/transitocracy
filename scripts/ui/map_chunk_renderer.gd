@@ -337,7 +337,7 @@ func _capture_neighborhood(neighborhood) -> bool:
 			neighborhood_part+=1
 			var building:Dictionary=neighborhood.buildings[building_id]
 			if building.state!="Planned":
-				snapshot.features.append({"identity":"building:"+building.id,"kind":"building_inventory","layer":"buildings","points":building.parcel,"footprints":building.footprints.duplicate(),"constructing":building.state=="Constructing","color":map.urban_layer.ZoneColors[building.zone],"min_ppk":100.0})
+				snapshot.features.append({"identity":"building:"+building.id,"kind":"building_inventory","layer":"buildings","points":building.parcel,"apron":building.get("apron",[]).duplicate(),"footprints":building.footprints.duplicate(),"constructing":building.state=="Constructing","color":map.urban_layer.ZoneColors[building.zone],"min_ppk":100.0})
 				var parcel:PackedVector2Array=building.parcel.duplicate()
 				parcel.append(parcel[0])
 				snapshot.features.append({"identity":"parcel:"+building.id,"kind":"line","layer":"street_details","points":parcel,"meters":.10,"pixels":.6,"slot":-9,"min_ppk":500.0})

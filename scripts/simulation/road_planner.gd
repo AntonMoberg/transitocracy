@@ -92,7 +92,7 @@ static func widen_preview(region, link_id: int, day_key: int) -> Dictionary:
 	var link = region.road_links[index]
 	if link.managed_neighborhood_id >= 0:
 		return {"ok": false, "reason": "This street is managed by its neighborhood development plan."}
-	var maximum := 5 if link.road_class == RoadLinkData.HIGHWAY else 3
+	var maximum: int = preload("res://scripts/simulation/street_cross_section.gd").max_lanes(link.road_class)
 	if link.lanes_per_direction >= maximum:
 		return {"ok": false, "reason": "This road is already at its lane limit."}
 	for project in region.road_projects:

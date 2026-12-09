@@ -1,7 +1,9 @@
 extends RefCounted
 
 const StreetLayoutOps = preload("res://scripts/simulation/street_layout_ops.gd")
-const ARTERIAL_WIDTH_KM = 0.024
+## An arterial's land: three lanes each way with parking and sidewalks
+## (StreetCrossSection at its lane limit).
+const ARTERIAL_WIDTH_KM = 0.029
 const HIGHWAY_WIDTH_KM = 0.050
 const LAND_COST_PER_HA = 150000.0
 const SITE_COST_PER_HA = 25000.0

@@ -1518,8 +1518,14 @@ func _build_details(neighborhood_id: int, deadline: int) -> bool:
 			_fan(yards, lot, 0.07, YARD_COLOR)
 		else:
 			_flat_polygon(yards, lot, 0.07, YARD_COLOR)
+		# The front kept for widening the street: paved like the sidewalk.
+		for apron in record.get("apron", []):
+			if _convex(apron):
+				_fan(yards, apron, 0.075, SIDEWALK_COLOR)
+			else:
+				_flat_polygon(yards, apron, 0.075, SIDEWALK_COLOR)
 		if full:
-			_lot_fence(fences, streets, job["fenced"], lot)
+			_lot_fence(fences, streets, job["fenced"], lot, record.get("apron", []))
 		if full and record.zone == "Residential":
 			_yard_trees(trees, index, streets, lot, record.footprints, hash(record.id))
 	job["cursor"] = cursor
@@ -1643,7 +1649,10 @@ func _try_tree(batch: Batch, index: TreeIndex, streets: StreetIndex, at: Vector2
 ## Lot lines as low fences: thin lines seen from above, fences in 3D. Each
 ## line is drawn once for the two lots it divides, and not where it runs
 ## out over a street or its sidewalk (lots reach the street's centre line).
-func _lot_fence(batch: Batch, streets: StreetIndex, fenced: Dictionary, lot: PackedVector2Array) -> void:
+func _lot_fence(batch: Batch, streets: StreetIndex, fenced: Dictionary, lot: PackedVector2Array, apron: Array = []) -> void:
+	var lot_center := Vector2.ZERO
+	for point in lot:
+		lot_center += point / float(lot.size())
 	for corner in range(lot.size()):
 		var a: Vector2 = lot[corner]
 		var b: Vector2 = lot[(corner + 1) % lot.size()]
@@ -1660,7 +1669,11 @@ func _lot_fence(batch: Batch, streets: StreetIndex, fenced: Dictionary, lot: Pac
 		var steps: int = ceili(length / FENCE_STEP_KM)
 		var start := -1
 		for step in range(steps + 1):
-			var inside: bool = step < steps and streets.clearance(a.lerp(b, (float(step) + 0.5) / float(steps))) > 0.0005
+			var middle: Vector2 = a.lerp(b, (float(step) + 0.5) / float(steps))
+			# Not across the paved front kept for widening the street (tested
+			# just inside the lot: its sides are the front's edges too).
+			var probe: Vector2 = middle + (lot_center - middle).normalized() * 0.0005
+			var inside: bool = step < steps and streets.clearance(middle) > 0.0005 and not apron.any(func(paved: PackedVector2Array) -> bool: return Geometry2D.is_point_in_polygon(probe, paved))
 			if inside and start < 0:
 				start = step
 			elif not inside and start >= 0:

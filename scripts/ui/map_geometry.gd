@@ -10,6 +10,7 @@ const MAX_VERTICES = 12288
 ## Lawn colour of the lots (yards) under buildings.
 ## Alpha stays under 0.9: the map shader greys building colours above it.
 const YARD_COLOR := Color("d9e6c8", .85)
+const SIDEWALK_COLOR := Color("f4f3ef")
 
 static func building_parts(feature:Dictionary) -> Array:
 	var parts:Array=[]
@@ -18,6 +19,11 @@ static func building_parts(feature:Dictionary) -> Array:
 		# The lot is drawn first, so yards show around the building.
 		var indices:=_local_triangulation(lot)
 		if not indices.is_empty(): parts.append({"polygon":lot,"indices":indices,"color":YARD_COLOR})
+	# The front of the lot kept for widening the street is paved like the
+	# sidewalk it adjoins.
+	for apron in feature.get("apron",[]):
+		var apron_indices:=_local_triangulation(apron)
+		if not apron_indices.is_empty(): parts.append({"polygon":apron,"indices":apron_indices,"color":SIDEWALK_COLOR})
 	for polygon in feature.footprints:
 		parts.append({"polygon":polygon,"indices":_local_triangulation(polygon),"color":Color("cdd1dc",.85)})
 		for inset in Geometry2D.offset_polygon(polygon,-.00018):

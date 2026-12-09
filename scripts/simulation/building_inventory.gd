@@ -80,7 +80,9 @@ static func masks_for(region,layout,road_index:Dictionary={}) -> Array:
 		masks.append_array(Section.exclusion(path,layout.classes[edge_id]))
 	for reservation in region.road_reservations:
 		if reservation.bounds.intersects(extent):
-			for mask in reservation.get("clearance_masks",reservation.masks):
+			# The road's land (wide enough for its most lanes), not the
+			# building-site clearance used when a new road is cut through.
+			for mask in reservation.masks:
 				var bounds:=Geography._bounds(mask)
 				if not bounds.intersects(extent): continue
 				# A reservation may describe hundreds of kilometres of road.
@@ -236,7 +238,7 @@ static func generate(n,terrain=null,masks:Array=[],shares:Dictionary={},densitie
 						nearest=distance
 						# Built when both its block and the street it faces are open.
 						phase=maxi(int(block.phase),edge.phase)
-			result.append({"id":identity,"block_id":block_id,"parcel":parcel.polygon,"footprints":pieces,"type":spec.type,"zone":zone,"level":spec.level,"built_day":-1,"floors":spec.floors,"housing":homes,"jobs":jobs,"occupied_homes":0,"occupied_jobs":0,"phase":phase,"days":spec.days,"state":"Planned","completion_day":-1})
+			result.append({"id":identity,"block_id":block_id,"parcel":parcel.polygon,"apron":parcel.get("apron",[]),"footprints":pieces,"type":spec.type,"zone":zone,"level":spec.level,"built_day":-1,"floors":spec.floors,"housing":homes,"jobs":jobs,"occupied_homes":0,"occupied_jobs":0,"phase":phase,"days":spec.days,"state":"Planned","completion_day":-1})
 			frontage_us+=Time.get_ticks_usec()-part_started
 	timings["parcels"]=parcels_us
 	timings["clearance"]=clearance_us

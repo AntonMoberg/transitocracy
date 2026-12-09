@@ -24,6 +24,7 @@ static func parcels(block: Dictionary, zone: String, density: int, character: St
 	var polygon: PackedVector2Array = kerb_polygon(block)
 	if polygon.size() < 3:
 		return result
+	var bands: Array[PackedVector2Array] = reserve_bands(block, polygon)
 	var axis: Vector2 = polygon[1] - polygon[0]
 	for index in range(1, polygon.size()):
 		var side: Vector2 = polygon[(index + 1) % polygon.size()] - polygon[index]
@@ -50,8 +51,11 @@ static func parcels(block: Dictionary, zone: String, density: int, character: St
 		var rect: Rect2 = lot_spec[0]
 		var facing: int = lot_spec[1]
 		var front: Vector2 = _lot_to_block(rect, facing, Vector2((rect.size.x if facing < 2 else rect.size.y) * 0.5, 0.0))
-		if _front_street_km(block, outline, origin + axis * front.x + normal * front.y) < 0.0:
+		var front_point: Vector2 = origin + axis * front.x + normal * front.y
+		if _front_street_km(block, outline, front_point) < 0.0:
 			continue
+		# Behind the street's widening reserve, and a step more.
+		var reserve: float = _front_reserve_km(block, outline, front_point)
 		var strip := PackedVector2Array([
 			origin + axis * rect.position.x + normal * rect.position.y,
 			origin + axis * rect.end.x + normal * rect.position.y,
@@ -71,7 +75,7 @@ static func parcels(block: Dictionary, zone: String, density: int, character: St
 		var width: float = rect.size.x if facing < 2 else rect.size.y
 		var deep: float = rect.size.y if facing < 2 else rect.size.x
 		# Setbacks are from the kerb, where the lot starts.
-		var footprint: Rect2 = _footprint(zone, profile, density, width, deep, margins, rng)
+		var footprint: Rect2 = _footprint(zone, profile, density, width, deep, Vector3(maxf(margins.x, reserve + HOUSE_STEP_KM), margins.y, margins.z), rng)
 		if facing >= 2 and zone not in ["Commercial", "Mixed"]:
 			# A house at the block's end: a wide lot, a house of ordinary
 			# width in its middle.
@@ -96,9 +100,26 @@ static func parcels(block: Dictionary, zone: String, density: int, character: St
 					var local: Vector2 = _lot_to_block(rect, facing, corner)
 					envelope.append(origin + axis * local.x + normal * local.y)
 				for piece in Geometry2D.intersect_polygons(lot, envelope):
-					if piece.size() >= 3 and Geography.polygon_area(piece) >= 0.000012 and (terrain == null or terrain.footprint_buildable(piece)):
-						footprints.append(piece)
-		result.append({"polygon": lot, "buildings": footprints})
+					# Houses keep off the widening reserve, also along a
+					# corner lot's side street.
+					var parts: Array = [piece]
+					for band in bands:
+						var next: Array = []
+						for part in parts:
+							for cut in Geometry2D.clip_polygons(part, band):
+								if Geometry2D.is_polygon_clockwise(cut) != Geometry2D.is_polygon_clockwise(part):
+									continue
+								next.append(cut)
+						parts = next
+					for part in parts:
+						if part.size() >= 3 and Geography.polygon_area(part) >= 0.000012 and (terrain == null or terrain.footprint_buildable(part)):
+							footprints.append(part)
+		var apron: Array = []
+		for band in bands:
+			for piece in Geometry2D.intersect_polygons(lot, band):
+				if piece.size() >= 3:
+					apron.append(piece)
+		result.append({"polygon": lot, "buildings": footprints, "apron": apron})
 	return result
 
 
@@ -138,8 +159,42 @@ static func kerb_polygon(block: Dictionary) -> PackedVector2Array:
 	return result
 
 
+## Land behind the sidewalks kept for widening (block["reserves"]): strips
+## along the block's fronted sides, from the back of the sidewalk inward,
+## clipped to the land behind the kerbs. Paved like the sidewalk; houses
+## stand behind it.
+static func reserve_bands(block: Dictionary, kerb: PackedVector2Array) -> Array[PackedVector2Array]:
+	var result: Array[PackedVector2Array] = []
+	var polygon: PackedVector2Array = block["polygon"]
+	var fronts: PackedByteArray = block.get("fronts", PackedByteArray())
+	var reserves: PackedFloat32Array = block.get("reserves", PackedFloat32Array())
+	if kerb.size() < 3 or fronts.size() != polygon.size() or reserves.size() != polygon.size():
+		return result
+	for index in range(polygon.size()):
+		var reserve: float = float(reserves[index]) * 0.001
+		if fronts[index] == 0 or reserve <= 0.0:
+			continue
+		var half: float = float(fronts[index]) * 0.001
+		var a: Vector2 = polygon[index]
+		var b: Vector2 = polygon[(index + 1) % polygon.size()]
+		if a.distance_to(b) < 0.0005:
+			continue
+		var along: Vector2 = (b - a).normalized()
+		var inward: Vector2 = along.orthogonal()
+		if not Geometry2D.is_point_in_polygon((a + b) * 0.5 + inward * 0.0005, polygon):
+			inward = -inward
+		var reach: float = half + reserve
+		var strip := PackedVector2Array([a - along * reach, b + along * reach, b + along * reach + inward * reach, a - along * reach + inward * reach])
+		for piece in Geometry2D.intersect_polygons(kerb, strip):
+			if piece.size() >= 3 and absf(Geography.polygon_area(piece)) > 0.0000005:
+				result.append(piece)
+	return result
+
+
 ## A house at a block's end is at most this many lot widths wide.
 const END_HOUSE_WIDTHS := 1.6
+## How far a house stands behind its street's widening reserve.
+const HOUSE_STEP_KM := 0.0015
 
 ## How close a street must run to a block side for lots to front it.
 const FRONT_KM := 0.015
@@ -148,22 +203,28 @@ const FRONT_KM := 0.015
 ## Marks, per block, which sides of its polygon have a street:
 ## block["fronts"][i] is the half-width in metres (kerb to centre, sidewalk
 ## included) of the street along the side from vertex i, or 0 for none.
-## Streets are the layout's open edges and `roads` ([polyline, half-width m],
-## such as the arterials around the district). Lots only front marked sides,
+## block["reserves"][i] is the land (m) that street keeps behind its sidewalk
+## for widening (StreetCrossSection.widening): lots run to the sidewalk, houses
+## stand behind the reserve. Streets are the layout's open edges and `roads`
+## ([polyline, half-width m, reserve m], such as the arterials around the
+## district). Lots only front marked sides,
 ## so a side on water or open land gets none, and houses stand back from the
 ## kerb, not from the street's centre line.
 static func mark_fronts(layout, roads: Array = []) -> void:
 	var lines: Array = []
 	var halves: Array = []
+	var spares: Array = []
 	for edge_id in range(layout.edges.size()):
 		if layout.closed_edges.has(edge_id):
 			continue
 		var edge: Vector2 = layout.edges[edge_id]
 		lines.append(layout.edge_paths.get(edge_id, PackedVector2Array([layout.nodes[int(edge.x)], layout.nodes[int(edge.y)]])))
 		halves.append(half_width_m(layout.classes[edge_id], 1))
+		spares.append(Section.widening(layout.classes[edge_id], 1))
 	for road in roads:
 		lines.append(road[0])
 		halves.append(float(road[1]))
+		spares.append(float(road[2]) if road.size() > 2 else Section.widening("Local", 1))
 	var boxes: Array[Rect2] = []
 	for points in lines:
 		boxes.append(Geography._bounds(points).grow(FRONT_KM))
@@ -172,25 +233,33 @@ static func mark_fronts(layout, roads: Array = []) -> void:
 		var polygon: PackedVector2Array = block["polygon"]
 		var fronts := PackedByteArray()
 		fronts.resize(polygon.size())
+		var reserves := PackedFloat32Array()
+		reserves.resize(polygon.size())
 		var nearby: Array = []
 		var nearby_halves: Array = []
+		var nearby_spares: Array = []
 		var block_box: Rect2 = Geography._bounds(polygon)
 		for index in range(lines.size()):
 			if boxes[index].intersects(block_box):
 				nearby.append(lines[index])
 				nearby_halves.append(halves[index])
+				nearby_spares.append(spares[index])
 		for index in range(polygon.size()):
 			var a: Vector2 = polygon[index]
 			var b: Vector2 = polygon[(index + 1) % polygon.size()]
 			var hits := 0
 			var half := 0.0
+			var spare := 0.0
 			for share in [0.25, 0.5, 0.75]:
 				var line: int = _near_line(a.lerp(b, share), nearby)
 				if line >= 0:
 					hits += 1
 					half = maxf(half, float(nearby_halves[line]))
+					spare = maxf(spare, float(nearby_spares[line]))
 			fronts[index] = clampi(ceili(half), 1, 255) if hits >= 2 else 0
+			reserves[index] = spare if hits >= 2 else 0.0
 		block["fronts"] = fronts
+		block["reserves"] = reserves
 		layout.blocks[block_id] = block
 
 
@@ -214,6 +283,21 @@ static func _near_line(point: Vector2, lines: Array) -> int:
 ## the half-width (km) of the street along the block side nearest to it, or
 ## -1 when that side has no street. Blocks without marks (made before
 ## marking) front a local street on every side.
+## The widening reserve (km) of the block side nearest `point`.
+static func _front_reserve_km(block: Dictionary, polygon: PackedVector2Array, point: Vector2) -> float:
+	var reserves: PackedFloat32Array = block.get("reserves", PackedFloat32Array())
+	if reserves.size() != polygon.size():
+		return 0.0
+	var best := INF
+	var side := 0
+	for index in range(polygon.size()):
+		var distance: float = point.distance_to(Geometry2D.get_closest_point_to_segment(point, polygon[index], polygon[(index + 1) % polygon.size()]))
+		if distance < best:
+			best = distance
+			side = index
+	return float(reserves[side]) * 0.001
+
+
 static func _front_street_km(block: Dictionary, polygon: PackedVector2Array, point: Vector2) -> float:
 	var fronts: PackedByteArray = block.get("fronts", PackedByteArray())
 	if fronts.size() != polygon.size():

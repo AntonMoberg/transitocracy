@@ -22,6 +22,16 @@ static func carriageway(road_class:String, lanes:int=1) -> float:
 static func travelway(road_class:String, lanes:int=1) -> float:
 	return lanes*2.0*(HIGHWAY_LANE_M if road_class=="Highway" else LANE_M)+(3.0 if road_class=="Highway" else .7)
 
+## Most lanes each way a road may be widened to (RoadPlanner.widen_preview).
+static func max_lanes(road_class:String) -> int:
+	return 5 if road_class=="Highway" else 3
+
+
+## Land a street keeps beside it for widening, each side, in metres: the
+## lanes it may still gain. Lots run to the sidewalk; houses stand behind this.
+static func widening(road_class:String, lanes:int=1) -> float:
+	return maxf(0.0,float(max_lanes(road_class)-lanes))*(HIGHWAY_LANE_M if road_class=="Highway" else LANE_M)
+
 static func sidewalk(road_class:String) -> float:
 	return 0.0 if road_class=="Highway" else 2.0
 
