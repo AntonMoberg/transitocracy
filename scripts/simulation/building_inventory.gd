@@ -304,17 +304,6 @@ static func rebuild(region,n,initial:bool=false,preserve_completed:bool=false,ti
 	started=Time.get_ticks_usec()
 	var next:=generate(n,region.terrain,masks,{},{},timings)
 	timings["building_generate"]=Time.get_ticks_usec()-started
-	# A ribbon house (G6) built beside a road before the district reached it
-	# keeps its lot: the district's lots on it are left out.
-	var ribbons:Array=[]
-	var ribbon_bounds:Array=[]
-	var reach:Rect2=n.street_layout.bounds.grow(.05)
-	for other in region.neighborhoods:
-		for house in other.buildings:
-			if house.get("ribbon",false) and Geography._bounds(house.parcel).intersects(reach):
-				ribbons.append(house.parcel); ribbon_bounds.append(Geography._bounds(house.parcel))
-	if not ribbons.is_empty():
-		next=next.filter(func(candidate):return not overlaps(candidate.parcel,ribbons,ribbon_bounds))
 	for b in next:
 		if old.has(b.id):
 			var previous:Dictionary=old[b.id]
@@ -329,10 +318,6 @@ static func rebuild(region,n,initial:bool=false,preserve_completed:bool=false,ti
 	var next_ids:Dictionary={}
 	for b in next: next_ids[b.id]=true
 	for b in n.buildings:
-		# Ribbon houses (G6) stand beside country roads, outside every block.
-		if b.get("ribbon",false):
-			if not b.footprints.any(func(polygon):return overlaps(polygon,masks,mask_bounds)): next.append(b)
-			continue
 		if next_ids.has(b.id) or b.state!="Complete" or b.block_id>=n.street_layout.blocks.size(): continue
 		if n.street_layout.blocks[b.block_id].get("demolished",false) or n.street_layout.blocks[b.block_id].park: continue
 		var safe:=true
@@ -488,7 +473,7 @@ static func densify(region,n,allowance:float) -> float:
 	var any_policy:bool=not region.growth_policies.is_empty()
 	var options:Array=[]
 	for b in n.buildings:
-		if b.state!="Complete" or b.has("upgrade_day") or b.get("ribbon",false): continue
+		if b.state!="Complete" or b.has("upgrade_day"): continue
 		if int(b.get("built_day",-1))>=0 and region.current_day_key-int(b.built_day)<MIN_AGE_DAYS: continue
 		var center:=Geography._bounds(b.parcel).get_center()
 		var factors:Dictionary=LandValue.sample(region,n.city_id,center)

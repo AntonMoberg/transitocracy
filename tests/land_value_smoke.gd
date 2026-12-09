@@ -39,8 +39,12 @@ func _run() -> void:
 		errors.append("Rebuilding after a road change took %.0f ms" % rebuild_ms)
 	# A loop of arterials on open land grows a district.
 	var frame: Rect2 = InfillTest.frame_open_land(region, city, 0, 1.6)
-	var flow = built.flow
-	var state = built.traffic_state
+	# Towns do not start districts by themselves: place one in the loop.
+	if InfillTest.place_district(region, city, frame) == null:
+		return _finish(["No district could be placed inside the loop"])
+	var rebuilt: Dictionary = InfillTest.rebuild(region, built.traffic_state)
+	var flow = rebuilt.flow
+	var state = rebuilt.traffic_state
 	var district = null
 	for day in range(40):
 		var result: Dictionary = DayCalculator.advance_day(region, region.current_day_key + 1, flow, state)

@@ -9,6 +9,8 @@ extends RefCounted
 const LandValue = preload("res://scripts/simulation/land_value.gd")
 const Policies = preload("res://scripts/simulation/growth_policies.gd")
 
+## Whether towns start districts on land enclosed by roads by themselves.
+const AUTO_DISTRICTS = false
 const MAX_ACTIVE_PER_CITY = 2
 ## A city has demand while fewer than this share of homes or jobs are empty.
 const VACANCY_TRIGGER = 0.12
@@ -44,7 +46,11 @@ static func describe(region, candidate: Dictionary) -> String:
 
 ## Start growing on the best site of each town with demand. Returns true
 ## when a district was started; its city is added to changed_city_ids.
+## With placed districts (DistrictTemplates) the player decides where new
+## districts go, so towns no longer start any by themselves.
 static func advance_day(region, _day_key: int, changed_city_ids: Array[int]) -> bool:
+	if not AUTO_DISTRICTS:
+		return false
 	var by_city: Dictionary = {}
 	for candidate in region.development_candidates:
 		if int(candidate["neighborhood_id"]) >= 0 or not candidate.has("area_piece") or int(candidate["frontage_link_id"]) < 0:

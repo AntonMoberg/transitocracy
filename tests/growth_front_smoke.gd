@@ -29,8 +29,12 @@ func _run() -> void:
 	# The district inside the loop: the strip between the town's square
 	# frame and the loop also grows, from both roads at once.
 	var frame: Rect2 = InfillTest.frame_open_land(region, city, 0, 1.6)
-	var flow = built.flow
-	var state = built.traffic_state
+	# Towns do not start districts by themselves: place one in the loop.
+	if InfillTest.place_district(region, city, frame) == null:
+		return _finish(["No district could be placed inside the loop"])
+	var rebuilt: Dictionary = InfillTest.rebuild(region, built.traffic_state)
+	var flow = rebuilt.flow
+	var state = rebuilt.traffic_state
 	var district = null
 	var openings: Array = [] # [day, completed step, open blocks]
 	var start_day := -1

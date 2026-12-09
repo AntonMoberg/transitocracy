@@ -1,7 +1,7 @@
 extends SceneTree
-## Draw an arterial loop beside a town: the enclosed land becomes a
-## development area split into growth sites, and the town starts growing on
-## one by itself the next day it has demand (GrowthDirector, G4).
+## Draw an arterial loop beside a town and place a district inside it
+## (DistrictTemplates): it grows step by step by itself, and the town starts
+## no district on its own.
 
 const Setup = preload("res://scripts/simulation/region_setup.gd")
 const Planner = preload("res://scripts/simulation/development_planner.gd")
@@ -24,9 +24,6 @@ func _run() -> void:
 	var region = built["region"]
 	if not built["errors"].is_empty():
 		return _fail("Starting region is invalid: %s" % built["errors"])
-	for candidate in region.development_candidates:
-		if candidate.has("urban_sector"):
-			return _fail("Old sector proposals are still generated")
 	var city: int = region.start_city_id
 	var town: Rect2 = _built_bounds(region, city)
 	var frame := Rect2()
@@ -35,60 +32,67 @@ func _run() -> void:
 		if _dry(region, frame):
 			break
 	_draw_loop(region, frame)
-	var started_ms: int = Time.get_ticks_msec()
 	Planner.refresh_candidates(region)
-	print("Refreshing suggestions for every city took %d ms" % (Time.get_ticks_msec() - started_ms))
-	var area_found := false
-	for area in Areas.compute(region, city):
-		if area["qualifies"] and frame.grow(0.1).encloses(Rect2(area["polygon"][0], Vector2.ZERO)):
-			area_found = true
-			print("Enclosed area: %.2f km², %.0f%% enclosed" % [area["area_km2"], area["enclosure"] * 100.0])
-	if not area_found:
-		return _fail("The arterial loop did not create a development area")
-	var inside: Array[Dictionary] = []
-	for candidate in region.development_candidates:
-		if candidate.has("area_piece") and frame.grow(0.1).has_point(candidate["center_km"]):
-			inside.append(candidate)
-	if inside.is_empty():
-		return _fail("No district was suggested inside the new frame")
-	print("Growth sites inside the frame: %d; first: %s" % [inside.size(), Growth.describe(region, inside[0])])
-	# Make room for demand and money.
 	_fill_city(region, city)
-	var world = region
-	region = Snapshot.copy_region(world)
 	region.dev_mode = true
-	var today: int = region.current_day_key
+	# Towns no longer start districts by themselves: the player places them.
 	var before: int = region.neighborhoods.size()
 	var changed: Array[int] = []
-	if not Growth.advance_day(region, today + 1, changed) or region.neighborhoods.size() <= before:
-		return _fail("No district started the next day with demand")
-	Planner.refresh_candidates(region, changed)
-	for day in range(2, 8):
-		changed.clear()
-		if Growth.advance_day(region, today + day, changed):
-			Planner.refresh_candidates(region, changed)
-	# Other suggestions in town may start too; one must be the framed land.
-	var district = null
-	for candidate in region.neighborhoods.slice(before):
-		if frame.grow(0.1).has_point(candidate.position_km):
-			district = candidate
-	if district == null or district.development_plan == null:
-		return _fail("The started district is not a growing district inside the frame")
-	if Growth._active_projects(region, city) > Growth.MAX_ACTIVE_PER_CITY:
-		return _fail("More districts under construction than allowed")
-	print("Started %d district(s) inside the frame" % (region.neighborhoods.size() - before))
-	# The daily simulation step starts growth by itself.
-	world.dev_mode = true
-	var count: int = world.neighborhoods.size()
-	var day_result: Dictionary = DayCalculator.advance_day(world, world.current_day_key + 1, built["flow"], built["traffic_state"])
-	world = day_result.get("region", world)
-	if world.neighborhoods.size() <= count:
-		return _fail("The daily step did not start growing")
-	if not world.validation_errors().is_empty():
-		return _fail("The region is invalid after a simulated day: %s" % world.validation_errors())
-	print("The daily step started %d district(s)" % (world.neighborhoods.size() - count))
-	print("Enclosed land becomes growth sites, and the town grows into them by itself.")
+	if Growth.advance_day(region, region.current_day_key + 1, changed) or region.neighborhoods.size() != before:
+		return _fail("A town started a district by itself")
+	var district = place_district(region, city, frame)
+	if district == null:
+		return _fail("No district could be placed inside the frame")
+	if district.development_plan == null or not district.development_plan.active:
+		return _fail("The placed district is not growing")
+	print("Placed %s: %d blocks, %d steps" % [district.name, district.street_layout.blocks.size(), district.street_layout.phase_count()])
+	# The daily simulation step grows it; no other district appears.
+	var count: int = region.neighborhoods.size()
+	var rebuilt: Dictionary = rebuild(region, built["traffic_state"])
+	var flow = rebuilt["flow"]
+	var state = rebuilt["traffic_state"]
+	for day in range(6):
+		var day_result: Dictionary = DayCalculator.advance_day(region, region.current_day_key + 1, flow, state)
+		region = day_result.get("region", region)
+		flow = day_result.get("flow", flow)
+		state = day_result.get("traffic_state", state)
+	if region.neighborhoods.size() != count:
+		return _fail("The daily step started a district by itself")
+	if not region.validation_errors().is_empty():
+		return _fail("The region is invalid after simulated days: %s" % region.validation_errors())
+	district = region.neighborhoods[district.id]
+	if district.development_plan.completed_phase < 1:
+		return _fail("The placed district did not open its first step in 6 days")
+	print("After 6 days it has opened %d of %d steps" % [district.development_plan.completed_phase, district.street_layout.phase_count()])
+	print("Placed districts grow; towns start none by themselves.")
 	quit(0)
+
+
+## Places a district snapped into the frame's first corner. Returns the new
+## district, or null.
+static func place_district(region, city_id: int, frame: Rect2, template_id: String = "rows_long"):
+	var Templates = load("res://scripts/simulation/district_templates.gd")
+	var size: Vector2 = Templates.size_km(Templates.by_id(template_id))
+	var was_dev: bool = region.dev_mode
+	region.dev_mode = true
+	for quarter in range(4):
+		var cursor: Vector2 = frame.position + Vector2(size.x, size.y) * 0.5 + Vector2(0.04, 0.04)
+		var placement: Dictionary = Templates.snap(region, city_id, template_id, cursor, quarter)
+		if not Templates.check(region, city_id, placement).is_empty():
+			continue
+		var outcome: Dictionary = Templates.apply(region, city_id, placement)
+		if outcome.get("ok", false):
+			region.dev_mode = was_dev
+			return region.neighborhoods[-1]
+	region.dev_mode = was_dev
+	return null
+
+
+## Access, trips and traffic for the region after a district was placed
+## outside the game's edit path: {flow, traffic_state}.
+static func rebuild(region, previous_state = null) -> Dictionary:
+	var cities: Array[int] = []
+	return load("res://scripts/simulation/road_rebuild.gd").build(region, previous_state, region.current_day_key * 86400, cities, null, false, true)
 
 
 static func _built_bounds(region, city_id: int) -> Rect2:

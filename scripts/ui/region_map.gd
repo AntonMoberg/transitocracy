@@ -9,6 +9,13 @@ var policy_placing := false
 var park_blocks:Array[Vector2i]=[]
 var park_dragging:=false
 var park_selecting:=true
+## Placing a predefined district (DistrictTemplates): the template id, or "".
+var district_placing:String=""
+## The ghost under the cursor: {polygon, streets, ok, reason}.
+var district_ghost:Dictionary={}
+signal district_hovered(world_position: Vector2)
+signal district_clicked(world_position: Vector2)
+signal district_turned
 
 signal neighborhood_selected(neighborhood_id: int)
 signal candidate_selected(candidate_id: int)
@@ -1105,8 +1112,9 @@ func _draw_dynamic_content(pen) -> void:
 		# Interactive suggestions use the live camera, like their hit tests.
 		# Keeping them in the band-scaled static bake can lose their coverage
 		# when switching modes or crossing a zoom band.
-		if park_mode.is_empty(): _draw_zoning_candidates(pen)
+		if park_mode.is_empty() and district_placing.is_empty(): _draw_zoning_candidates(pen)
 		_draw_park_selection(pen)
+		_draw_district_ghost(pen)
 	# Accessibility/desirability circles belong to trip analysis. The normal
 	# map shows the actual developed blocks and ordinary place labels.
 	if map_mode == "Trips":
@@ -3452,6 +3460,7 @@ func _zoom_at(screen_position: Vector2, factor: float) -> void:
 
 func _gui_input(event: InputEvent) -> void:
 	if _park_input(event): return
+	if _district_input(event): return
 	if event is InputEventMagnifyGesture:
 		_zoom_at(event.position, event.factor)
 		accept_event()
@@ -4043,3 +4052,36 @@ func _draw_park_selection(pen) -> void:
 		pen.draw_colored_polygon(polygon,Color("69bd89",.6))
 		polygon.append(polygon[0])
 		pen.draw_polyline(polygon,Color("24865e"),2.0,true)
+
+
+func set_district_placing(template_id:String) -> void:
+	district_placing=template_id
+	district_ghost.clear()
+	refresh_dynamic()
+
+## Left click places, right click turns; dragging with the middle button pans.
+func _district_input(event:InputEvent) -> bool:
+	if map_mode!="Zoning" or district_placing.is_empty(): return false
+	if event is InputEventMouseMotion:
+		if event.button_mask&MOUSE_BUTTON_MASK_MIDDLE or event.button_mask&MOUSE_BUTTON_MASK_LEFT:
+			return false
+		district_hovered.emit(_screen_to_world(event.position))
+		return false
+	if event is InputEventMouseButton and event.pressed:
+		if event.button_index==MOUSE_BUTTON_RIGHT:
+			district_turned.emit(); accept_event(); return true
+	if event is InputEventMouseButton and not event.pressed and event.button_index==MOUSE_BUTTON_LEFT and pointer_down and not pointer_dragged:
+		pointer_down=false
+		district_clicked.emit(_screen_to_world(event.position))
+		accept_event(); return true
+	return false
+
+func _draw_district_ghost(pen) -> void:
+	if district_placing.is_empty() or district_ghost.is_empty(): return
+	var ok:bool=district_ghost.get("ok",false)
+	var outline:=_screen_polyline(district_ghost.polygon)
+	pen.draw_colored_polygon(outline,Color("6fb7d6",.28) if ok else Color("e07a6a",.28))
+	for street in district_ghost.get("streets",[]):
+		pen.draw_polyline(_screen_polyline(street),Color("f4f1e8",.85),1.5,true)
+	outline.append(outline[0])
+	pen.draw_polyline(outline,Color("1f6f95") if ok else Color("a33a2c"),2.5,true)

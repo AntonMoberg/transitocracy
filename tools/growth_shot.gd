@@ -1,7 +1,8 @@
 extends SceneTree
 ## Plan of a start town after N days of growth, drawn headless: blocks by
 ## district (grown ones darker), streets on top. Arguments: -- seed=N
-## days=D. Saves user://growth_<seed>.png.
+## days=D place=P (P placed districts around the town, one per template in
+## turn). Saves user://growth_<seed>.png.
 
 const Setup = preload("res://scripts/simulation/region_setup.gd")
 const DayCalculator = preload("res://scripts/simulation/multiscale_day_calculator.gd")
@@ -16,15 +17,24 @@ func _initialize() -> void:
 func _run() -> void:
 	var seed_value := 7
 	var days := 120
+	var place := 0
 	for argument in OS.get_cmdline_user_args():
 		if argument.begins_with("seed="):
 			seed_value = int(argument.substr(5))
 		elif argument.begins_with("days="):
 			days = int(argument.substr(5))
+		elif argument.begins_with("place="):
+			place = int(argument.substr(6))
 	var built: Dictionary = Setup.build(seed_value, 0.1)
 	var region = built.region
 	var flow = built.flow
 	var state = built.traffic_state
+	if place > 0:
+		_place(region, place)
+		var cities: Array[int] = []
+		var rebuilt: Dictionary = load("res://scripts/simulation/road_rebuild.gd").build(region, state, region.current_day_key * 86400, cities, null, false, true)
+		flow = rebuilt.flow
+		state = rebuilt.traffic_state
 	for day in range(days):
 		var result: Dictionary = DayCalculator.advance_day(region, region.current_day_key + 1, flow, state)
 		region = result.region
@@ -90,3 +100,28 @@ func _line(image: Image, a: Vector2, b: Vector2, color: Color, width: int) -> vo
 				var y: int = roundi(p.y) + dy
 				if x >= 0 and y >= 0 and x < SIZE and y < SIZE:
 					image.set_pixel(x, y, color)
+
+
+## Places up to `count` districts around the start town, walking outwards.
+func _place(region, count: int) -> void:
+	var Templates = load("res://scripts/simulation/district_templates.gd")
+	var city: int = region.start_city_id
+	var center: Vector2 = region.cities[city].center_km
+	var placed := 0
+	var tried := 0
+	region.dev_mode = true
+	for ring in range(1, 12):
+		for step in range(16):
+			if placed >= count:
+				return
+			var template: Dictionary = Templates.TEMPLATES[tried % Templates.TEMPLATES.size()]
+			tried += 1
+			var cursor: Vector2 = center + Vector2.from_angle(TAU * float(step) / 16.0 + float(ring) * 0.4) * (0.35 * float(ring))
+			var placement: Dictionary = Templates.snap(region, city, template.id, cursor, step)
+			if not Templates.check(region, city, placement).is_empty():
+				continue
+			var outcome: Dictionary = Templates.apply(region, city, placement)
+			if outcome.get("ok", false):
+				placed += 1
+				print("placed %s, snapped to %s" % [template.id, placement.snapped])
+	print("placed %d of %d" % [placed, count])

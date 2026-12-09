@@ -94,7 +94,6 @@ static func advance_day(region) -> void:
 		FiscalCalculator.assess_homes(region)
 	refresh_desirability(region)
 	var budgets: Dictionary = preload("res://scripts/simulation/growth_director.gd").growth_budgets(region)
-	preload("res://scripts/simulation/ribbon_growth.gd").advance_day(region, budgets)
 	var growing: Dictionary = {}
 	var built_up: Dictionary = {}
 	for neighborhood in region.neighborhoods:

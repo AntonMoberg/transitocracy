@@ -24,6 +24,7 @@ const CompactHourPrecompute = preload("res://scripts/simulation/compact_hour_pre
 const RegionSetup = preload("res://scripts/simulation/region_setup.gd")
 const RoadRebuild = preload("res://scripts/simulation/road_rebuild.gd")
 const DevelopmentPlanner = preload("res://scripts/simulation/development_planner.gd")
+const DistrictTemplates = preload("res://scripts/simulation/district_templates.gd")
 const GrowthDirector = preload("res://scripts/simulation/growth_director.gd")
 const LandValue = preload("res://scripts/simulation/land_value.gd")
 const GrowthPolicies = preload("res://scripts/simulation/growth_policies.gd")
@@ -156,6 +157,11 @@ var park_preview_serial:=0
 var park_status:Label
 var park_apply:Button
 var park_tool_selector:OptionButton
+var district_template_input: OptionButton
+var district_place_button: Button
+var district_status: Label
+var district_quarter := 0
+var district_cursor := Vector2.INF
 var last_road_rebuild_publish_us:int=0
 var last_road_rebuild_stages_us:Dictionary={}
 var discard_road_rebuild: bool = false
@@ -209,7 +215,7 @@ var inspector_notice := ""
 var save_path: String = SaveGame.DEFAULT_PATH
 var road_build_button: Button
 var road_cancel_button: Button
-var zoning_tool_message: String = "Land enclosed by roads grows by itself, best land first. Click a growth site to see why."
+var zoning_tool_message: String = "Place districts from the list above. They fill in by themselves, a few blocks at a time, as the town has demand."
 var toll_forward_input: SpinBox
 var toll_reverse_input: SpinBox
 var toll_label: Label
@@ -445,6 +451,10 @@ func _input(event: InputEvent) -> void:
 				index = [KEY_KP_4, KEY_KP_5, KEY_KP_6, KEY_KP_7].find(key_event.keycode)
 			var view: String = InfoViews.VIEWS[index]
 			set_info_view("" if view == info_view else view)
+		KEY_R:
+			if map_view == null or map_view.district_placing.is_empty():
+				return
+			_turn_district()
 		KEY_V:
 			if levels.level() == "City" and region != null:
 				set_3d_view(not city_tilted)
@@ -748,9 +758,10 @@ func _build_interface() -> void:
 	zoning_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	zoning_status_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	zoning_controls.add_child(zoning_status_label)
+	_build_district_controls()
 	_build_park_controls()
 	review_queue_label = Label.new()
-	review_queue_label.text = "GROWTH · land enclosed by roads fills in by itself"
+	review_queue_label.text = "GROWTH · districts filling in"
 	review_queue_label.visible = false
 	hud.slots.Zoning.add_child(review_queue_label)
 	review_queue_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -906,6 +917,9 @@ func _choose_hud_tool(index: int) -> void:
 func _dismiss_hud() -> void:
 	if map_view != null and not map_view.flow_trace.is_empty():
 		clear_flow_trace()
+		return
+	if map_view!=null and not map_view.district_placing.is_empty():
+		district_place_button.button_pressed=false
 		return
 	if map_view!=null and not map_view.park_mode.is_empty():
 		if not map_view.park_blocks.is_empty():
@@ -2121,7 +2135,7 @@ func _show_candidate_inspector(reset_scroll: bool = true) -> void:
 		for zone in RegionData.ZONE_TYPES:
 			lines.append("%s: %d%%" % [zone, defaults["shares"][zone]])
 	lines.append("")
-	lines.append("The town grows here by itself when it has demand, best land first. Streets open a few blocks at a time; buildings grow taller as land gains value.")
+	lines.append("Place a district here to grow it. Streets open a few blocks at a time as the town has demand; buildings grow taller as land gains value.")
 	var previous_scroll: float = inspector.get_v_scroll_bar().value
 	inspector.text = "\n".join(lines)
 	if reset_scroll:
@@ -2131,6 +2145,8 @@ func _show_candidate_inspector(reset_scroll: bool = true) -> void:
 
 
 func _on_map_mode_selected(index: int) -> void:
+	if index!=2 and district_place_button!=null and district_place_button.button_pressed:
+		district_place_button.button_pressed=false
 	if index!=2 and map_view!=null and not map_view.park_mode.is_empty():
 		park_tool_selector.select(0)
 		_set_park_tool(0)
@@ -2159,7 +2175,7 @@ func _on_map_mode_selected(index: int) -> void:
 		zoning_controls.visible = false
 		map_view.set_selected_candidate(-1)
 	if index == 2:
-		zoning_tool_message = "Land enclosed by roads grows by itself, best land first. Click a growth site to see why."
+		zoning_tool_message = "Place districts from the list above. They fill in by themselves, a few blocks at a time, as the town has demand."
 	_refresh_inspector(false)
 	_update_road_status()
 
@@ -2494,6 +2510,8 @@ func _poll_road_rebuild() -> void:
 		if result.edit_kind=="join_city" and selected_jurisdiction_id >= 0:
 			_refresh_join_button(region.jurisdictions[selected_jurisdiction_id])
 			join_city_button.text = result.reason
+		if result.edit_kind=="place_district":
+			district_status.text=result.reason+"\n"+_district_hint()
 		if result.edit_kind=="parks":
 			_request_park_preview()
 			park_status.text=result.reason+"\nRefreshing park preview…"
@@ -2524,7 +2542,10 @@ func _poll_road_rebuild() -> void:
 			selected_road_link_id=-1
 			map_view.set_selected_road_link(-1)
 	var edit_kind: String = result.get("edit_kind","")
-	if edit_kind in ["road", "road_segments", "parks", "join_city"]:
+	if edit_kind == "place_district":
+		_update_district_ghost()
+		district_status.text = "District placed. Its streets open as the town grows." + "\n" + _district_hint()
+	if edit_kind in ["road", "road_segments", "parks", "join_city", "place_district"]:
 		undo_stack.push_region(_edit_label(result), old_data["region"], traffic_state.day_key)
 	if levels.area_id >= region.jurisdictions.size() or not levels.can_enter(levels.area_id) and levels.area_id != levels.home_area():
 		levels.reset()
@@ -2603,7 +2624,7 @@ func _refresh_review_queue() -> void:
 	review_queue.clear()
 	review_queue_keys.clear()
 	var city_filter: int = region.city_jurisdiction_ids.find(selected_jurisdiction_id)
-	review_queue_label.text = "GROWTH · land enclosed by roads fills in by itself (%s)" % ("this city" if city_filter >= 0 else "top 80; select a city for more")
+	review_queue_label.text = "GROWTH · districts filling in (%s)" % ("this city" if city_filter >= 0 else "top 80; select a city for more")
 	for candidate in region.development_candidates:
 		if int(candidate["neighborhood_id"]) >= 0 or not candidate.has("area_piece"):
 			continue
@@ -2756,6 +2777,93 @@ func _poll_development_job() -> void:
 		map_view.queue_redraw()
 
 
+# --- Placed districts ------------------------------------------------------------
+
+func _build_district_controls() -> void:
+	var heading := Label.new()
+	heading.text = "DISTRICTS · place a planned district"
+	hud.slots.Zoning.add_child(heading)
+	var row := HBoxContainer.new()
+	hud.slots.Zoning.add_child(row)
+	district_template_input = OptionButton.new()
+	for template in DistrictTemplates.TEMPLATES:
+		var size: Vector2 = DistrictTemplates.size_km(template) * 1000.0
+		district_template_input.add_item("%s  (%d×%d m)" % [template.name, roundi(size.x), roundi(size.y)])
+	district_template_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	district_template_input.item_selected.connect(func(_index: int) -> void:
+		if district_place_button.button_pressed:
+			map_view.set_district_placing(_district_template_id())
+			_update_district_ghost())
+	row.add_child(district_template_input)
+	district_place_button = Button.new()
+	district_place_button.text = "Place"
+	district_place_button.toggle_mode = true
+	district_place_button.toggled.connect(func(on: bool) -> void:
+		if on:
+			park_tool_selector.select(0)
+			_set_park_tool(0)
+		map_view.set_district_placing(_district_template_id() if on else "")
+		district_status.visible = on
+		district_status.text = _district_hint())
+	row.add_child(district_place_button)
+	district_status = Label.new()
+	district_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	district_status.visible = false
+	hud.slots.Zoning.add_child(district_status)
+	map_view.district_hovered.connect(func(point: Vector2) -> void:
+		district_cursor = point
+		_update_district_ghost())
+	map_view.district_turned.connect(_turn_district)
+	map_view.district_clicked.connect(_place_district)
+
+
+func _district_template_id() -> String:
+	return DistrictTemplates.TEMPLATES[maxi(0, district_template_input.selected)].id
+
+
+func _district_hint() -> String:
+	return "Click to place  •  R or right-click turns it  •  Esc stops\nIt snaps to nearby districts and main roads, and needs an arterial or collector along one side."
+
+
+func _turn_district() -> void:
+	district_quarter = (district_quarter + 1) % 4
+	_update_district_ghost()
+
+
+func _district_city(point: Vector2) -> int:
+	var city_id: int = region.city_id_at_point(point)
+	return city_id if city_id >= 0 else region.start_city_id
+
+
+func _update_district_ghost() -> void:
+	if region == null or map_view.district_placing.is_empty() or district_cursor == Vector2.INF:
+		return
+	var city_id: int = _district_city(district_cursor)
+	var placement: Dictionary = DistrictTemplates.snap(region, city_id, map_view.district_placing, district_cursor, district_quarter)
+	if placement.is_empty():
+		return
+	var reason: String = DistrictTemplates.check(region, city_id, placement)
+	map_view.district_ghost = {"placement": placement, "city_id": city_id, "polygon": DistrictTemplates.outline(placement), "streets": DistrictTemplates.preview_streets(placement), "ok": reason.is_empty(), "reason": reason}
+	var snapped: Array = placement.get("snapped", [])
+	var to: String = "" if snapped.is_empty() else "  •  Snapped to " + " and ".join(snapped.map(func(kind): return "a district" if kind == "district" else "a main road"))
+	if road_rebuild_thread == null:
+		district_status.text = (reason if not reason.is_empty() else "Click to place") + to + "\n" + _district_hint()
+	map_view.refresh_dynamic()
+
+
+func _place_district(point: Vector2) -> void:
+	district_cursor = point
+	_update_district_ghost()
+	var ghost: Dictionary = map_view.district_ghost
+	if ghost.is_empty() or not ghost.ok:
+		return
+	if _region_snapshot_busy():
+		district_status.text = "Still building the last change…"
+		return
+	district_status.text = "Laying out the district's streets…"
+	_start_region_edit({"kind": "place_district", "city_id": ghost.city_id, "placement": ghost.placement})
+
+
 func _build_park_controls() -> void:
 	park_tool_selector=OptionButton.new()
 	for title in ["Development districts","Create park","Return park to zoning"]: park_tool_selector.add_item(title)
@@ -2795,6 +2903,8 @@ func _show_park_preview() -> void:
 	park_status.tooltip_text="Parks provide up to +8 desirability within 500 m.\nInterior local streets close; perimeter, collector and arterial roads remain.\nCreation costs $100,000/ha plus clearing and displacement.\nPark upkeep is $50/ha/day; closed streets stop incurring upkeep.\nReturning a park to zoning restores its local streets and enables future construction, with no refund or immediate occupancy."
 
 func _set_park_tool(index:int) -> void:
+	if index>0 and district_place_button!=null and district_place_button.button_pressed:
+		district_place_button.button_pressed=false
 	map_view.set_park_mode(["","Create","Remove"][index])
 	park_status.visible=index>0
 	park_apply.visible=index>0
@@ -2978,6 +3088,8 @@ func _edit_label(result: Dictionary) -> String:
 			if outcome.has("project"):
 				return "Fund %s" % str(outcome.project.kind).to_lower()
 			return "Road change"
+		"place_district":
+			return "Place district"
 		"join_city":
 			return "Join %s" % region.cities[int(outcome.get("joined", 0))].name if outcome.has("joined") else "Join town"
 		"road_segments":

@@ -272,7 +272,8 @@ static func make_layout(region, city_id: int, piece: Dictionary, variant: int = 
 	layout.polygon = piece["polygon"]
 	layout.bounds = Geography._bounds(layout.polygon)
 	# The site's pattern from its terrain, the town's era and policies (G6).
-	var pattern: String = StreetPatterns.choose(region, city_id, layout.polygon)
+	# A placed district (DistrictTemplates) brings its own pattern.
+	var pattern: String = piece.get("pattern", StreetPatterns.choose(region, city_id, layout.polygon))
 	layout.interior_style = pattern
 	if variant == 0:
 		variant = int(StreetPatterns.VARIANT[pattern])
@@ -288,7 +289,7 @@ static func make_layout(region, city_id: int, piece: Dictionary, variant: int = 
 	for key in filled["boundary_nodes"]:
 		if filled["node_ids"].has(key):
 			fixed[int(filled["node_ids"][key])] = true
-	StreetPatterns.shape(layout, pattern, fixed, pattern_seed)
+	StreetPatterns.shape(layout, pattern, fixed, pattern_seed, float(piece.get("warp_km", StreetPatterns.WARP_KM)), float(piece.get("warp_frequency", StreetPatterns.WARP_FREQUENCY)))
 	var access: Dictionary = UrbanGraph._find_access(region, layout, filled["node_ids"], filled["boundary_nodes"], 0.25)
 	var frontage_id: int = int(access.get("link_id", -1))
 	if frontage_id < 0:

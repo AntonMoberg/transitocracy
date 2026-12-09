@@ -82,13 +82,13 @@ static func choose(region, city_id: int, polygon: PackedVector2Array) -> String:
 
 ## Shapes a filled lattice after its pattern. `fixed` holds node ids that must
 ## not move (on the outline or an arterial).
-static func shape(layout, pattern: String, fixed: Dictionary, seed_value: int) -> void:
+static func shape(layout, pattern: String, fixed: Dictionary, seed_value: int, warp_km: float = WARP_KM, frequency: float = WARP_FREQUENCY) -> void:
 	merge_slivers(layout)
 	# Grid cities keep their streets straight and square; only streets
 	# climbing a steep hill bend (San Francisco's Twin Peaks), and they meet
 	# the district's edge square, so neighbouring grids line up.
 	if pattern == ORGANIC:
-		_warp(layout, fixed, seed_value, WARP_KM, WARP_FREQUENCY)
+		_warp(layout, fixed, seed_value, warp_km, frequency)
 
 
 ## Joins blocks too shallow for a row of lots (slivers where the chart meets

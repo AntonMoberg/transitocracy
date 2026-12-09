@@ -436,3 +436,14 @@ to tracts. G6 is polish on top of any of these.
 - Ribbon houses tile the road one frontage (22 m) apart and may touch, so ribbons are rows of houses without gaps.
 - Founded districts are all initially developed while their town is founding, however many it takes.
 - Tried and reverted: quartering districts near the centre and founding by land. It left founded frames full and new towns without room to grow; district size will be the player's choice under the planned plopped-district mechanic. `split()` keeps the optional quartering (`_tile_cuts`).
+
+### Round 6: placed districts (first prototype)
+
+The player now places predefined districts; towns no longer start districts on land enclosed by roads (`GrowthDirector.AUTO_DISTRICTS` false). Growth inside a placed district is unchanged: it opens a few blocks at a time from its frontage as the town has demand.
+
+- **Cells and templates** (`district_templates.gd`): a 40 m cell is the standard unit. A template is an outline in cells plus an interior: a grid whose blocks are so many cells (5×2 Sunset rows, 3×3 squares, 2×2 downtown, 8×4 industrial), or flowing organic streets (the hill warp, stronger, fading out at the edges so streets still meet the outline square). Shapes: squares, rectangles, L, T, hexagon, octagon and a crescent.
+- **Snapping:** the ghost turns to the nearest district edge or arterial/collector (keeping the chosen quarter turn) and slides so its edges lie on up to two of them, preferring positions that do not overlap a district; a ghost over a district is pushed out to that district's edge. With nothing near, it sits on whole cells of the town grid.
+- **Checks:** inside the town, no overlap with a district, no highway through it, no arterial or collector through its interior (along an edge is fine), at most a quarter water, and an arterial or collector along a side (its frontage).
+- **Placing:** the Zoning panel's DISTRICTS list and Place button; left click places, R or right click turns, Esc stops. The ghost shows the outline and a sketch of its streets in about 3 ms per move; the real layout runs on the background worker as a `place_district` region edit (undoable), through `AreaGrowth.make_layout` with the template's chart, pattern and warp.
+- **Ribbon houses removed** (`ribbon_growth.gd` and its inventory exceptions).
+- Still to do: founding starter towns from templates, a gap-filler tool (parks, parking, plazas, landmarks), a demand meter with a map overlay of where demand is, and limiting arterial/collector drawing to fit district shapes. `tools/growth_shot.gd place=N` draws a town with N placed districts.

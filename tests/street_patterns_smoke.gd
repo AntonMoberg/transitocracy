@@ -1,6 +1,6 @@
 extends SceneTree
 ## G6 (docs/organic_growth_plan.md): street patterns by terrain and era,
-## ribbon houses along country roads, automatic junction types.
+## automatic junction types.
 
 const Setup = preload("res://scripts/simulation/region_setup.gd")
 const Planner = preload("res://scripts/simulation/area_growth_planner.gd")
@@ -8,9 +8,7 @@ const Patterns = preload("res://scripts/simulation/street_patterns.gd")
 const Policies = preload("res://scripts/simulation/growth_policies.gd")
 const Junctions = preload("res://scripts/simulation/junction_types.gd")
 const InfillTest = preload("res://tests/infill_growth_smoke.gd")
-const DayCalculator = preload("res://scripts/simulation/multiscale_day_calculator.gd")
 
-const DAYS := 120
 
 var errors := PackedStringArray()
 
@@ -94,30 +92,6 @@ func _run() -> void:
 		errors.append("A cul-de-sac cut off a block")
 	region.growth_policies.clear()
 	region.growth_policy_revision += 1
-	# Ribbons: a growing town lines a country road with houses.
-	var flow = built.flow
-	var state = built.traffic_state
-	for day in range(DAYS):
-		var result: Dictionary = DayCalculator.advance_day(region, region.current_day_key + 1, flow, state)
-		region = result.region
-		flow = result.flow
-		state = result.traffic_state
-	var by_road: Dictionary = {}
-	var complete := 0
-	for n in region.neighborhoods:
-		for b in n.buildings:
-			if b.get("ribbon", false):
-				by_road[b.link_id] = int(by_road.get(b.link_id, 0)) + 1
-				if b.state == "Complete":
-					complete += 1
-	var longest := 0
-	for link_id in by_road:
-		longest = maxi(longest, by_road[link_id])
-	print("Ribbons after %d days: %s (link: houses), %d complete" % [DAYS, str(by_road), complete])
-	if longest < 4:
-		errors.append("No road gained a row of houses (longest ribbon %d)" % longest)
-	if complete == 0:
-		errors.append("No ribbon house was finished")
 	_finish(errors)
 
 
