@@ -12,12 +12,16 @@ extends RefCounted
 ## and is cached by a stamp of those (thread-safe: day steps run on workers).
 
 const Roads = preload("res://scripts/simulation/road_link_data.gd")
+const Policies = preload("res://scripts/simulation/growth_policies.gd")
 
 const CELL_KM := 0.06
 ## The raster covers the town around its centre, at most this far out.
 const REACH_KM := 4.5
 
 const FACTORS := ["centre", "arterial", "stop", "highway", "water", "park", "flat", "built", "noise", "industry"]
+## Per-use land value multipliers from growth policies (G5), stored with the
+## factors when a policy touches the town.
+const POLICY_KEYS := ["policy:Residential", "policy:Commercial", "policy:Mixed", "policy:Office", "policy:Industry"]
 const GROUPS := {
 	"centre": "access", "arterial": "access", "stop": "access", "highway": "access",
 	"water": "setting", "park": "setting", "flat": "setting", "noise": "setting", "industry": "setting",
@@ -72,7 +76,7 @@ static func stamp(region, city_id: int, window: Rect2 = Rect2()) -> int:
 			continue
 		var plan = neighborhood.development_plan
 		built.append([neighborhood.id, plan.completed_phase if plan != null else -1, neighborhood.building_geometry_revision if neighborhood.zone_shares.get("Industry", 0) > 0 else 0])
-	return hash([city_id, window, region.road_geometry_revision, region.road_links.size(), region.transit_revision, region.transit_stops.size(), built, region.terrain.get_instance_id() if region.terrain != null else 0])
+	return hash([city_id, window, region.road_geometry_revision, region.road_links.size(), region.transit_revision, region.transit_stops.size(), built, region.terrain.get_instance_id() if region.terrain != null else 0, region.growth_policy_revision])
 
 
 ## The factors at a point (nearest cell), or {} off the raster or on water.
@@ -86,18 +90,21 @@ static func sample(region, city_id: int, point: Vector2) -> Dictionary:
 	var index: int = cell.y * data.w + cell.x
 	if data.dry[index] == 0:
 		return {}
-	var result: Dictionary = {}
-	for name in FACTORS:
-		result[name] = data.factors[name][index]
-	return result
+	return _cell(data, index)
 
 
 ## 0–100 value of factors for a land use ("Mixed" averages homes and shops).
 static func value(factors: Dictionary, use: String = "Residential") -> float:
 	if factors.is_empty():
 		return 0.0
+	var policy: float = float(factors.get("policy:" + use, 1.0))
 	if use == "Mixed":
-		return 0.5 * (value(factors, "Residential") + value(factors, "Commercial"))
+		var base: float = 0.5 * (_base_value(factors, "Residential") + _base_value(factors, "Commercial"))
+		return clampf(base * policy, 0.0, 100.0)
+	return clampf(_base_value(factors, use) * policy, 0.0, 100.0)
+
+
+static func _base_value(factors: Dictionary, use: String) -> float:
 	var weights: Dictionary = USE_WEIGHTS.get(use, USE_WEIGHTS["Residential"])
 	var total := 0.0
 	for name in weights:
@@ -111,6 +118,10 @@ static func explain(factors: Dictionary, use: String = "Residential") -> Diction
 	var parts := {"access": 0.0, "setting": 0.0, "momentum": 0.0, "policy": 0.0, "total": value(factors, use)}
 	if factors.is_empty():
 		return parts
+	var plain: Dictionary = factors.duplicate()
+	for key in POLICY_KEYS:
+		plain.erase(key)
+	parts.policy = parts.total - value(plain, use)
 	var uses: Array = ["Residential", "Commercial"] if use == "Mixed" else [use]
 	for each in uses:
 		var weights: Dictionary = USE_WEIGHTS.get(each, USE_WEIGHTS["Residential"])
@@ -165,6 +176,9 @@ static func _cell(data: Dictionary, index: int) -> Dictionary:
 	var result: Dictionary = {}
 	for name in FACTORS:
 		result[name] = data.factors[name][index]
+	for key in POLICY_KEYS:
+		if data.factors.has(key):
+			result[key] = data.factors[key][index]
 	return result
 
 
@@ -274,6 +288,24 @@ static func _compute(region, city_id: int, window: Rect2) -> Dictionary:
 		for index in range(n):
 			stop[index] = maxf(stop[index], falloff[index] * weight)
 	factors["stop"] = stop
+	# Growth policies: per-use multipliers over their areas.
+	for policy in region.growth_policies:
+		if not Rect2(policy.bounds).intersects(window):
+			continue
+		for key in POLICY_KEYS:
+			if not factors.has(key):
+				var ones := PackedFloat32Array()
+				ones.resize(n)
+				ones.fill(1.0)
+				factors[key] = ones
+		var mask := PackedByteArray()
+		mask.resize(n)
+		_mark_polygon(mask, w, h, window, policy.polygon)
+		for index in range(n):
+			if mask[index] == 0:
+				continue
+			for use in Policies.USES:
+				factors["policy:" + use][index] *= Policies.weight([policy], use)
 	return {"window": window, "w": w, "h": h, "factors": factors, "dry": dry, "city_id": city_id}
 
 

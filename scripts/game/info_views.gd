@@ -151,9 +151,7 @@ static func _growth(region, area_id: int) -> Dictionary:
 				var index: int = y * data.w + x
 				if data.dry[index] == 0:
 					continue
-				var factors: Dictionary = {}
-				for name in LandValue.FACTORS:
-					factors[name] = data.factors[name][index]
+				var factors: Dictionary = LandValue._cell(data, index)
 				var best := 0.0
 				for use in USES:
 					best = maxf(best, LandValue.value(factors, use))

@@ -57,6 +57,12 @@ var development_candidate_city_ids: Dictionary = {}
 # Terrain masks for development-area analysis, keyed by city and window.
 # Entries are never mutated after they are stored, so copies share them.
 var development_area_cache: Dictionary = {}
+## Growth policies (docs/organic_growth_plan.md §4, G5): areas where the
+## player changes land value, building heights and uses. See
+## scripts/simulation/growth_policies.gd.
+var growth_policies: Array = []
+var next_growth_policy_id: int = 0
+var growth_policy_revision: int = 0
 ## Per city: "Joined" (the player's), "Discovered" (visible and simulated,
 ## locked) or "Hidden" (a site only). See scripts/world/city_unlocks.gd.
 var city_status: Array = []

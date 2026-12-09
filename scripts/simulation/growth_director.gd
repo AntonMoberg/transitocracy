@@ -7,6 +7,7 @@ extends RefCounted
 ## with roads, transit and (G5) policies.
 
 const LandValue = preload("res://scripts/simulation/land_value.gd")
+const Policies = preload("res://scripts/simulation/growth_policies.gd")
 
 const MAX_ACTIVE_PER_CITY = 2
 ## A city has demand while fewer than this share of homes or jobs are empty.
@@ -30,6 +31,8 @@ static func describe(region, candidate: Dictionary) -> String:
 		return neighborhood.development_plan.status if neighborhood.development_plan != null else "Growing"
 	if int(candidate["frontage_link_id"]) < 0:
 		return "Needs a road to grow"
+	if Policies.has_flag(Policies.at(region, candidate["center_km"]), "no_growth"):
+		return "Protected by a green belt"
 	if _active_projects(region, city_id) >= MAX_ACTIVE_PER_CITY:
 		return "Grows after the districts now growing"
 	if not _has_demand(region, city_id):
@@ -45,6 +48,8 @@ static func advance_day(region, _day_key: int, changed_city_ids: Array[int]) -> 
 	var by_city: Dictionary = {}
 	for candidate in region.development_candidates:
 		if int(candidate["neighborhood_id"]) >= 0 or not candidate.has("area_piece") or int(candidate["frontage_link_id"]) < 0:
+			continue
+		if not region.growth_policies.is_empty() and Policies.has_flag(Policies.at(region, candidate["center_km"]), "no_growth"):
 			continue
 		var city_id: int = int(candidate["city_id"])
 		if not by_city.has(city_id):

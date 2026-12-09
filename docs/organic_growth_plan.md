@@ -287,6 +287,35 @@ Each phase is playable on its own and ends with its tests and a screenshot tool.
   development, financial district, green belt. Then the rest of §4.
 - **Done when:** each policy shows its effect within a game month, and the
   inspector shows its trade-off.
+- **Result (done):** `GrowthPolicies` holds all 12 policies of §4 as area
+  polygons on the region (district, stop radius, corridor, or a 1 km circle
+  in place of a free-drawn shape). They act through five levers:
+  - per-use land value multipliers, built into the land value raster (so the
+    Growth heatmap and "Why here?" show them, with a "policy" share);
+  - level caps (the strictest wins) and raises above the town default, which
+    is 2, 3 or 4 by town size;
+  - upgrade threshold shifts;
+  - change-of-use rules (main street and TOD favour shops below flats;
+    industrial, historic and low-density keep uses);
+  - freeze (historic, green belt) and no growth (green belt: no new
+    districts, no new lots).
+
+  Each policy charges a one-off cost to the town outside dev mode. The
+  Zoning view has the tool: pick a policy and an area, "Place on map", click.
+  The policy appears in a list, its card in the inspector shows the effect,
+  trade-off, size and days in force, and its outline and name show on the
+  map. In `policy_smoke`, within 30 days:
+  - a financial district lifts office value from 42 to 67;
+  - a height limit keeps lots at 4 floors;
+  - high-rise allowed raises the cap to towers;
+  - TOD lifts homes value near a new stop from 52 to 59, and 27 lots there
+    start rebuilding;
+  - a green belt keeps enclosed land empty.
+
+  `policy_ui_smoke` drives the tool. **Card only, not simulated:** traffic
+  effects (main street lanes, parking cap mode shift), rents (affordable
+  housing, height limit), and tax and job-skill effects (financial district).
+  Policies don't unlock through milestones yet; all are available.
 
 **G6. Patterns by terrain and era, and ribbons.**
 - Local pattern choice (§3.3) and seams between patterns.

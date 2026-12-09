@@ -4,6 +4,8 @@ const MapStyle = preload("res://scripts/ui/map_style.gd")
 
 signal park_selection_changed
 var park_mode:String=""
+## While true, clicks in the Zoning view place a growth policy.
+var policy_placing := false
 var park_blocks:Array[Vector2i]=[]
 var park_dragging:=false
 var park_selecting:=true
@@ -28,6 +30,8 @@ signal zoom_in_limit(screen_position: Vector2)
 signal transit_point_added(world_position: Vector2)
 signal transit_finish_requested
 signal transit_hovered(world_position: Vector2)
+## A click while placing a growth policy (G5).
+signal policy_point_clicked(world_position: Vector2)
 
 const FlowProfile = preload("res://scripts/simulation/flow_profile.gd")
 const StateGeography = preload("res://scripts/simulation/state_geography.gd")
@@ -1088,6 +1092,8 @@ func _draw_dynamic_content(pen) -> void:
 		return
 	var draw_started: int = Time.get_ticks_usec()
 	_draw_info_rings(pen)
+	if map_mode == "Zoning" or info_overlay.get("view", "") == "Growth":
+		_draw_growth_policies(pen)
 	_draw_transit(pen)
 	if not world_hidden:
 		_draw_flow_trace(pen)
@@ -2320,6 +2326,33 @@ func _paint_info_fills(pen: Node2D) -> void:
 		RenderingServer.canvas_item_add_triangle_array(canvas, indices, fill.polygon, colors)
 
 
+## Growth policy areas (G5): a tinted outline per policy with its name.
+func _draw_growth_policies(pen) -> void:
+	if region == null or region.growth_policies.is_empty():
+		return
+	var font := get_theme_default_font()
+	var colors := {"height_limit": Color("8a6bbf"), "high_rise": Color("c0503a"), "tod": Color("2b8fb0"), "financial": Color("4d5fc4"), "green_belt": Color("3f9a55"),
+		"office_park": Color("6f73a8"), "industrial": Color("8f8571"), "main_street": Color("d08a2c"), "historic": Color("9a6b4a"), "low_density": Color("c9a24a"), "parking_cap": Color("5b8a8a"), "affordable": Color("b0607a")}
+	for policy in region.growth_policies:
+		var outline: PackedVector2Array = _screen_polyline(policy.polygon)
+		if outline.size() < 3:
+			continue
+		var box := Rect2(outline[0], Vector2.ZERO)
+		for point in outline:
+			box = box.expand(point)
+		if not box.intersects(Rect2(Vector2.ZERO, size)):
+			continue
+		var color: Color = colors.get(policy.kind, Color("666666"))
+		if not Geometry2D.triangulate_polygon(outline).is_empty():
+			pen.draw_colored_polygon(outline, Color(color, 0.10))
+		var closed := outline.duplicate()
+		closed.append(outline[0])
+		pen.draw_polyline(closed, Color(color, 0.85), 2.0, true)
+		if box.size.x > 60.0:
+			var name: String = preload("res://scripts/simulation/growth_policies.gd").KINDS[policy.kind].name
+			pen.draw_string(font, Vector2(box.get_center().x - 60.0, box.position.y + 16.0), name, HORIZONTAL_ALIGNMENT_CENTER, 120.0, 12, color.darkened(0.3))
+
+
 ## Each stop's walking reach (transit info view), drawn live: a handful of circles.
 func _draw_info_rings(pen) -> void:
 	if info_overlay.is_empty():
@@ -3472,6 +3505,11 @@ func _gui_input(event: InputEvent) -> void:
 							pointer_double_clicked = false
 							accept_event()
 							return
+					if policy_placing and map_mode == "Zoning":
+						policy_point_clicked.emit(_screen_to_world(mouse_button.position))
+						pointer_down = false
+						accept_event()
+						return
 					var clicked_label: int = _hit_jurisdiction_label(mouse_button.position)
 					if clicked_label >= 0:
 						jurisdiction_selected.emit(clicked_label)

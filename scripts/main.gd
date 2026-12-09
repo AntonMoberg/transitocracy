@@ -26,6 +26,7 @@ const RoadRebuild = preload("res://scripts/simulation/road_rebuild.gd")
 const DevelopmentPlanner = preload("res://scripts/simulation/development_planner.gd")
 const GrowthDirector = preload("res://scripts/simulation/growth_director.gd")
 const LandValue = preload("res://scripts/simulation/land_value.gd")
+const GrowthPolicies = preload("res://scripts/simulation/growth_policies.gd")
 const DevelopmentBudget = preload("res://scripts/simulation/development_budget.gd")
 const RoadTrafficSummary = preload("res://scripts/simulation/road_traffic_summary.gd")
 const RoadRouteBuilder = preload("res://scripts/simulation/road_route_builder.gd")
@@ -187,6 +188,14 @@ var suppress_urban_policy_input: bool = false
 var review_queue: ItemList
 var review_queue_label: Label
 var review_queue_keys: Array[String] = []
+## Growth policy tool (G5).
+var policy_controls: VBoxContainer
+var policy_kind_input: OptionButton
+var policy_area_input: OptionButton
+var policy_place_button: Button
+var policy_list: ItemList
+var policy_remove_button: Button
+var policy_status: Label
 var road_tool_selector: OptionButton
 var road_draw_selector: OptionButton
 var road_snap_toggle: CheckBox
@@ -457,6 +466,7 @@ func _build_interface() -> void:
 	map_view.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	map_view.neighborhood_selected.connect(_on_neighborhood_selected)
 	map_view.candidate_selected.connect(_on_candidate_selected)
+	map_view.policy_point_clicked.connect(_on_policy_point)
 	map_view.local_street_selected.connect(_on_local_street_selected)
 	map_view.jurisdiction_selected.connect(_on_map_jurisdiction_selected)
 	map_view.road_node_clicked.connect(_on_road_node_clicked)
@@ -752,6 +762,7 @@ func _build_interface() -> void:
 			if candidate_id >= 0:
 				_on_candidate_selected(candidate_id))
 	hud.slots.Zoning.add_child(review_queue)
+	_build_policy_controls()
 	growth_policy_controls = VBoxContainer.new()
 	growth_policy_controls.visible = false
 	inspector_controls.add_child(growth_policy_controls)
@@ -2573,6 +2584,12 @@ func _refresh_review_queue() -> void:
 	var showing: bool = region != null and map_view.map_mode == "Zoning" and map_view.park_mode.is_empty()
 	review_queue_label.visible = showing
 	review_queue.visible = showing
+	if policy_controls != null:
+		policy_controls.visible = showing
+		if not showing and policy_place_button.button_pressed:
+			policy_place_button.button_pressed = false
+		elif showing and policy_list.item_count != region.growth_policies.size():
+			_refresh_policy_list()
 	if not showing:
 		return
 	var selected_keys: Dictionary = {}
@@ -3158,6 +3175,124 @@ func _building_mix(neighborhood) -> String:
 	for kind in kinds.slice(0, 4):
 		parts.append("%d %s%s" % [counts[kind], String(kind).to_lower(), "" if counts[kind] == 1 else "s"])
 	return ", ".join(parts)
+
+
+# --- Growth policies (G5) -------------------------------------------------------
+
+func _build_policy_controls() -> void:
+	policy_controls = VBoxContainer.new()
+	policy_controls.visible = false
+	hud.slots.Zoning.add_child(policy_controls)
+	var heading := Label.new()
+	heading.text = "POLICIES · steer what grows where"
+	policy_controls.add_child(heading)
+	var row := HBoxContainer.new()
+	policy_controls.add_child(row)
+	policy_kind_input = OptionButton.new()
+	for kind in GrowthPolicies.ORDER:
+		policy_kind_input.add_item(GrowthPolicies.KINDS[kind].name)
+	policy_kind_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	policy_kind_input.item_selected.connect(func(_index: int) -> void: _refresh_policy_areas())
+	row.add_child(policy_kind_input)
+	policy_area_input = OptionButton.new()
+	row.add_child(policy_area_input)
+	policy_place_button = Button.new()
+	policy_place_button.text = "Place on map"
+	policy_place_button.toggle_mode = true
+	policy_place_button.tooltip_text = "Then click a district, a stop, a road or any spot, depending on the area"
+	policy_place_button.toggled.connect(func(on: bool) -> void:
+		map_view.policy_placing = on
+		policy_status.text = _policy_hint() if on else "")
+	policy_controls.add_child(policy_place_button)
+	policy_status = Label.new()
+	policy_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	policy_controls.add_child(policy_status)
+	policy_list = ItemList.new()
+	policy_list.custom_minimum_size.y = 72
+	policy_list.item_selected.connect(_show_policy_card)
+	policy_controls.add_child(policy_list)
+	policy_remove_button = Button.new()
+	policy_remove_button.text = "Remove policy"
+	policy_remove_button.pressed.connect(_remove_selected_policy)
+	policy_controls.add_child(policy_remove_button)
+	_refresh_policy_areas()
+
+
+func _selected_policy_kind() -> String:
+	return GrowthPolicies.ORDER[maxi(0, policy_kind_input.selected)]
+
+
+func _refresh_policy_areas() -> void:
+	policy_area_input.clear()
+	for area in GrowthPolicies.KINDS[_selected_policy_kind()].areas:
+		policy_area_input.add_item(area)
+	var spec: Dictionary = GrowthPolicies.KINDS[_selected_policy_kind()]
+	policy_kind_input.tooltip_text = "%s\nTrade-off: %s\nCost: $%d" % [spec.effect, spec.tradeoff, spec.cost]
+	if policy_place_button != null and policy_place_button.button_pressed:
+		policy_status.text = _policy_hint()
+
+
+func _policy_hint() -> String:
+	match policy_area_input.get_item_text(maxi(0, policy_area_input.selected)):
+		"District": return "Click a district."
+		"Stop radius": return "Click a transit stop."
+		"Corridor": return "Click an arterial or collector."
+	return "Click the centre of the area."
+
+
+func _on_policy_point(world: Vector2) -> void:
+	if region == null:
+		return
+	if _region_snapshot_busy():
+		deferred_region_edits.append(Callable(self, "_on_policy_point").bind(world))
+		return
+	var area: Dictionary = GrowthPolicies.area_at(region, policy_area_input.get_item_text(maxi(0, policy_area_input.selected)), world)
+	var result: Dictionary = GrowthPolicies.add(region, _selected_policy_kind(), area)
+	if not result.ok:
+		policy_status.text = result.reason
+		return
+	_discard_pending_day()
+	policy_status.text = "%s set %s. It acts on future growth and rebuilding." % [GrowthPolicies.KINDS[result.policy.kind].name, result.policy.label]
+	policy_place_button.button_pressed = false
+	_refresh_policy_list()
+	_refresh_region_summary()
+	refresh_info_view()
+	map_view.refresh_static()
+	map_view.queue_redraw()
+
+
+func _refresh_policy_list() -> void:
+	if policy_list == null or region == null:
+		return
+	policy_list.clear()
+	for policy in region.growth_policies:
+		policy_list.add_item("%s · %s" % [GrowthPolicies.KINDS[policy.kind].name, policy.label])
+	policy_remove_button.disabled = true
+
+
+func _show_policy_card(index: int) -> void:
+	if region == null or index < 0 or index >= region.growth_policies.size():
+		return
+	policy_remove_button.disabled = false
+	var lines: PackedStringArray = GrowthPolicies.card(region, region.growth_policies[index])
+	inspector.text = "[font_size=22][b]Policy[/b][/font_size]\n" + "\n".join(lines)
+	inspector.scroll_to_line(0)
+
+
+func _remove_selected_policy() -> void:
+	if region == null or policy_list.get_selected_items().is_empty():
+		return
+	if _region_snapshot_busy():
+		deferred_region_edits.append(Callable(self, "_remove_selected_policy"))
+		return
+	var index: int = policy_list.get_selected_items()[0]
+	if index >= region.growth_policies.size():
+		return
+	_discard_pending_day()
+	GrowthPolicies.remove(region, int(region.growth_policies[index].id))
+	_refresh_policy_list()
+	refresh_info_view()
+	map_view.queue_redraw()
 
 
 # --- Info views ---------------------------------------------------------------

@@ -58,6 +58,9 @@ static func _copy_region(source):
 	copy.development_candidate_cells = source.development_candidate_cells.duplicate(true)
 	copy.development_candidate_city_ids = source.development_candidate_city_ids.duplicate(true)
 	copy.development_area_cache = source.development_area_cache.duplicate()
+	copy.growth_policies = source.growth_policies.duplicate(true)
+	copy.next_growth_policy_id = source.next_growth_policy_id
+	copy.growth_policy_revision = source.growth_policy_revision
 	copy.city_status = source.city_status.duplicate()
 	copy.start_city_id = source.start_city_id
 	copy.inhabited_city_ids = source.inhabited_city_ids.duplicate()

@@ -401,8 +401,13 @@ static func advance_day(region,n,connected:bool,allowance:float=0.0) -> void:
 	if funded<1.0: allowance*=funded
 	# Earlier steps first: the front fills in behind itself.
 	var ready:Array=[]
+	var Policies=preload("res://scripts/simulation/growth_policies.gd")
+	var any_policy:bool=not region.growth_policies.is_empty()
 	for b in n.buildings:
-		if b.state=="Planned" and b.phase<=n.development_plan.completed_phase: ready.append(b)
+		if b.state=="Planned" and b.phase<=n.development_plan.completed_phase:
+			# A green belt (G5) keeps planned lots empty.
+			if any_policy and Policies.has_flag(Policies.at(region,Geography._bounds(b.parcel).get_center()),"no_growth"): continue
+			ready.append(b)
 	ready.sort_custom(func(x,y): return int(x.phase)<int(y.phase))
 	var spent:=0.0
 	for b in ready:
@@ -463,7 +468,9 @@ static func densify(region,n,allowance:float) -> float:
 	if (region.current_day_key+n.id)%DENSIFY_EVERY_DAYS!=0: return 0.0
 	var LandValue=preload("res://scripts/simulation/land_value.gd")
 	if LandValue.field(region,n.city_id).is_empty(): return 0.0
-	var cap:int=level_cap(region,n)
+	var Policies=preload("res://scripts/simulation/growth_policies.gd")
+	var default_cap:int=Policies.default_cap(region,n.city_id)
+	var any_policy:bool=not region.growth_policies.is_empty()
 	var options:Array=[]
 	for b in n.buildings:
 		if b.state!="Complete" or b.has("upgrade_day"): continue
@@ -473,21 +480,28 @@ static func densify(region,n,allowance:float) -> float:
 		if factors.is_empty(): continue
 		var zone:String=b.zone
 		var level:int=int(b.get("level",1))
+		# Policies (G5) cap, freeze or steer what is rebuilt here.
+		var here:Array=Policies.at(region,center) if any_policy else []
+		if Policies.has_flag(here,"freeze"): continue
+		var cap:int=Policies.level_cap(here,default_cap)
+		var shift:float=Policies.threshold(here)
 		# Change of use first: homes on a busy street become shops below
 		# flats; a quiet industrial lot becomes flats.
 		var homes_value:float=LandValue.value(factors,"Residential")
 		var shops_value:float=LandValue.value(factors,"Commercial")
-		if zone=="Residential" and shops_value>=55.0 and shops_value>homes_value+12.0:
-			options.append([shops_value-homes_value,b,"Mixed",maxi(2,level)])
-			continue
-		if zone=="Industry" and LandValue.value(factors,"Industry")<30.0 and homes_value>=45.0:
-			options.append([homes_value-30.0,b,"Residential",2])
-			continue
+		if not Policies.has_flag(here,"keep_use"):
+			var main_street:bool=Policies.has_flag(here,"mixed")
+			if zone=="Residential" and cap>=2 and shops_value>=(42.0 if main_street else 55.0) and shops_value>homes_value+(2.0 if main_street else 12.0):
+				options.append([shops_value-homes_value+(20.0 if main_street else 0.0),b,"Mixed",clampi(level,2,cap)])
+				continue
+			if zone=="Industry" and LandValue.value(factors,"Industry")<30.0 and homes_value>=45.0:
+				options.append([homes_value-30.0,b,"Residential",mini(2,cap)])
+				continue
 		var next:int=level+1
 		if next>mini(cap,MAX_LEVEL.get(zone,1)) or next>=LEVEL_VALUE.size(): continue
 		var worth:float=LandValue.value(factors,zone)
-		if worth<LEVEL_VALUE[next]: continue
-		options.append([worth-LEVEL_VALUE[next],b,zone,next])
+		if worth<LEVEL_VALUE[next]+shift: continue
+		options.append([worth-LEVEL_VALUE[next]-shift,b,zone,next])
 	options.sort_custom(func(x,y): return x[0]>y[0])
 	var spent:=0.0
 	for option in options:
@@ -504,10 +518,6 @@ static func densify(region,n,allowance:float) -> float:
 		b["upgrade"]={"zone":zone,"level":spec.level,"type":spec.type,"floors":spec.floors,"footprints":footprints,"housing":capacity.x,"jobs":capacity.y}
 		spent+=added
 	return spent
-
-## Highest level a district's lots may reach: 4 unless a policy caps it (G5).
-static func level_cap(_region,_n) -> int:
-	return 4
 
 ## From houses to flats the building fills more of its lot.
 static func _upgraded_footprints(b:Dictionary,spec:Dictionary) -> Array:
