@@ -53,18 +53,29 @@ func _run() -> void:
 		if not Geometry2D.is_point_in_polygon(organic.nodes[node_id], organic.polygon) or organic.arterial_nodes.has(node_id):
 			fixed[node_id] = true
 	Patterns.shape(organic, Patterns.ORGANIC, fixed, 7)
+	# Inner corners bend; corners by the district's edge stay square, so
+	# its streets meet the grid next door.
 	var moved := 0
+	var edge_moved := 0
 	for node_id in range(organic.nodes.size()):
-		if organic.nodes[node_id].distance_to(grid.nodes[node_id]) > 0.002:
+		var shift: float = organic.nodes[node_id].distance_to(grid.nodes[node_id])
+		if shift > 0.002:
 			moved += 1
-	print("Organic: %d of %d corners bent" % [moved, organic.nodes.size()])
-	if moved < organic.nodes.size() / 5:
+		var edge_km := INF
+		for index in range(grid.polygon.size()):
+			edge_km = minf(edge_km, grid.nodes[node_id].distance_to(Geometry2D.get_closest_point_to_segment(grid.nodes[node_id], grid.polygon[index], grid.polygon[(index + 1) % grid.polygon.size()])))
+		if edge_km < 0.01 and shift > 0.001:
+			edge_moved += 1
+	print("Organic: %d of %d corners bent, %d by the edge" % [moved, organic.nodes.size(), edge_moved])
+	if moved < 3:
 		errors.append("Organic streets barely bend (%d corners)" % moved)
+	if edge_moved > 0:
+		errors.append("%d corners by the district's edge moved" % edge_moved)
 	for block in organic.blocks:
 		if preload("res://scripts/simulation/street_layout_ops.gd").triangulate(block.polygon).is_empty():
 			errors.append("An organic block is not a valid polygon")
 			break
-	# Loops: a low-density policy over the site gives curving streets and
+	# Loops: a low-density policy over the site gives a square grid with
 	# cul-de-sacs (blocks keep the town's size), every block reachable.
 	var center: Vector2 = sites[0].layout.bounds.get_center()
 	var area: Dictionary = Policies.area_at(region, "Circle", center)
@@ -79,8 +90,6 @@ func _run() -> void:
 		errors.append("Policies did not set the pattern (%s, %s)" % [fine.interior_style, looped.interior_style])
 	elif looped.closed_edges.size() <= fine.closed_edges.size():
 		errors.append("Loops have no cul-de-sacs")
-	elif not _curves(looped, fine):
-		errors.append("Loop streets do not curve")
 	elif Patterns._reachable_blocks(looped) < Patterns._reachable_blocks(fine) * looped.blocks.size() / fine.blocks.size() - 1:
 		errors.append("A cul-de-sac cut off a block")
 	region.growth_policies.clear()
@@ -113,19 +122,6 @@ func _run() -> void:
 
 
 ## Some inner corners of the looping layout moved off the fine grid's.
-static func _curves(looped, fine) -> bool:
-	var moved := 0
-	for point in looped.nodes:
-		var nearest := INF
-		for other in fine.nodes:
-			nearest = minf(nearest, point.distance_to(other))
-		if nearest > 0.004:
-			moved += 1
-	print("Loops: %d of %d corners off the grid" % [moved, looped.nodes.size()])
-	# Corners on the outline and the frontage stay fixed: only inner ones move.
-	return moved >= looped.nodes.size() / 10
-
-
 func _finish(found) -> void:
 	if found.is_empty():
 		print("Street patterns: PASS")

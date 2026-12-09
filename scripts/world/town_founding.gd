@@ -24,6 +24,8 @@ const ARM_KM := 0.6
 const SAMPLE_KM := 0.1
 const MAX_SLOPE := 0.17
 const MAX_ROUNDS := 6
+## Share of a frame's quarters with a corner cut out (an L-shaped district).
+const NOTCH_SHARE := 0.35
 ## Blocks in the town's first and second park.
 const PARK_BLOCKS := [2, 3]
 
@@ -119,15 +121,17 @@ static func _choose_frame(region, city_id: int, count: int) -> Dictionary:
 	return best if not best.is_empty() and best.bad < 0.6 else {}
 
 
-## Per town, fixed: how far each edge midpoint (x, along its main street) and
-## corner (x, y as shares of the half side) moves from the square.
+## Per town, fixed: how far each main street reaches (as a share of the half
+## side), and per quarter whether its outer corner is notched and by how much
+## (shares of its two sides). Every frame angle is square: towns on a grid
+## have right-angled districts, L-shaped where a corner is cut out.
 static func _jitter(region, city_id: int) -> Dictionary:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash("%d:town-frame:%d" % [region.generation_seed, city_id])
 	var result: Dictionary = {}
 	for side in range(4):
-		result["e%d" % side] = Vector2(rng.randf_range(-0.12, 0.12), 0.0)
-		result["k%d" % side] = Vector2(rng.randf_range(-0.22, 0.12), rng.randf_range(-0.22, 0.12))
+		result["e%d" % side] = rng.randf_range(-0.15, 0.15)
+		result["n%d" % side] = Vector2(rng.randf_range(0.55, 0.8), rng.randf_range(0.55, 0.8)) if rng.randf() < NOTCH_SHARE else Vector2.ONE
 	return result
 
 
@@ -136,32 +140,52 @@ static func _dry(region, city_id: int, point: Vector2) -> bool:
 
 
 ## Frame pieces as [from key, to key, points]. Keys name the frame's nodes:
-## "c" the centre, "e0".."e3" the edge midpoints, "k0".."k3" the corners and
-## "a0".."a3" the arm ends.
+## "c" the centre, "e0".."e3" the ends of the main streets on the ring,
+## "a0".."a3" the arm ends, and per quarter q (between main streets q and
+## q + 1) "k<q>" its outer corner or, when notched, "k<q>" the notch's inner
+## corner with "p<q>" and "q<q>" its outer ones. All ring pieces run along
+## the town grid, so every corner is square.
 static func _segments(center: Vector2, frame: Dictionary) -> Array:
 	var axis: Vector2 = frame.axis
 	var half: float = frame.half
 	var jitter: Dictionary = frame.get("jitter", {})
 	var points: Dictionary = {"c": center}
+	var reach: Array[float] = []
+	var outs: Array[Vector2] = []
 	for side in range(4):
-		var out: Vector2 = axis.rotated(float(side) * PI * 0.5)
-		# The main streets (centre to edge) stay on the town grid; the ring
-		# around them bends, so outer districts turn their streets to it.
-		var reach: float = half * (1.0 + float(jitter.get("e%d" % side, Vector2.ZERO).x))
-		points["e%d" % side] = center + out * reach
-		points["a%d" % side] = center + out * (reach + ARM_KM)
-		var corner: Vector2 = jitter.get("k%d" % side, Vector2.ZERO)
-		points["k%d" % side] = center + (out * (1.0 + corner.x) + out.orthogonal() * (1.0 + corner.y)) * half
+		outs.append(axis.rotated(float(side) * PI * 0.5))
+		reach.append(half * (1.0 + float(jitter.get("e%d" % side, 0.0))))
+		points["e%d" % side] = center + outs[side] * reach[side]
+		points["a%d" % side] = center + outs[side] * (reach[side] + ARM_KM)
 	var result: Array = []
 	for side in range(4):
 		var edge := "e%d" % side
 		result.append(["c", edge, PackedVector2Array([points.c, points[edge]])])
 		result.append([edge, "a%d" % side, PackedVector2Array([points[edge], points["a%d" % side]])])
-		result.append([edge, "k%d" % side, PackedVector2Array([points[edge], points["k%d" % side]])])
-		# k(side) lies between this side and the one before; k(side + 1)
-		# between this side and the next.
-		var next := "k%d" % posmod(side + 1, 4)
-		result.append([edge, next, PackedVector2Array([points[edge], points[next]])])
+	for quarter in range(4):
+		var next: int = (quarter + 1) % 4
+		var x: float = reach[quarter]
+		var y: float = reach[next]
+		var notch: Vector2 = jitter.get("n%d" % quarter, Vector2.ONE)
+		var at := func(u: float, v: float) -> Vector2: return center + outs[quarter] * u + outs[next] * v
+		var corner := "k%d" % quarter
+		var first := "e%d" % quarter
+		var last := "e%d" % next
+		if notch == Vector2.ONE:
+			points[corner] = at.call(x, y)
+			result.append([first, corner, PackedVector2Array([points[first], points[corner]])])
+			result.append([last, corner, PackedVector2Array([points[last], points[corner]])])
+			continue
+		# Cut the corner out: (x, 0) -> (x, y·b) -> (x·a, y·b) -> (x·a, y) -> (0, y).
+		var p := "p%d" % quarter
+		var q := "q%d" % quarter
+		points[p] = at.call(x, y * notch.y)
+		points[corner] = at.call(x * notch.x, y * notch.y)
+		points[q] = at.call(x * notch.x, y)
+		result.append([first, p, PackedVector2Array([points[first], points[p]])])
+		result.append([p, corner, PackedVector2Array([points[p], points[corner]])])
+		result.append([corner, q, PackedVector2Array([points[corner], points[q]])])
+		result.append([q, last, PackedVector2Array([points[q], points[last]])])
 	return result
 
 

@@ -420,3 +420,11 @@ to tracts. G6 is polish on top of any of these.
 - Collector and local streets reserve only their own width; the parcel buffer applies beside arterials and highways only.
 - 3D trees: broadleaf (5–7 sided) and conifers in six greens. They never overlap (a per-district spatial index) and keep off houses. Wider lots get more trees, mostly in back yards. Park trees are denser and larger (spacing 8.5 m, size 0.9–1.9), with lawn clearings, and are inset 13 m from the park outline so none stand in the street.
 - Yards and trees are built in slices of the 8 ms frame budget, so large districts no longer stall a frame.
+
+### Round 4: square districts, street-free trees, lot fences
+
+- Founding frame: the ring runs along the town grid, so every district corner is square. Main streets reach unevenly (±15% of the half side), and about a third of the quarters have their outer corner cut out (an L-shaped district) by a stepped arterial.
+- Growth patterns: grids stay square. Only steep hills (slope above 12%) bend streets, and the bend fades out over the 150 m nearest the district's edge, so streets meet the edge (and the grid next door) square. Looping suburbs keep the grid and only add cul-de-sacs.
+- Trees keep their trunks off streets and sidewalks (a per-district street index with each street's half-width); a crown may overhang the sidewalk. Sizes now include big trees (19% at 1.3–2.4) and old giants (6% at 2.4–3.4, up to ~27 m tall with 19 m crowns).
+- Lot lines: low fences (1.2 m tall, 0.3 m thick) along lot edges, each shared edge drawn once and cut back from the kerb. They read as thin lines from above.
+- tools/growth_shot.gd draws a start town's plan after N days of growth (headless); town_shot's `tilt` option also saves the close-up in 3D.

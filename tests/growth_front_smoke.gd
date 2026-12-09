@@ -26,6 +26,8 @@ func _run() -> void:
 	var region = built.region
 	region.dev_mode = true
 	var city: int = region.start_city_id
+	# The district inside the loop: the strip between the town's square
+	# frame and the loop also grows, from both roads at once.
 	var frame: Rect2 = InfillTest.frame_open_land(region, city, 0, 1.6)
 	var flow = built.flow
 	var state = built.traffic_state
@@ -41,7 +43,7 @@ func _run() -> void:
 		state = result.traffic_state
 		if district == null:
 			for neighborhood in region.neighborhoods:
-				if neighborhood.city_id == city and neighborhood.development_plan != null and not neighborhood.initially_developed and frame.grow(0.1).has_point(neighborhood.position_km):
+				if neighborhood.city_id == city and neighborhood.development_plan != null and not neighborhood.initially_developed and frame.grow(-0.1).has_point(neighborhood.position_km):
 					district = neighborhood
 					start_day = day
 					print("Day %d: %s started, %d blocks in %d steps" % [day, neighborhood.name, neighborhood.street_layout.blocks.size(), neighborhood.street_layout.phase_count()])

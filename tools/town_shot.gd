@@ -3,7 +3,8 @@ extends SceneTree
 ## Arguments: -- seed=N found=K (also found the K towns nearest the start
 ## town, as joining them does, and shoot each). Saves
 ## user://town_<seed>[_<city>].png. close=KM also saves a KM-wide close-up
-## of each town's first park (or centre, or at=X,Y km) as user://town_<seed>_close.png.
+## of each town's first park (or centre, or at=X,Y km) as user://town_<seed>_close.png;
+## with tilt, also the same view in 3D as user://town_<seed>_<city>_3d.png.
 
 const Fixture = preload("res://tests/ui_fixture.gd")
 const InfillSmoke = preload("res://tests/infill_growth_smoke.gd")
@@ -19,6 +20,7 @@ func _run() -> void:
 	var found := 0
 	var close := 0.0
 	var at := Vector2.INF
+	var tilt := false
 	for argument in OS.get_cmdline_user_args():
 		if argument.begins_with("seed="):
 			seed_value = int(argument.substr(5))
@@ -27,6 +29,8 @@ func _run() -> void:
 		elif argument.begins_with("at="):
 			var parts: PackedStringArray = argument.substr(3).split(",")
 			at = Vector2(float(parts[0]), float(parts[1]))
+		elif argument == "tilt":
+			tilt = true
 		elif argument.begins_with("close="):
 			close = float(argument.substr(6))
 	root.size = Vector2i(1400, 950)
@@ -87,4 +91,14 @@ func _run() -> void:
 			var close_path := "user://town_%d_%d_close.png" % [seed_value, city_id]
 			root.get_texture().get_image().save_png(close_path)
 			print("SHOT close %s" % ProjectSettings.globalize_path(close_path))
+			if tilt:
+				main.set_3d_view(true)
+				for i in range(3):
+					for frame in range(90):
+						await process_frame
+				await RenderingServer.frame_post_draw
+				var tilt_path := "user://town_%d_%d_3d.png" % [seed_value, city_id]
+				root.get_texture().get_image().save_png(tilt_path)
+				print("SHOT 3d %s" % ProjectSettings.globalize_path(tilt_path))
+				main.set_3d_view(false)
 	quit(0)

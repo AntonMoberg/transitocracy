@@ -36,7 +36,8 @@ func _run() -> void:
 	print("Slowest road click handler: %.2f ms" % slowest)
 	if slowest > 33.4:
 		errors.append("A road click blocked the frame for %.1f ms" % slowest)
-	if not main.road_draw.active or main.road_draw.start.distance_to(origin + Vector2(0.5, 0.5)) > 0.001:
+	# The last click may snap to a road or junction within the tolerance.
+	if not main.road_draw.active or main.road_draw.start.distance_to(origin + Vector2(0.5, 0.5)) > 0.031:
 		errors.append("Drawing must carry on from the last placed point")
 	if main.road_draw.sent.size() + main.road_draw.pending.size() != 2:
 		errors.append("Both segments must be queued at once, got %d" % (main.road_draw.sent.size() + main.road_draw.pending.size()))

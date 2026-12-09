@@ -1492,12 +1492,15 @@ func _build_details(neighborhood_id: int, deadline: int) -> bool:
 	if not detail_jobs.has(neighborhood_id):
 		var open_step: int = neighborhood.development_plan.completed_phase
 		var new_index := TreeIndex.new()
+		var new_streets: StreetIndex = _street_index(neighborhood)
 		for block in neighborhood.street_layout.blocks:
 			if block.get("park", false) and int(block.get("phase", 1)) <= open_step and not block.get("demolished", false):
-				_park_trees(trees, new_index, block["polygon"], int(block.get("seed", 0)))
-		detail_jobs[neighborhood_id] = {"cursor": 0, "index": new_index}
+				_park_trees(trees, new_index, new_streets, block["polygon"], int(block.get("seed", 0)))
+		detail_jobs[neighborhood_id] = {"cursor": 0, "index": new_index, "streets": new_streets, "fenced": {}}
 	var job: Dictionary = detail_jobs[neighborhood_id]
 	var index: TreeIndex = job["index"]
+	var streets: StreetIndex = job["streets"]
+	var fences := Batch.new()
 	var records: Array = neighborhood.buildings
 	var cursor: int = job["cursor"]
 	while cursor < records.size():
@@ -1515,10 +1518,13 @@ func _build_details(neighborhood_id: int, deadline: int) -> bool:
 			_fan(yards, lot, 0.07, YARD_COLOR)
 		else:
 			_flat_polygon(yards, lot, 0.07, YARD_COLOR)
+		if full:
+			_lot_fence(fences, streets, job["fenced"], lot)
 		if full and record.zone == "Residential":
-			_yard_trees(trees, index, lot, record.footprints, hash(record.id))
+			_yard_trees(trees, index, streets, lot, record.footprints, hash(record.id))
 	job["cursor"] = cursor
 	_add_mesh(chunk.node, yards, "static")
+	_add_mesh(chunk.node, fences, "buildings")
 	_add_mesh(chunk.node, trees, "buildings", true)
 	if cursor < records.size():
 		return false
@@ -1538,7 +1544,13 @@ const PARK_TREE_SPACING_KM = 0.0085
 ## Park trees keep this far (km) from the park's edge: its outline runs down
 ## the middle of the streets around it.
 const PARK_EDGE_KM = 0.013
-const TREE_CELL_KM = 0.01
+const TREE_CELL_KM = 0.012
+## Lot fences: about 1.2 m tall and drawn 0.3 m thick, so the lot lines
+## read from above.
+const FENCE_HEIGHT_M = 1.2
+const FENCE_HALF_KM = 0.00015
+const FENCE_STEP_KM = 0.002
+const FENCE_COLOR = Color("b9ad98")
 
 
 ## Trees placed in a district so far, by grid cell: [point, radius].
@@ -1547,8 +1559,8 @@ class TreeIndex:
 
 	func free_at(point: Vector2, radius: float) -> bool:
 		var cell := Vector2i(floori(point.x / TREE_CELL_KM), floori(point.y / TREE_CELL_KM))
-		for y in range(-1, 2):
-			for x in range(-1, 2):
+		for y in range(-2, 3):
+			for x in range(-2, 3):
 				for other in cells.get(cell + Vector2i(x, y), []):
 					if point.distance_to(other[0]) < radius + float(other[1]):
 						return false
@@ -1561,9 +1573,59 @@ class TreeIndex:
 		cells[cell].append([point, radius])
 
 
+## A district's streets (its own and the roads around it) as segments with
+## their half-widths (km, kerb to centre), by grid cell: trees and fences
+## keep off them.
+class StreetIndex:
+	const CELL := 0.04
+	var cells := {}
+
+	func add(a: Vector2, b: Vector2, half: float) -> void:
+		var box := Rect2(a, Vector2.ZERO).expand(b).grow(half + 0.01)
+		for y in range(floori(box.position.y / CELL), floori(box.end.y / CELL) + 1):
+			for x in range(floori(box.position.x / CELL), floori(box.end.x / CELL) + 1):
+				var cell := Vector2i(x, y)
+				if not cells.has(cell):
+					cells[cell] = []
+				cells[cell].append([a, b, half])
+
+	## How far `point` is from the nearest street's kerb (negative on it).
+	func clearance(point: Vector2) -> float:
+		var best := INF
+		for segment in cells.get(Vector2i(floori(point.x / CELL), floori(point.y / CELL)), []):
+			best = minf(best, point.distance_to(Geometry2D.get_closest_point_to_segment(point, segment[0], segment[1])) - float(segment[2]))
+		return best
+
+
+func _street_index(neighborhood) -> StreetIndex:
+	var index := StreetIndex.new()
+	var layout = neighborhood.street_layout
+	for edge_id in range(layout.edges.size()):
+		if layout.closed_edges.has(edge_id):
+			continue
+		var edge: Vector2 = layout.edges[edge_id]
+		var path: PackedVector2Array = layout.edge_paths.get(edge_id, PackedVector2Array([layout.nodes[int(edge.x)], layout.nodes[int(edge.y)]]))
+		var half: float = (Section.carriageway(layout.classes[edge_id], 1) * 0.5 + Section.sidewalk(layout.classes[edge_id])) * 0.001
+		for point in range(1, path.size()):
+			index.add(path[point - 1], path[point], half)
+	var box: Rect2 = layout.bounds.grow(0.05)
+	for link in host.region.road_links:
+		if not MapGeometry.bounds(link.points).intersects(box):
+			continue
+		var half: float = (Section.carriageway(link.road_class, link.lanes_per_direction) * 0.5 + Section.sidewalk(link.road_class)) * 0.001
+		for point in range(1, link.points.size()):
+			if Rect2(link.points[point - 1], Vector2.ZERO).expand(link.points[point]).grow(0.01).intersects(box):
+				index.add(link.points[point - 1], link.points[point], half)
+	return index
+
+
 ## Places a tree if its canopy is clear of other trees and of `footprints`.
-func _try_tree(batch: Batch, index: TreeIndex, at: Vector2, size: float, rng: RandomNumberGenerator, footprints: Array = []) -> bool:
+func _try_tree(batch: Batch, index: TreeIndex, streets: StreetIndex, at: Vector2, size: float, rng: RandomNumberGenerator, footprints: Array = []) -> bool:
 	var radius: float = TREE_RADIUS_KM * size
+	# The trunk stands off the sidewalk; a big crown may reach over it, not
+	# over the carriageway.
+	if streets.clearance(at) < maxf(0.0015, radius * 0.6):
+		return false
 	if not index.free_at(at, radius * 0.9):
 		return false
 	for footprint in footprints:
@@ -1578,9 +1640,62 @@ func _try_tree(batch: Batch, index: TreeIndex, at: Vector2, size: float, rng: Ra
 	return true
 
 
+## Lot lines as low fences: thin lines seen from above, fences in 3D. Each
+## line is drawn once for the two lots it divides, and not where it runs
+## out over a street or its sidewalk (lots reach the street's centre line).
+func _lot_fence(batch: Batch, streets: StreetIndex, fenced: Dictionary, lot: PackedVector2Array) -> void:
+	for corner in range(lot.size()):
+		var a: Vector2 = lot[corner]
+		var b: Vector2 = lot[(corner + 1) % lot.size()]
+		var length: float = a.distance_to(b)
+		if length < 0.002:
+			continue
+		var key_a := Vector2i(roundi(a.x * 2000.0), roundi(a.y * 2000.0))
+		var key_b := Vector2i(roundi(b.x * 2000.0), roundi(b.y * 2000.0))
+		var key: Array = [key_a, key_b] if key_a < key_b else [key_b, key_a]
+		if fenced.has(key):
+			continue
+		fenced[key] = true
+		# Keep the stretches more than half a metre back from the kerb.
+		var steps: int = ceili(length / FENCE_STEP_KM)
+		var start := -1
+		for step in range(steps + 1):
+			var inside: bool = step < steps and streets.clearance(a.lerp(b, (float(step) + 0.5) / float(steps))) > 0.0005
+			if inside and start < 0:
+				start = step
+			elif not inside and start >= 0:
+				_fence(batch, a.lerp(b, float(start) / float(steps)), a.lerp(b, float(step) / float(steps)))
+				start = -1
+
+
+func _fence(batch: Batch, from_km: Vector2, to_km: Vector2) -> void:
+	var direction: Vector2 = (to_km - from_km).normalized()
+	var side: Vector2 = direction.orthogonal() * FENCE_HALF_KM
+	var a: Vector2 = from_km + side
+	var b: Vector2 = to_km + side
+	var c: Vector2 = to_km - side
+	var d: Vector2 = from_km - side
+	var top: float = FENCE_HEIGHT_M
+	var out := Vector3(side.x, 0.0, side.y).normalized()
+	batch.quad(_v3(a, 0.0), _v3(b, 0.0), _v3(b, top), _v3(a, top), out, FENCE_COLOR.darkened(0.1))
+	batch.quad(_v3(d, 0.0), _v3(c, 0.0), _v3(c, top), _v3(d, top), -out, FENCE_COLOR.darkened(0.1))
+	batch.quad(_v3(a, top), _v3(b, top), _v3(c, top), _v3(d, top), Vector3.UP, FENCE_COLOR)
+
+
+## A tree's size (1 is about 8 m tall with a 5.6 m crown): mostly young or
+## middling trees, some big ones, and now and then an old giant.
+static func _tree_size(rng: RandomNumberGenerator, low: float, high: float) -> float:
+	var roll: float = rng.randf()
+	if roll < 0.06:
+		return rng.randf_range(2.4, 3.4)
+	if roll < 0.25:
+		return rng.randf_range(high, 2.4)
+	return rng.randf_range(low, high)
+
+
 ## Trees in a lot's yards, more on wider lots: mostly behind the house, now
 ## and then one in front.
-func _yard_trees(batch: Batch, index: TreeIndex, lot: PackedVector2Array, footprints: Array, seed_value: int) -> void:
+func _yard_trees(batch: Batch, index: TreeIndex, streets: StreetIndex, lot: PackedVector2Array, footprints: Array, seed_value: int) -> void:
 	var box: Rect2 = MapGeometry.bounds(lot)
 	var lot_center: Vector2 = box.get_center()
 	var house := Vector2.ZERO
@@ -1610,12 +1725,12 @@ func _yard_trees(batch: Batch, index: TreeIndex, lot: PackedVector2Array, footpr
 		# Front yards get a tree now and then; back yards most of them.
 		if (at - house).dot(back) < 0.0 and rng.randf() < 0.75:
 			continue
-		if _try_tree(batch, index, at, rng.randf_range(0.6, 1.25), rng, footprints):
+		if _try_tree(batch, index, streets, at, _tree_size(rng, 0.6, 1.3), rng, footprints):
 			placed += 1
 
 
 ## Trees over a park on a jittered grid, with clearings, kept off its edge.
-func _park_trees(batch: Batch, index: TreeIndex, polygon: PackedVector2Array, seed_value: int) -> void:
+func _park_trees(batch: Batch, index: TreeIndex, streets: StreetIndex, polygon: PackedVector2Array, seed_value: int) -> void:
 	var anchor: Vector2 = polygon[0]
 	var local := PackedVector2Array()
 	for point in polygon:
@@ -1637,7 +1752,7 @@ func _park_trees(batch: Batch, index: TreeIndex, polygon: PackedVector2Array, se
 				var lawn: float = sin(at.x * 70.0 + phase.x) * cos(at.y * 70.0 + phase.y)
 				if lawn > 0.45 or not Geometry2D.is_point_in_polygon(at, part):
 					continue
-				_try_tree(batch, index, at + anchor, rng.randf_range(0.9, 1.9), rng)
+				_try_tree(batch, index, streets, at + anchor, _tree_size(rng, 0.9, 1.9), rng)
 
 
 ## A low-poly broadleaf tree: a square trunk under a crown of `sides` faces,

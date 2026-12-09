@@ -1,13 +1,13 @@
 extends RefCounted
 ## Street patterns by terrain and era (docs/organic_growth_plan.md §3.3, G6).
 ## Each growth site picks its own pattern:
-## - Organic on hills: the lattice's inner corners are nudged by smooth noise,
-##   so streets bend slightly and blocks vary;
+## - Organic on steep hills: the lattice's inner corners are nudged by smooth
+##   noise, fading out towards the district's edge, so streets bend slightly
+##   inside but meet the edge square;
 ## - Grid on flat land along an arterial (the chart as it is);
 ## - Fine grid in a financial district;
 ## - Loops at the edge of a grown town ("later era") or under a low-density
-##   policy: streets curve in long, gentle bends, and some inner streets end
-##   as cul-de-sacs (blocks keep the town's size: suburbs in grid cities keep
+##   policy: the grid stays square, but some inner streets end as cul-de-sacs (blocks keep the town's size: suburbs in grid cities keep
 ##   80–100 m deep blocks, they do not double them);
 ## - Industrial next to highways or industry: large blocks.
 ## Sites are bounded by arterials and collectors, so patterns meet at those
@@ -28,8 +28,8 @@ const INDUSTRIAL := "Industrial"
 ## other row and column.
 const VARIANT := {ORGANIC: 0, GRID: 0, FINE_GRID: 0, LOOPS: 0, INDUSTRIAL: 3}
 
-## Hills: slope above this (6%) at the site grows organic streets.
-const ORGANIC_SLOPE := 0.06
+## Hills: slope above this (12%) at the site grows organic streets.
+const ORGANIC_SLOPE := 0.12
 ## A town with this many households builds looping suburbs at its edge...
 const SUBURB_HOUSEHOLDS := 4000
 ## ...beyond this distance from its centre.
@@ -39,11 +39,10 @@ const HIGHWAY_REACH_KM := 0.35
 ## a site industrial.
 const INDUSTRY_NEAR := 0.6
 ## How far organic corners move (km), and how often they bend (per km).
-const WARP_KM := 0.016
+const WARP_KM := 0.03
 const WARP_FREQUENCY := 6.0
-## Looping suburbs bend further and more slowly: long curves.
-const LOOP_WARP_KM := 0.035
-const LOOP_WARP_FREQUENCY := 2.5
+## Bending fades in over this distance (km) from the district's edge.
+const WARP_TAPER_KM := 0.15
 ## A block shallower than this (km; area over its longest side) cannot hold
 ## a row of lots (real lots are 30–38 m deep): it joins its neighbour, so a
 ## district's last row reaches the road or district next to it.
@@ -85,10 +84,11 @@ static func choose(region, city_id: int, polygon: PackedVector2Array) -> String:
 ## not move (on the outline or an arterial).
 static func shape(layout, pattern: String, fixed: Dictionary, seed_value: int) -> void:
 	merge_slivers(layout)
+	# Grid cities keep their streets straight and square; only streets
+	# climbing a steep hill bend (San Francisco's Twin Peaks), and they meet
+	# the district's edge square, so neighbouring grids line up.
 	if pattern == ORGANIC:
 		_warp(layout, fixed, seed_value, WARP_KM, WARP_FREQUENCY)
-	elif pattern == LOOPS:
-		_warp(layout, fixed, seed_value, LOOP_WARP_KM, LOOP_WARP_FREQUENCY)
 
 
 ## Joins blocks too shallow for a row of lots (slivers where the chart meets
@@ -206,7 +206,13 @@ static func _warp(layout, fixed: Dictionary, seed_value: int, amount_km: float, 
 		var point: Vector2 = layout.nodes[node_id]
 		if not Geometry2D.is_point_in_polygon(point, layout.polygon):
 			continue
-		var offset := Vector2(noise.get_noise_2d(point.x, point.y), noise.get_noise_2d(point.x + 31.7, point.y - 12.3)) * amount_km
+		# Corners near the district's edge hardly move: streets meet the
+		# edge square, as the grid next door does.
+		var edge_km := INF
+		for index in range(layout.polygon.size()):
+			edge_km = minf(edge_km, point.distance_to(Geometry2D.get_closest_point_to_segment(point, layout.polygon[index], layout.polygon[(index + 1) % layout.polygon.size()])))
+		var taper: float = smoothstep(0.0, WARP_TAPER_KM, edge_km)
+		var offset := Vector2(noise.get_noise_2d(point.x, point.y), noise.get_noise_2d(point.x + 31.7, point.y - 12.3)) * amount_km * taper
 		var moved: Vector2 = point + offset
 		if Geometry2D.is_point_in_polygon(moved, layout.polygon):
 			layout.nodes[node_id] = moved
