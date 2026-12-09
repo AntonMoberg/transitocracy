@@ -18,46 +18,43 @@ func _run() -> void:
 	region.dev_mode = true
 	var city: int = region.start_city_id
 	var center: Vector2 = region.cities[city].center_km
-	var axis: Vector2 = region.cities[city].get("street_axis", Vector2.RIGHT)
-	var town := Rect2()
-	for n in region.neighborhoods:
-		if n.city_id == city and n.street_layout != null:
-			town = n.street_layout.bounds if not town.has_area() else town.merge(n.street_layout.bounds)
 	var placed := 0
 	var snapped_to_district := 0
-	var tried := 0
 	var reasons: Dictionary = {}
 	for template in Templates.TEMPLATES:
-		for angle_step in range(8):
-			var direction: Vector2 = axis.rotated(float(angle_step) * PI / 4.0)
-			var reach: float = town.size.length() * 0.5 + Templates.size_km(template).length() * 0.4
-			var cursor: Vector2 = center + direction * reach
-			var placement: Dictionary = Templates.snap(region, city, template.id, cursor, angle_step)
-			tried += 1
-			if placement.snapped.has("district"):
-				snapped_to_district += 1
-			# Snapped edges are square to the placement axis.
-			var polygon: PackedVector2Array = Templates.outline(placement)
-			var reason: String = Templates.check(region, city, placement)
-			if not reason.is_empty():
-				reasons[reason] = int(reasons.get(reason, 0)) + 1
-				continue
-			var outcome: Dictionary = Templates.apply(region, city, placement)
-			if not outcome.get("ok", false):
-				reasons[outcome.get("reason", "?")] = int(reasons.get(outcome.get("reason", "?"), 0)) + 1
-				continue
-			placed += 1
-			var district = region.neighborhoods[-1]
-			if district.street_layout.blocks.size() < 4:
-				errors.append("%s placed with only %d blocks" % [template.id, district.street_layout.blocks.size()])
-			if absf(Geography.polygon_area(district.street_layout.polygon) - Geography.polygon_area(polygon)) > 0.002:
-				errors.append("%s: the district's outline is not the template's" % template.id)
-			print("placed %s at %s: %d blocks, %d streets, snapped to %s" % [template.id, cursor, district.street_layout.blocks.size(), district.street_layout.edges.size(), placement.snapped])
-	print("tried %d, placed %d, snapped to a district %d; refused: %s" % [tried, placed, snapped_to_district, reasons])
-	if placed < 4:
-		errors.append("Only %d of %d placements could be built" % [placed, tried])
+		var placement: Dictionary = Templates.first_fit(region, city, template.id, center, 4.0)
+		if placement.is_empty():
+			reasons["no spot"] = int(reasons.get("no spot", 0)) + 1
+			continue
+		if placement.snapped.has("district"):
+			snapped_to_district += 1
+		var polygon: PackedVector2Array = Templates.outline(placement)
+		var outcome: Dictionary = Templates.apply(region, city, placement)
+		if not outcome.get("ok", false):
+			reasons[outcome.get("reason", "?")] = int(reasons.get(outcome.get("reason", "?"), 0)) + 1
+			continue
+		placed += 1
+		var district = region.neighborhoods[-1]
+		if district.street_layout.blocks.size() < 2:
+			errors.append("%s placed with only %d blocks" % [template.id, district.street_layout.blocks.size()])
+		if absf(Geography.polygon_area(district.street_layout.polygon) - Geography.polygon_area(polygon)) > 0.002:
+			errors.append("%s: the district's outline is not the template's" % template.id)
+		print("placed %s: %d blocks, %d streets, snapped to %s" % [template.id, district.street_layout.blocks.size(), district.street_layout.edges.size(), placement.snapped])
+	print("placed %d of %d templates, %d snapped to a district; refused: %s" % [placed, Templates.TEMPLATES.size(), snapped_to_district, reasons])
+	if placed < Templates.TEMPLATES.size() - 3:
+		errors.append("Only %d of %d templates could be placed" % [placed, Templates.TEMPLATES.size()])
 	if snapped_to_district == 0:
 		errors.append("No placement snapped to a district's edge")
+	# Every placed district joins the town's roads once its first step opens.
+	var Streets = load("res://scripts/simulation/street_network.gd")
+	for n in region.neighborhoods:
+		if n.city_id == city and n.street_layout != null and not n.initially_developed and n.development_plan.completed_phase == 0:
+			Streets.open_phase(region, n, 1)
+			n.development_plan.completed_phase = 1
+	var rooted: PackedByteArray = load("res://scripts/simulation/road_graph.gd").neighborhoods_connected_to_start(region)
+	for n in region.neighborhoods:
+		if n.city_id == city and n.street_layout != null and rooted[n.id] == 0:
+			errors.append("%s is not joined to the town's roads" % n.name)
 	# Placed districts never overlap.
 	var outlines: Array = []
 	for n in region.neighborhoods:

@@ -77,7 +77,8 @@ func _run() -> void:
 		var mixed: Dictionary = TransitNetwork.plan_line(region, TransitNetwork.METRO, stations, false, 6.0, mixed_kinds)
 		var split: Dictionary = TransitNetwork.metro_cost(mixed.line)
 		_check(split.elevated_km > 0.0 and split.tunnel_km > 0.0, "construction is chosen per leg (%d stops, %s)" % [mixed.line.stop_points.size(), split])
-		var bus: Dictionary = TransitNetwork.plan_line(region, TransitNetwork.BUS, points, false, 6.0)
+		# The bus stops at the metro's stations (the metro merges close ones).
+		var bus: Dictionary = TransitNetwork.plan_line(region, TransitNetwork.BUS, stations, false, 6.0)
 		var bus_preview: Dictionary = TransitTool.predict(region, flow, bus.line)
 		var metro_preview: Dictionary = TransitTool.predict(region, flow, tunnel.line)
 		print("Same stops every 6 min: bus %.0f riders, metro %.0f riders" % [bus_preview.riders, metro_preview.riders])

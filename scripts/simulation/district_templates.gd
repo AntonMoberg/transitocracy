@@ -16,6 +16,7 @@ const DevelopmentPlanner = preload("res://scripts/simulation/development_planner
 const StreetPatterns = preload("res://scripts/simulation/street_patterns.gd")
 const Geography = preload("res://scripts/simulation/state_geography.gd")
 const Roads = preload("res://scripts/simulation/road_link_data.gd")
+const RoadGraph = preload("res://scripts/simulation/road_graph.gd")
 
 ## The standard unit: districts and blocks are whole cells.
 const CELL_KM := 0.04
@@ -29,17 +30,17 @@ const ROAD_INSIDE_KM := 0.015
 ## Outlines in cells, counter-clockwise; block = [cells along x, cells
 ## along y]; organic interiors bend by warp_km (fading out at the edges).
 const TEMPLATES := [
-	{"id": "rows_square", "name": "Row houses · square", "cells": [[0, 0], [10, 0], [10, 10], [0, 10]], "block": [5, 2], "pattern": "Grid"},
-	{"id": "rows_long", "name": "Row houses · long", "cells": [[0, 0], [20, 0], [20, 10], [0, 10]], "block": [5, 2], "pattern": "Grid"},
-	{"id": "square_blocks", "name": "Square blocks", "cells": [[0, 0], [12, 0], [12, 12], [0, 12]], "block": [3, 3], "pattern": "Grid"},
-	{"id": "downtown", "name": "Downtown · small blocks", "cells": [[0, 0], [8, 0], [8, 8], [0, 8]], "block": [2, 2], "pattern": "Fine grid"},
-	{"id": "l_shape", "name": "L-shape", "cells": [[0, 0], [16, 0], [16, 8], [8, 8], [8, 16], [0, 16]], "block": [4, 2], "pattern": "Grid"},
-	{"id": "t_shape", "name": "T-shape", "cells": [[0, 0], [18, 0], [18, 6], [12, 6], [12, 16], [6, 16], [6, 6], [0, 6]], "block": [3, 2], "pattern": "Grid"},
-	{"id": "garden_hexagon", "name": "Garden suburb · hexagon", "cells": [[4, 0], [12, 0], [16, 7], [12, 14], [4, 14], [0, 7]], "block": [4, 2], "pattern": "Organic", "warp_km": 0.045, "warp_frequency": 3.5},
-	{"id": "flowing_square", "name": "Flowing streets · square", "cells": [[0, 0], [14, 0], [14, 14], [0, 14]], "block": [4, 2], "pattern": "Organic", "warp_km": 0.05, "warp_frequency": 3.0},
-	{"id": "village_octagon", "name": "Village · octagon", "cells": [[3, 0], [9, 0], [12, 3], [12, 9], [9, 12], [3, 12], [0, 9], [0, 3]], "block": [3, 2], "pattern": "Organic", "warp_km": 0.035, "warp_frequency": 4.5},
-	{"id": "crescent", "name": "Crescent suburb", "cells": [[0, 0], [16, 0], [16, 6], [12, 10], [6, 12], [0, 12]], "block": [4, 2], "pattern": "Organic", "warp_km": 0.045, "warp_frequency": 3.0},
-	{"id": "industrial", "name": "Industrial · large lots", "cells": [[0, 0], [16, 0], [16, 12], [0, 12]], "block": [8, 4], "pattern": "Industrial"},
+	{"id": "rows_square", "short": "Rows", "name": "Row houses · square", "cells": [[0, 0], [10, 0], [10, 10], [0, 10]], "block": [5, 2], "pattern": "Grid"},
+	{"id": "rows_long", "short": "Long rows", "name": "Row houses · long", "cells": [[0, 0], [20, 0], [20, 10], [0, 10]], "block": [5, 2], "pattern": "Grid"},
+	{"id": "square_blocks", "short": "Squares", "name": "Square blocks", "cells": [[0, 0], [12, 0], [12, 12], [0, 12]], "block": [3, 3], "pattern": "Grid"},
+	{"id": "downtown", "short": "Downtown", "name": "Downtown · small blocks", "cells": [[0, 0], [8, 0], [8, 8], [0, 8]], "block": [2, 2], "pattern": "Fine grid"},
+	{"id": "l_shape", "short": "L-shape", "name": "L-shape", "cells": [[0, 0], [16, 0], [16, 8], [8, 8], [8, 16], [0, 16]], "block": [4, 2], "pattern": "Grid"},
+	{"id": "t_shape", "short": "T-shape", "name": "T-shape", "cells": [[0, 0], [18, 0], [18, 6], [12, 6], [12, 16], [6, 16], [6, 6], [0, 6]], "block": [3, 2], "pattern": "Grid"},
+	{"id": "garden_hexagon", "short": "Hexagon", "name": "Garden suburb · hexagon", "cells": [[4, 0], [12, 0], [16, 7], [12, 14], [4, 14], [0, 7]], "block": [4, 2], "pattern": "Organic", "warp_km": 0.045, "warp_frequency": 3.5},
+	{"id": "flowing_square", "short": "Flowing", "name": "Flowing streets · square", "cells": [[0, 0], [14, 0], [14, 14], [0, 14]], "block": [4, 2], "pattern": "Organic", "warp_km": 0.05, "warp_frequency": 3.0},
+	{"id": "village_octagon", "short": "Village", "name": "Village · octagon", "cells": [[3, 0], [9, 0], [12, 3], [12, 9], [9, 12], [3, 12], [0, 9], [0, 3]], "block": [3, 2], "pattern": "Organic", "warp_km": 0.035, "warp_frequency": 4.5},
+	{"id": "crescent", "short": "Crescent", "name": "Crescent suburb", "cells": [[0, 0], [16, 0], [16, 6], [12, 10], [6, 12], [0, 12]], "block": [4, 2], "pattern": "Organic", "warp_km": 0.045, "warp_frequency": 3.0},
+	{"id": "industrial", "short": "Industrial", "name": "Industrial · large lots", "cells": [[0, 0], [16, 0], [16, 12], [0, 12]], "block": [8, 4], "pattern": "Industrial"},
 ]
 
 
@@ -84,11 +85,19 @@ static func snap_lines(region, box: Rect2) -> Array:
 		var layout = neighborhood.street_layout
 		if layout == null or not layout.bounds.intersects(box):
 			continue
+		var grid: Vector2 = layout.grid_axis.normalized() if layout.grid_axis.length_squared() > 0.01 else Vector2.ZERO
 		for index in range(layout.polygon.size()):
 			var a: Vector2 = layout.polygon[index]
 			var b: Vector2 = layout.polygon[(index + 1) % layout.polygon.size()]
-			if a.distance_to(b) > 0.02 and Rect2(a, Vector2.ZERO).expand(b).intersects(box):
-				lines.append([a, b, "district"])
+			if a.distance_to(b) <= 0.02 or not Rect2(a, Vector2.ZERO).expand(b).intersects(box):
+				continue
+			# Only edges along the district's own grid: a hexagon's slanted
+			# sides would turn the newcomer off the town grid.
+			if grid != Vector2.ZERO:
+				var along: float = absf((b - a).normalized().dot(grid))
+				if along > 0.02 and along < 0.9998:
+					continue
+			lines.append([a, b, "district"])
 	for link in region.road_links:
 		if link.road_class not in [Roads.ARTERIAL, Roads.COLLECTOR] or link.points.size() < 2:
 			continue
@@ -225,6 +234,21 @@ static func _overlaps_district(region, polygon: PackedVector2Array) -> bool:
 	return false
 
 
+## The first placement of the template that can be built, searched in rings
+## around `center` out to `radius_km`, or {}.
+static func first_fit(region, city_id: int, template_id: String, center: Vector2, radius_km: float = 3.0) -> Dictionary:
+	var ring := 0.3
+	while ring <= radius_km:
+		var spots: int = maxi(8, roundi(TAU * ring / 0.25))
+		for spot in range(spots):
+			var cursor: Vector2 = center + Vector2.from_angle(TAU * float(spot) / float(spots)) * ring
+			var placement: Dictionary = snap(region, city_id, template_id, cursor, spot)
+			if not placement.is_empty() and check(region, city_id, placement).is_empty() and not buildable(region, city_id, placement).is_empty():
+				return placement
+		ring += 0.25
+	return {}
+
+
 ## Whether the placement can be built: "" or the reason it cannot.
 static func check(region, city_id: int, placement: Dictionary) -> String:
 	var polygon: PackedVector2Array = outline(placement)
@@ -264,7 +288,7 @@ static func check(region, city_id: int, placement: Dictionary) -> String:
 				total += 1
 				if region.terrain.water_at(point):
 					wet += 1
-		if total > 0 and float(wet) / float(total) > 0.25:
+		if total > 0 and float(wet) / float(total) > 0.1:
 			return "Too much of it is water."
 	return ""
 
@@ -306,7 +330,7 @@ static func preview_streets(placement: Dictionary) -> Array:
 
 
 ## The streets and blocks of a placed district: {layout, frontage_id}.
-static func layout_for(region, city_id: int, placement: Dictionary) -> Dictionary:
+static func layout_for(region, city_id: int, placement: Dictionary, pattern: String = "") -> Dictionary:
 	var template: Dictionary = by_id(placement.template)
 	var axis: Vector2 = placement.axis
 	var key := "placed:%d:%s:%d:%d:%d" % [city_id, template.id, roundi(placement.origin.x * 1000.0), roundi(placement.origin.y * 1000.0), roundi(rad_to_deg(axis.angle()) * 10.0)]
@@ -317,11 +341,28 @@ static func layout_for(region, city_id: int, placement: Dictionary) -> Dictionar
 		"row_spacing": float(template.block[1]) * CELL_KM,
 		"key": key,
 	}
-	var piece := {"polygon": outline(placement), "chart": chart, "key": key, "pattern": template.pattern}
+	var piece := {"polygon": outline(placement), "chart": chart, "key": key, "pattern": template.pattern if pattern.is_empty() else pattern}
 	if template.has("warp_km"):
 		piece["warp_km"] = template.warp_km
 		piece["warp_frequency"] = template.get("warp_frequency", StreetPatterns.WARP_FREQUENCY)
 	return AreaGrowth.make_layout(region, city_id, piece)
+
+
+## The placement's layout when it can be built: it has blocks, and its
+## frontage (an arterial or collector along a side) reaches the town's
+## centre by road. Otherwise {}.
+static func buildable(region, city_id: int, placement: Dictionary) -> Dictionary:
+	var generated: Dictionary = layout_for(region, city_id, placement)
+	if int(generated.frontage_id) < 0 or generated.layout.blocks.is_empty() or generated.layout.core_paths.is_empty():
+		return {}
+	var index: int = RoadGraph.link_index(region, int(generated.frontage_id))
+	if index < 0 or region.road_links[index].road_class not in [Roads.ARTERIAL, Roads.COLLECTOR]:
+		return {}
+	var hub: Array[int] = [region.city_hub_node_ids[city_id]]
+	var reached: PackedByteArray = RoadGraph._nodes_connected_to(region, hub)
+	if reached[region.road_links[index].from_node_id] == 0 or reached[region.road_links[index].to_node_id] == 0:
+		return {}
+	return generated
 
 
 ## Builds a placed district: its streets are laid out and it starts growing
@@ -330,9 +371,9 @@ static func apply(region, city_id: int, placement: Dictionary) -> Dictionary:
 	var reason: String = check(region, city_id, placement)
 	if not reason.is_empty():
 		return {"ok": false, "reason": reason}
-	var generated: Dictionary = layout_for(region, city_id, placement)
-	if int(generated.frontage_id) < 0 or generated.layout.blocks.is_empty():
-		return {"ok": false, "reason": "It needs an arterial or collector along one side."}
+	var generated: Dictionary = buildable(region, city_id, placement)
+	if generated.is_empty():
+		return {"ok": false, "reason": "It needs an arterial or collector along one side, joined to the town."}
 	DevelopmentPlanner._register_candidate(region, generated.layout, -1, int(generated.frontage_id))
 	var candidate_id: int = region.development_candidates.size() - 1
 	region.development_candidates[candidate_id]["placed"] = placement.duplicate()

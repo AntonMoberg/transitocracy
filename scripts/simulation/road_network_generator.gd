@@ -8,9 +8,15 @@ const RoadGraph = preload("res://scripts/simulation/road_graph.gd")
 const Topology = preload("res://scripts/simulation/road_topology.gd")
 
 
+## Towns start on their own: no country roads join them for now (the player
+## builds those).
+const COUNTRY_ROADS := false
+
+
 static func generate(region,progress=null) -> void:
 	_build_city_streets(region,progress)
-	_build_regional_roads(region,progress)
+	if COUNTRY_ROADS:
+		_build_regional_roads(region,progress)
 
 
 static func _build_city_streets(region,progress=null) -> void:

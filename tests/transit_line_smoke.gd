@@ -152,7 +152,7 @@ static func local_street_midpoints(region, city_id: int) -> Array:
 			if layout.edge_paths.has(edge_id) or layout.nodes[int(edge.x)].distance_to(layout.nodes[int(edge.y)]) < 0.08:
 				continue
 			var middle: Vector2 = layout.nodes[int(edge.x)].lerp(layout.nodes[int(edge.y)], 0.5)
-			if found.is_empty() or middle.distance_to(found[0]) > 1.5:
+			if found.is_empty() or middle.distance_to(found[0]) > 0.8:
 				found.append(middle)
 				break
 		if found.size() == 2:

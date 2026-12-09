@@ -259,6 +259,9 @@ func hover(region, world: Vector2, tolerance_km: float) -> Dictionary:
 ## map asks for it through tick() once the cursor has settled.
 func refresh_enclosed(region) -> void:
 	_wanted_key = 0
+	# Only while towns fill enclosed land by themselves (GrowthDirector).
+	if not preload("res://scripts/simulation/growth_director.gd").AUTO_DISTRICTS:
+		return
 	var key: int = _drawing_key(region)
 	if key == _enclosed_key:
 		return
@@ -286,6 +289,8 @@ func tick(region) -> bool:
 
 
 func _want_enclosed(region) -> void:
+	if not preload("res://scripts/simulation/growth_director.gd").AUTO_DISTRICTS:
+		return
 	var key: int = _drawing_key(region)
 	if key == _enclosed_key:
 		_wanted_key = 0

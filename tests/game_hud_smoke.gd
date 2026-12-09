@@ -31,10 +31,15 @@ func _run() -> void:
 		for section in ["Roads","Zoning","Map","Statistics","Menu"]:
 			hud.section_buttons[section].pressed.emit()
 			for step in range(3): await process_frame
-			_check(hud.section==section and hud.drawers[section].visible,"Toolbar did not open "+section)
+			# Zoning opens its district shapes bar; its drawer (parks and
+			# policies) opens from there.
+			var panel: Control = hud.shape_bar if section=="Zoning" else hud.drawers[section]
+			_check(hud.section==section and panel.visible,"Toolbar did not open "+section)
+			if section=="Zoning":
+				_check(not hud.drawers.Zoning.visible,"The Zoning drawer must stay closed until asked for")
 			_check(map.size==map_size,"Opening "+section+" resized the map")
 			_check(map._screen_to_world(map.size*.5).distance_to(center)<.0001 and absf(map._map_scale()*map.zoom-pixels)<.001,"Opening "+section+" changed the camera")
-			var drawer: Rect2 = hud.drawers[section].get_global_rect()
+			var drawer: Rect2 = panel.get_global_rect()
 			_check(drawer.position.x>=0 and drawer.end.x<=main.size.x+.1 and drawer.end.y<hud.footer.position.y,"Drawer does not fit: "+section)
 			# Clicking a panel's padding must not select or build underneath it.
 			await _click(drawer.position+Vector2(3,3))

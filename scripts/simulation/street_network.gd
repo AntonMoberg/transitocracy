@@ -8,6 +8,7 @@ const RoadNode = preload("res://scripts/simulation/road_node_data.gd")
 const Planner = preload("res://scripts/simulation/road_planner.gd")
 const Geography = preload("res://scripts/simulation/state_geography.gd")
 const Spatial = preload("res://scripts/simulation/street_spatial_index.gd")
+const RoadGraph = preload("res://scripts/simulation/road_graph.gd")
 const Paths = preload("res://scripts/simulation/street_paths.gd")
 const Character = preload("res://scripts/simulation/neighborhood_character.gd")
 const BorderSeams = preload("res://scripts/simulation/city_border_seams.gd")
@@ -39,6 +40,7 @@ static func attach(region, neighborhood, layout, completed: bool = false, prepar
 	neighborhood.developable_area_ha = minf(neighborhood.developable_area_ha, neighborhood.land_area_ha)
 	if completed:
 		open_phase(region, neighborhood, layout.phase_count())
+		stitch(region, layout.bounds.grow(0.01))
 		plan.status = "Completed"
 		ParcelGeometry.update_buildings(neighborhood)
 	if region.building_model_version>0 and prepare_buildings:
@@ -226,6 +228,11 @@ static func open_phase(region, neighborhood, phase: int) -> bool:
 			region.road_links.append(link)
 			if not plan.core_link_ids.has(path_index):
 				plan.core_link_ids[path_index] = link.id
+			_join_passing_nodes(region, link.id)
+	# A junction of this district inside an existing road (a neighbour's
+	# street along the shared border) splits that road, so the two connect.
+	for global_id in plan.core_node_ids.values():
+		_join_onto_passing_links(region, int(global_id))
 	# Local streets that end on an arterial are also traffic portals. Their
 	# junctions must exist in the road graph even though local edges are kept
 	# in the neighborhood's lightweight street layout.
@@ -575,26 +582,100 @@ static func _near_polygon_edge(polygon: PackedVector2Array, point: Vector2) -> b
 	return false
 
 
+## A new street that runs through a junction already in the road graph (a
+## neighbouring district's street ending on their shared border) is split
+## there, so the two connect.
+static func _join_passing_nodes(region, link_id: int) -> void:
+	var queue: Array[int] = [link_id]
+	var splits := 0
+	while not queue.is_empty() and splits < 16:
+		var current: int = queue.pop_front()
+		var index: int = RoadGraph.link_index(region, current)
+		if index < 0:
+			continue
+		var link = region.road_links[index]
+		var found := -1
+		for segment in range(1, link.points.size()):
+			var a: Vector2 = link.points[segment - 1]
+			var b: Vector2 = link.points[segment]
+			var steps: int = maxi(1, ceili(a.distance_to(b) / 0.02))
+			for step in range(steps + 1):
+				for node_id in Spatial.near_nodes(region, a.lerp(b, float(step) / float(steps))):
+					if node_id == link.from_node_id or node_id == link.to_node_id:
+						continue
+					var at: Vector2 = region.road_nodes[node_id].position_km
+					if at.distance_to(link.points[0]) < 0.002 or at.distance_to(link.points[-1]) < 0.002:
+						continue
+					if Geometry2D.get_closest_point_to_segment(at, a, b).distance_to(at) < 0.001:
+						found = node_id
+						break
+				if found >= 0:
+					break
+			if found >= 0:
+				break
+		if found < 0:
+			continue
+		var count: int = region.road_links.size()
+		Planner._split_link(region, current, found, region.road_nodes[found].position_km)
+		splits += 1
+		queue.append(current)
+		if region.road_links.size() > count:
+			queue.append(region.road_links[-1].id)
+
+
+## Joins every road junction in `box` to the arterials and collectors that
+## run through it without stopping there (district streets meeting on a
+## shared border at junctions the other side lacked).
+static func stitch(region, box: Rect2) -> void:
+	for node in region.road_nodes:
+		if node.kind == "Neighborhood" or node.is_interchange or not box.has_point(node.position_km):
+			continue
+		_join_onto_passing_links(region, node.id)
+
+
+static func _join_onto_passing_links(region, node_id: int) -> void:
+	var at: Vector2 = region.road_nodes[node_id].position_km
+	for link_index in Spatial.near_links(region, at):
+		if link_index >= region.road_links.size():
+			continue
+		var link = region.road_links[link_index]
+		if link.road_class not in [Roads.ARTERIAL, Roads.COLLECTOR] or link.from_node_id == node_id or link.to_node_id == node_id:
+			continue
+		if at.distance_to(link.points[0]) < 0.002 or at.distance_to(link.points[-1]) < 0.002:
+			continue
+		if Planner.closest_point(link.points, at).distance_to(at) < 0.001:
+			Planner._split_link(region, link.id, node_id, at)
+			return
+
+
+## A collector that already runs along the whole path, or -1. Each stretch
+## between two samples must lie on one collector: two that only touch the
+## path's ends do not cover it.
 static func _covered_by_collectors(region, points: PackedVector2Array) -> int:
 	if points.size() < 2:
 		return -1
 	var first_link_id := -1
+	var previous: Array = []
 	for segment in range(1, points.size()):
 		var first: Vector2 = points[segment - 1]
 		var last: Vector2 = points[segment]
-		var samples: int = maxi(1, ceili(first.distance_to(last) / 0.04))
+		var samples: int = maxi(2, ceili(first.distance_to(last) / 0.04))
 		for sample_index in range(samples + 1):
 			var point: Vector2 = first.lerp(last, float(sample_index) / float(samples))
-			var covering_id := -1
+			var covering: Array = []
 			for link_index in Spatial.near_links(region, point):
 				var link = region.road_links[link_index]
 				if link.road_class == Roads.COLLECTOR and Planner.closest_point(link.points, point).distance_to(point) < 0.0015:
-					covering_id = link.id
-					break
-			if covering_id < 0:
+					covering.append(link.id)
+			if covering.is_empty():
 				return -1
-			if first_link_id < 0:
-				first_link_id = covering_id
+			if not previous.is_empty():
+				var shared: Array = covering.filter(func(id: int) -> bool: return previous.has(id))
+				if shared.is_empty():
+					return -1
+				if first_link_id < 0:
+					first_link_id = shared[0]
+			previous = covering
 	return first_link_id
 
 

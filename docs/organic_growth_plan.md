@@ -446,4 +446,14 @@ The player now places predefined districts; towns no longer start districts on l
 - **Checks:** inside the town, no overlap with a district, no highway through it, no arterial or collector through its interior (along an edge is fine), at most a quarter water, and an arterial or collector along a side (its frontage).
 - **Placing:** the Zoning panel's DISTRICTS list and Place button; left click places, R or right click turns, Esc stops. The ghost shows the outline and a sketch of its streets in about 3 ms per move; the real layout runs on the background worker as a `place_district` region edit (undoable), through `AreaGrowth.make_layout` with the template's chart, pattern and warp.
 - **Ribbon houses removed** (`ribbon_growth.gd` and its inventory exceptions).
-- Still to do: founding starter towns from templates, a gap-filler tool (parks, parking, plazas, landmarks), a demand meter with a map overlay of where demand is, and limiting arterial/collector drawing to fit district shapes. `tools/growth_shot.gd place=N` draws a town with N placed districts.
+- Still to do: a gap-filler tool (parks, parking, plazas, landmarks), a demand meter with a map overlay of where demand is, and limiting arterial/collector drawing to fit district shapes. `tools/growth_shot.gd place=N` draws a town with N placed districts.
+
+### Round 7: towns founded from templates, shape toolbar
+
+- **Founding** (`town_founding.gd`): a cross of arterials through the centre (turned to the driest of 12 angles), a downtown and three starter shapes fitted into its corners, then districts snapped on beside the town, nearest the centre first, until it covers about 1.1 km² per founding district (19–20 districts, 4.5 km², ~9,000 people). Every district goes through `DistrictTemplates.buildable`: its frontage must reach the town's centre by road.
+- **No country roads** for now (`RoadNetworkGenerator.COUNTRY_ROADS`): towns start apart.
+- **No automatic proposals:** enclosed land is no longer proposed, previewed while drawing roads, or listed in the Zoning panel.
+- **Shape toolbar:** Zoning opens a strip of district shapes above the footer (outline and street sketch per button); parks and policies open from its "Parks & policies" button.
+- **Snapping** uses only district edges along their district's grid, so a hexagon's slanted side no longer turns its neighbour off the town grid.
+- **Street joins:** districts with different block sizes meet on a shared border at junctions only one side has. New streets now split at junctions they pass through, a district's junctions split neighbouring streets that run through them, and a path counts as covered by existing collectors only if one collector runs along each stretch of it.
+- Known: a small organic district (octagon) can leave a piece of its collectors joined to the rest only by local streets; districts are never founded onto such a piece, but the piece itself remains.

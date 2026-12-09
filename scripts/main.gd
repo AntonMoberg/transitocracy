@@ -157,8 +157,8 @@ var park_preview_serial:=0
 var park_status:Label
 var park_apply:Button
 var park_tool_selector:OptionButton
-var district_template_input: OptionButton
-var district_place_button: Button
+## The district shape buttons in the HUD's shape bar, by template id.
+var district_buttons: Dictionary = {}
 var district_status: Label
 var district_quarter := 0
 var district_cursor := Vector2.INF
@@ -885,11 +885,6 @@ func _build_hud_map_controls() -> void:
 	hud.trips_toggle.toggled.connect(func(enabled): _on_map_mode_selected(1 if enabled else 0))
 	hud.slots.Statistics.add_child(hud.trips_toggle)
 	hud.slots.Statistics.move_child(hud.trips_toggle,2)
-	var zoning_hint := Label.new()
-	zoning_hint.text = "Amber: land the town will grow into · Green: growing. Select one to see why."
-	zoning_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	hud.slots.Zoning.add_child(zoning_hint)
-	hud.slots.Zoning.move_child(zoning_hint,0)
 
 
 func _on_hud_section(value: String) -> void:
@@ -919,7 +914,7 @@ func _dismiss_hud() -> void:
 		clear_flow_trace()
 		return
 	if map_view!=null and not map_view.district_placing.is_empty():
-		district_place_button.button_pressed=false
+		_choose_district("")
 		return
 	if map_view!=null and not map_view.park_mode.is_empty():
 		if not map_view.park_blocks.is_empty():
@@ -2145,8 +2140,8 @@ func _show_candidate_inspector(reset_scroll: bool = true) -> void:
 
 
 func _on_map_mode_selected(index: int) -> void:
-	if index!=2 and district_place_button!=null and district_place_button.button_pressed:
-		district_place_button.button_pressed=false
+	if index!=2 and map_view!=null and not map_view.district_placing.is_empty():
+		_choose_district("")
 	if index!=2 and map_view!=null and not map_view.park_mode.is_empty():
 		park_tool_selector.select(0)
 		_set_park_tool(0)
@@ -2511,7 +2506,7 @@ func _poll_road_rebuild() -> void:
 			_refresh_join_button(region.jurisdictions[selected_jurisdiction_id])
 			join_city_button.text = result.reason
 		if result.edit_kind=="place_district":
-			district_status.text=result.reason+"\n"+_district_hint()
+			district_status.text=result.reason
 		if result.edit_kind=="parks":
 			_request_park_preview()
 			park_status.text=result.reason+"\nRefreshing park preview…"
@@ -2544,7 +2539,7 @@ func _poll_road_rebuild() -> void:
 	var edit_kind: String = result.get("edit_kind","")
 	if edit_kind == "place_district":
 		_update_district_ghost()
-		district_status.text = "District placed. Its streets open as the town grows." + "\n" + _district_hint()
+		district_status.text = "District placed. Its streets open as the town grows."
 	if edit_kind in ["road", "road_segments", "parks", "join_city", "place_district"]:
 		undo_stack.push_region(_edit_label(result), old_data["region"], traffic_state.day_key)
 	if levels.area_id >= region.jurisdictions.size() or not levels.can_enter(levels.area_id) and levels.area_id != levels.home_area():
@@ -2607,8 +2602,9 @@ func _refresh_review_queue() -> void:
 	if review_queue == null:
 		return
 	var showing: bool = region != null and map_view.map_mode == "Zoning" and map_view.park_mode.is_empty()
-	review_queue_label.visible = showing
-	review_queue.visible = showing
+	# Growth sites exist only while towns start districts by themselves.
+	review_queue_label.visible = showing and GrowthDirector.AUTO_DISTRICTS
+	review_queue.visible = review_queue_label.visible
 	if policy_controls != null:
 		policy_controls.visible = showing
 		if not showing and policy_place_button.button_pressed:
@@ -2780,36 +2776,16 @@ func _poll_development_job() -> void:
 # --- Placed districts ------------------------------------------------------------
 
 func _build_district_controls() -> void:
-	var heading := Label.new()
-	heading.text = "DISTRICTS · place a planned district"
-	hud.slots.Zoning.add_child(heading)
-	var row := HBoxContainer.new()
-	hud.slots.Zoning.add_child(row)
-	district_template_input = OptionButton.new()
+	district_status = hud.shape_status
+	district_status.text = "Pick a district shape, then click the map to place it."
 	for template in DistrictTemplates.TEMPLATES:
 		var size: Vector2 = DistrictTemplates.size_km(template) * 1000.0
-		district_template_input.add_item("%s  (%d×%d m)" % [template.name, roundi(size.x), roundi(size.y)])
-	district_template_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	district_template_input.item_selected.connect(func(_index: int) -> void:
-		if district_place_button.button_pressed:
-			map_view.set_district_placing(_district_template_id())
-			_update_district_ghost())
-	row.add_child(district_template_input)
-	district_place_button = Button.new()
-	district_place_button.text = "Place"
-	district_place_button.toggle_mode = true
-	district_place_button.toggled.connect(func(on: bool) -> void:
-		if on:
-			park_tool_selector.select(0)
-			_set_park_tool(0)
-		map_view.set_district_placing(_district_template_id() if on else "")
-		district_status.visible = on
-		district_status.text = _district_hint())
-	row.add_child(district_place_button)
-	district_status = Label.new()
-	district_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	district_status.visible = false
-	hud.slots.Zoning.add_child(district_status)
+		var at_origin := {"template": template.id, "origin": Vector2.ZERO, "axis": Vector2.RIGHT}
+		var tooltip := "%s\n%d × %d m · blocks of %d × %d cells (%d × %d m)" % [template.name, roundi(size.x), roundi(size.y), template.block[0], template.block[1], template.block[0] * 40, template.block[1] * 40]
+		var button: Button = hud.add_shape_button(template.short, tooltip, DistrictTemplates.outline(at_origin), DistrictTemplates.preview_streets(at_origin))
+		var template_id: String = template.id
+		button.pressed.connect(func() -> void: _choose_district("" if map_view.district_placing == template_id else template_id))
+		district_buttons[template_id] = button
 	map_view.district_hovered.connect(func(point: Vector2) -> void:
 		district_cursor = point
 		_update_district_ghost())
@@ -2817,12 +2793,21 @@ func _build_district_controls() -> void:
 	map_view.district_clicked.connect(_place_district)
 
 
-func _district_template_id() -> String:
-	return DistrictTemplates.TEMPLATES[maxi(0, district_template_input.selected)].id
+## Starts placing a district shape, or stops with "".
+func _choose_district(template_id: String) -> void:
+	for id in district_buttons:
+		district_buttons[id].set_pressed_no_signal(id == template_id)
+	if not template_id.is_empty() and park_tool_selector != null and park_tool_selector.selected != 0:
+		park_tool_selector.select(0)
+		_set_park_tool(0)
+	map_view.set_district_placing(template_id)
+	district_status.text = _district_hint() if not template_id.is_empty() else "Pick a district shape, then click the map to place it."
+	if not template_id.is_empty():
+		_update_district_ghost()
 
 
 func _district_hint() -> String:
-	return "Click to place  •  R or right-click turns it  •  Esc stops\nIt snaps to nearby districts and main roads, and needs an arterial or collector along one side."
+	return "Click to place · R or right-click turns · Esc stops. Snaps to districts and main roads."
 
 
 func _turn_district() -> void:
@@ -2847,7 +2832,7 @@ func _update_district_ghost() -> void:
 	var snapped: Array = placement.get("snapped", [])
 	var to: String = "" if snapped.is_empty() else "  •  Snapped to " + " and ".join(snapped.map(func(kind): return "a district" if kind == "district" else "a main road"))
 	if road_rebuild_thread == null:
-		district_status.text = (reason if not reason.is_empty() else "Click to place") + to + "\n" + _district_hint()
+		district_status.text = (reason if not reason.is_empty() else "Click to place") + to
 	map_view.refresh_dynamic()
 
 
@@ -2866,7 +2851,7 @@ func _place_district(point: Vector2) -> void:
 
 func _build_park_controls() -> void:
 	park_tool_selector=OptionButton.new()
-	for title in ["Development districts","Create park","Return park to zoning"]: park_tool_selector.add_item(title)
+	for title in ["Parks…","Create park","Return park to zoning"]: park_tool_selector.add_item(title)
 	park_tool_selector.item_selected.connect(_set_park_tool)
 	hud.slots.Zoning.add_child(park_tool_selector)
 	park_status=Label.new()
@@ -2903,8 +2888,8 @@ func _show_park_preview() -> void:
 	park_status.tooltip_text="Parks provide up to +8 desirability within 500 m.\nInterior local streets close; perimeter, collector and arterial roads remain.\nCreation costs $100,000/ha plus clearing and displacement.\nPark upkeep is $50/ha/day; closed streets stop incurring upkeep.\nReturning a park to zoning restores its local streets and enables future construction, with no refund or immediate occupancy."
 
 func _set_park_tool(index:int) -> void:
-	if index>0 and district_place_button!=null and district_place_button.button_pressed:
-		district_place_button.button_pressed=false
+	if index>0 and map_view!=null and not map_view.district_placing.is_empty():
+		_choose_district("")
 	map_view.set_park_mode(["","Create","Remove"][index])
 	park_status.visible=index>0
 	park_apply.visible=index>0

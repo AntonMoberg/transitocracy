@@ -1995,6 +1995,8 @@ func _draw_growth_previews(pen) -> void:
 ## still under construction ("when the road opens"). Once open, the next
 ## streets show as previews (_draw_growth_previews).
 func _draw_growth_plots(pen) -> void:
+	if not preload("res://scripts/simulation/growth_director.gd").AUTO_DISTRICTS:
+		return
 	var font := get_theme_default_font()
 	for plot in DevelopmentAreasScript.pending_road_plots(region, false):
 		var days: int = maxi(0, int(plot.open_day_key) - region.current_day_key)

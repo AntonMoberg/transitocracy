@@ -43,8 +43,13 @@ func _run() -> void:
 	for site in sites:
 		seen[site.layout.interior_style] = true
 	print("Site patterns: %s" % str(seen.keys()))
-	# Organic: corners bend, blocks stay valid, outline nodes stay put.
-	var grid = sites[0].layout.copy()
+	# Organic: corners bend, blocks stay valid, outline nodes stay put. A
+	# flowing-streets district laid out as a plain grid, then bent.
+	var Templates = load("res://scripts/simulation/district_templates.gd")
+	var placement: Dictionary = Templates.first_fit(region, city, "flowing_square", region.cities[city].center_km)
+	if placement.is_empty():
+		return _finish(["No room for a flowing-streets district"])
+	var grid = Templates.layout_for(region, city, placement, "Grid").layout
 	var organic = grid.copy()
 	var fixed: Dictionary = {}
 	for node_id in range(organic.nodes.size()):

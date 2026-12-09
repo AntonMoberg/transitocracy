@@ -19,9 +19,11 @@ func _run() -> void:
 	main.dev_mode_enabled = true
 	main.region.dev_mode = true
 	main._on_map_mode_selected(2)
-	main.district_place_button.button_pressed = true
-	if main.map_view.district_placing.is_empty():
-		return _finish(["Pressing Place did not start placing"])
+	main.district_buttons[Templates.TEMPLATES[0].id].emit_signal("pressed")
+	if main.map_view.district_placing != Templates.TEMPLATES[0].id or not main.district_buttons[Templates.TEMPLATES[0].id].button_pressed:
+		return _finish(["Pressing a shape did not start placing it"])
+	if not main.hud.shape_bar.visible or main.hud.shape_row.get_child_count() != Templates.TEMPLATES.size():
+		errors.append("The shape bar must show every district shape while Zoning is open")
 	var city: int = main.region.start_city_id
 	var center: Vector2 = main.region.cities[city].center_km
 	# Find a spot where the selected template can be built.
@@ -71,7 +73,7 @@ func _run() -> void:
 		if main.region.neighborhoods.size() != count:
 			errors.append("Undo did not remove the placed district")
 	main._dismiss_hud()
-	if not main.map_view.district_placing.is_empty() or main.district_place_button.button_pressed:
+	if not main.map_view.district_placing.is_empty() or main.district_buttons[Templates.TEMPLATES[0].id].button_pressed:
 		errors.append("Esc must stop placing")
 	_finish(errors)
 

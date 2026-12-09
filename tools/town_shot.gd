@@ -5,6 +5,8 @@ extends SceneTree
 ## user://town_<seed>[_<city>].png. close=KM also saves a KM-wide close-up
 ## of each town's first park (or centre, or at=X,Y km) as user://town_<seed>_close.png;
 ## with tilt, also the same view in 3D as user://town_<seed>_<city>_3d.png.
+## zoning also saves the town with the Zoning panel open and a district
+## ghost under the cursor as user://town_<seed>_zoning.png.
 
 const Fixture = preload("res://tests/ui_fixture.gd")
 const InfillSmoke = preload("res://tests/infill_growth_smoke.gd")
@@ -21,6 +23,7 @@ func _run() -> void:
 	var close := 0.0
 	var at := Vector2.INF
 	var tilt := false
+	var zoning := false
 	for argument in OS.get_cmdline_user_args():
 		if argument.begins_with("seed="):
 			seed_value = int(argument.substr(5))
@@ -31,6 +34,8 @@ func _run() -> void:
 			at = Vector2(float(parts[0]), float(parts[1]))
 		elif argument == "tilt":
 			tilt = true
+		elif argument == "zoning":
+			zoning = true
 		elif argument.begins_with("close="):
 			close = float(argument.substr(6))
 	root.size = Vector2i(1400, 950)
@@ -72,6 +77,21 @@ func _run() -> void:
 		var path := "user://town_%d.png" % seed_value if not all_towns else "user://town_%d_%d.png" % [seed_value, city_id]
 		root.get_texture().get_image().save_png(path)
 		print("SHOT %s %s" % [main.region.cities[city_id].name, ProjectSettings.globalize_path(path)])
+		if zoning:
+			var Templates = load("res://scripts/simulation/district_templates.gd")
+			main._on_map_mode_selected(2)
+			main._choose_district("l_shape")
+			var placement: Dictionary = Templates.first_fit(main.region, city_id, "l_shape", main.region.cities[city_id].center_km)
+			if not placement.is_empty():
+				main.map_view.district_hovered.emit(Templates.outline(placement)[0].lerp(Templates.outline(placement)[2], 0.4))
+			for i in range(20):
+				await process_frame
+			await RenderingServer.frame_post_draw
+			var zoning_path := "user://town_%d_zoning.png" % seed_value
+			root.get_texture().get_image().save_png(zoning_path)
+			print("SHOT zoning %s" % ProjectSettings.globalize_path(zoning_path))
+			main._choose_district("")
+			main._on_map_mode_selected(0)
 		if close > 0.0:
 			var focus: Vector2 = town.get_center() if at == Vector2.INF else at
 			for n in main.region.neighborhoods:

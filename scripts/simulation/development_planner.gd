@@ -46,7 +46,9 @@ static func refresh_candidates(region, changed_city_ids: Array[int] = []) -> voi
 					frontage_id = link.id
 					break
 		_register_candidate(region, neighborhood.street_layout, neighborhood.id, frontage_id)
-	var proposals: Array[Dictionary] = AreaGrowth.proposals(region, changed_city_ids)
+	# Districts are placed by the player (DistrictTemplates); land enclosed by
+	# roads is proposed only while towns start districts by themselves.
+	var proposals: Array[Dictionary] = AreaGrowth.proposals(region, changed_city_ids) if preload("res://scripts/simulation/growth_director.gd").AUTO_DISTRICTS else ([] as Array[Dictionary])
 	for proposal in proposals:
 		var piece: Dictionary = proposal["piece"]
 		var city_id: int = proposal["layout"].city_id

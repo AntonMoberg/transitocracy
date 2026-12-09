@@ -149,6 +149,9 @@ func _check_growth(before, after, outcome: Dictionary) -> void:
 
 
 func _check_connected(region, label: String) -> void:
+	# Towns start apart until country roads come back.
+	if not load("res://scripts/simulation/road_network_generator.gd").COUNTRY_ROADS:
+		return
 	var start_hub: int = region.city_hub_node_ids[region.start_city_id]
 	var roots: Array[int] = [start_hub]
 	var from_start: PackedByteArray = RoadGraph._nodes_connected_to(region, roots)

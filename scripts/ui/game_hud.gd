@@ -34,6 +34,40 @@ var hover_card: Control
 var info_bar: VBoxContainer
 var info_buttons: Dictionary = {}
 var info_legend: VBoxContainer
+## The district shapes strip above the footer while Zoning is open: main
+## fills shape_row with buttons and puts its status in shape_status.
+var shape_bar: PanelContainer
+var shape_row: HBoxContainer
+var shape_status: Label
+## The Zoning drawer (parks, policies) opens from the shape bar.
+var zoning_details_button: Button
+const SHAPE_BAR_HEIGHT = 92.0
+
+
+## A district shape on a toolbar button: its outline and a sketch of its
+## streets, fitted to the button.
+class ShapeGlyph extends Control:
+	var outline := PackedVector2Array()
+	var streets: Array = []
+	func _draw() -> void:
+		if outline.size() < 3: return
+		var low := Vector2(INF, INF)
+		var high := Vector2(-INF, -INF)
+		for point in outline:
+			low = low.min(point); high = high.max(point)
+		var span: Vector2 = (high - low).max(Vector2(0.001, 0.001))
+		var scale: float = minf((size.x - 4.0) / span.x, (size.y - 4.0) / span.y)
+		var offset: Vector2 = (size - span * scale) * 0.5
+		var fit := func(point: Vector2) -> Vector2: return offset + (point - low) * scale
+		var shape := PackedVector2Array()
+		for point in outline: shape.append(fit.call(point))
+		draw_colored_polygon(shape, Color("dbe9e1"))
+		for street in streets:
+			var line := PackedVector2Array()
+			for point in street: line.append(fit.call(point))
+			draw_polyline(line, Color("8fb5b3"), 1.0, true)
+		shape.append(shape[0])
+		draw_polyline(shape, Color("287b88"), 1.6, true)
 
 
 class Glyph extends Control:
@@ -67,6 +101,7 @@ func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	theme = make_theme()
 	_build_footer()
+	_build_shape_bar()
 	for title in ["Roads","Transit","Zoning","Map","Statistics","Menu"]:
 		_build_drawer(title)
 	_build_inspector()
@@ -184,6 +219,73 @@ func _build_footer() -> void:
 	row.add_child(menu)
 	section_buttons.Menu = menu
 	menu.pressed.connect(func(): select_section("" if section=="Menu" else "Menu"))
+
+
+func _build_shape_bar() -> void:
+	shape_bar = PanelContainer.new()
+	shape_bar.name = "DistrictShapes"
+	shape_bar.mouse_filter = Control.MOUSE_FILTER_STOP
+	shape_bar.add_theme_stylebox_override("panel", style(PAPER, 8))
+	shape_bar.visible = false
+	add_child(shape_bar)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 10)
+	shape_bar.add_child(row)
+	var scroll := ScrollContainer.new()
+	scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(scroll)
+	shape_row = HBoxContainer.new()
+	shape_row.add_theme_constant_override("separation", 5)
+	scroll.add_child(shape_row)
+	shape_status = Label.new()
+	shape_status.custom_minimum_size.x = 230
+	shape_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	shape_status.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	shape_status.add_theme_font_size_override("font_size", 12)
+	shape_status.add_theme_color_override("font_color", MUTED)
+	row.add_child(shape_status)
+	zoning_details_button = Button.new()
+	zoning_details_button.text = "Parks &\npolicies"
+	zoning_details_button.toggle_mode = true
+	zoning_details_button.focus_mode = Control.FOCUS_NONE
+	zoning_details_button.add_theme_font_size_override("font_size", 12)
+	zoning_details_button.toggled.connect(func(_on: bool) -> void:
+		drawers.Zoning.visible = section == "Zoning" and zoning_details_button.button_pressed
+		_layout())
+	row.add_child(zoning_details_button)
+
+
+## A toolbar button for a district shape.
+func add_shape_button(title: String, tooltip: String, outline: PackedVector2Array, streets: Array) -> Button:
+	var button := Button.new()
+	button.custom_minimum_size = Vector2(70, 72)
+	button.focus_mode = Control.FOCUS_NONE
+	button.toggle_mode = true
+	button.tooltip_text = tooltip
+	shape_row.add_child(button)
+	var column := VBoxContainer.new()
+	column.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	column.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	column.offset_top = 4
+	column.offset_left = 4
+	column.offset_right = -4
+	button.add_child(column)
+	var glyph := ShapeGlyph.new()
+	glyph.outline = outline
+	glyph.streets = streets
+	glyph.custom_minimum_size = Vector2(56, 44)
+	glyph.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	glyph.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	column.add_child(glyph)
+	var label := Label.new()
+	label.text = title
+	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	label.clip_text = true
+	label.add_theme_font_size_override("font_size", 11)
+	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	column.add_child(label)
+	return button
 
 
 func _build_drawer(title: String) -> void:
@@ -359,7 +461,7 @@ func mark_tool(index: int) -> void:
 
 func select_section(value: String, notify: bool = true) -> void:
 	section = value
-	for key in drawers: drawers[key].visible = key==value
+	for key in drawers: drawers[key].visible = key==value and (key!="Zoning" or zoning_details_button==null or zoning_details_button.button_pressed)
 	for key in section_buttons: section_buttons[key].set_pressed_no_signal(key==value)
 	if value=="Statistics": inspector_panel.hide()
 	_layout()
@@ -387,11 +489,18 @@ func _layout() -> void:
 	var available_width: float = size.x-24-(inspector_width+12 if inspector_panel.visible else 0.0)
 	for key in drawers:
 		var width: float = minf(900.0 if key=="Statistics" else (340.0 if key=="Menu" else (440.0 if key=="Transit" else 760.0)),available_width)
-		var height: float = minf({"Roads":240.0,"Transit":430.0,"Zoning":280.0,"Map":190.0,"Statistics":420.0,"Menu":340.0}[key],size.y-FOOTER_HEIGHT-24)
+		var height: float = minf({"Roads":240.0,"Transit":430.0,"Zoning":220.0,"Map":190.0,"Statistics":420.0,"Menu":340.0}[key],size.y-FOOTER_HEIGHT-24)
 		drawers[key].position = Vector2(available_width-width+12 if key=="Menu" else 12.0,size.y-FOOTER_HEIGHT-height-12)
 		drawers[key].size = Vector2(width,height)
 	var bottom: float = FOOTER_HEIGHT+12
-	if not section.is_empty() and section!="Menu": bottom += drawers[section].size.y+12
+	if shape_bar != null:
+		shape_bar.visible = section == "Zoning"
+		if shape_bar.visible:
+			shape_bar.position = Vector2(12, size.y-FOOTER_HEIGHT-SHAPE_BAR_HEIGHT-12)
+			shape_bar.size = Vector2(available_width, SHAPE_BAR_HEIGHT)
+			drawers.Zoning.position.y -= SHAPE_BAR_HEIGHT+8
+			bottom += SHAPE_BAR_HEIGHT+8
+	if not section.is_empty() and section!="Menu" and drawers[section].visible: bottom += drawers[section].size.y+12
 	var top := 12.0
 	if breadcrumb != null:
 		breadcrumb.position = Vector2(12, 12)

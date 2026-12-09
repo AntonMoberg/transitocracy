@@ -18,13 +18,13 @@ func _run() -> void:
 	var widest_gap := 0.0
 	for seed_value in [1729, 8752568]:
 		var region = Setup.build(seed_value, 0.1)["region"]
-		for side in range(4): # enclosed land on every side of the start town
-			InfillSmoke.frame_open_land(region, region.start_city_id, side, 2.6)
-		for candidate in region.development_candidates:
-			if int(candidate["neighborhood_id"]) >= 0:
+		# The start town's districts, placed from templates at founding.
+		for neighborhood in region.neighborhoods:
+			if neighborhood.city_id != region.start_city_id or neighborhood.street_layout == null:
 				continue
-			var layout = candidate["layout"]
-			if Geography.polygon_area(layout.polygon) < 0.45:
+			var candidate: Dictionary = {"key": neighborhood.street_layout.key, "city_id": neighborhood.city_id}
+			var layout = neighborhood.street_layout
+			if Geography.polygon_area(layout.polygon) < 0.15:
 				continue
 			var context: Dictionary = Field.city_context(region, int(candidate["city_id"]), layout.bounds)
 			for edge_id in range(layout.edges.size()):
@@ -66,8 +66,6 @@ func _run() -> void:
 						quit(1)
 						return
 			checked += 1
-	# Only enclosed land is suggested, and gaps beside the town (too small to
-	# check here) take proposal slots first, so the sample is modest.
 	if checked < 6:
 		push_error("Expected a broad sample of new districts, got %d." % checked)
 		quit(1)

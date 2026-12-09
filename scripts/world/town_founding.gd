@@ -1,9 +1,8 @@
 extends RefCounted
-## Founds a town the way the player grows one: a frame of arterials (a square
-## around the centre and a cross through it whose arms run on out of town),
-## then infill. Each round takes the infill proposals for the land the frame
-## encloses and builds them as established districts, until the town has its
-## founding districts.
+## Founds a town the way the player grows one: a cross of arterials through
+## the centre whose arms run on out of town, and predefined districts
+## (DistrictTemplates) fitted into its corners, then snapped on beside them
+## until the town has its founding districts.
 
 const Roads = preload("res://scripts/simulation/road_link_data.gd")
 const RoadNodeData = preload("res://scripts/simulation/road_node_data.gd")
@@ -13,30 +12,38 @@ const StateGeography = preload("res://scripts/simulation/state_geography.gd")
 const StreetNetwork = preload("res://scripts/simulation/street_network.gd")
 const AreaGrowth = preload("res://scripts/simulation/area_growth_planner.gd")
 const CityPlan = preload("res://scripts/simulation/city_street_plan.gd")
+const Templates = preload("res://scripts/simulation/district_templates.gd")
 
-## Land per founding district the frame should enclose.
-const KM2_PER_DISTRICT := 1.3
-const MIN_SIDE_KM := 1.3
-const MAX_SIDE_KM := 3.6
-## How far the cross's arms run on past the square: their ends are where
-## country roads leave town.
+## How far the cross's arms run on past the founding districts: room for the
+## player's first districts along them.
 const ARM_KM := 0.6
 const SAMPLE_KM := 0.1
 const MAX_SLOPE := 0.17
-const MAX_ROUNDS := 6
-## Share of a frame's quarters with a corner cut out (an L-shaped district).
-const NOTCH_SHARE := 0.35
+## The centre quarter is downtown; the others draw from STARTERS.
+const DOWNTOWN := "downtown"
+const STARTERS := ["rows_square", "rows_long", "square_blocks", "l_shape", "rows_square"]
+## Shapes of the districts around the corners.
+const RING_TEMPLATES := ["rows_square", "rows_long", "square_blocks", "l_shape", "t_shape", "flowing_square", "garden_hexagon", "village_octagon", "rows_square", "square_blocks"]
+## Districts beyond the four corners: at most this many attempts, each
+## trying up to MAX_TRIES spots.
+const MAX_EXTRA := 60
+const MAX_TRIES := 60
+## Land a town founds per founding district it is given (the founding
+## district count sets the town's size; districts are smaller than that).
+const KM2_PER_DISTRICT := 1.1
 ## Blocks in the town's first and second park.
 const PARK_BLOCKS := [2, 3]
 
 
-## Lays the frame and founds the town's districts. Returns the districts.
+## Lays the cross and founds the town's districts. Returns the districts.
 static func found(region, city_id: int) -> Array:
 	var city: Dictionary = region.cities[city_id]
 	var count: int = int(city.get("initial_neighborhood_count", 1))
 	if count <= 0:
 		return []
-	var frame: Dictionary = _choose_frame(region, city_id, count)
+	var picks: Array = _picks(region, city_id)
+	var target_km2: float = float(count) * KM2_PER_DISTRICT
+	var frame: Dictionary = _choose_frame(region, city_id, picks, target_km2)
 	if frame.is_empty():
 		region.generation_errors.append("No dry land to found %s on." % city.name)
 		return []
@@ -50,43 +57,32 @@ static func found(region, city_id: int) -> Array:
 	region.road_geometry_revision += 1
 	region.street_spatial_cache = {}
 	var created: Array = []
+	var land := 0.0
 	city["founding"] = true
-	# Founding ignores the network check: the country roads come afterwards.
-	var rooted := PackedByteArray()
-	for _round in range(MAX_ROUNDS):
-		if created.size() >= count:
-			break
-		rooted.resize(region.road_nodes.size())
-		rooted.fill(1)
-		var proposals: Array[Dictionary] = AreaGrowth._plan_city(region, city_id, rooted)
-		if proposals.is_empty():
-			break
-		var built_this_round := 0
-		for proposal in proposals:
-			if created.size() >= count:
-				break
-			# Proposals of one round can share a sliver; the next round plans
-			# around what was built.
-			if _overlaps(proposal.layout.polygon, created):
+	var placements: Array = frame.corners.duplicate()
+	var attempt := 0
+	while land < target_km2 and attempt < MAX_EXTRA:
+		var generated: Dictionary = {}
+		if not placements.is_empty():
+			var placement: Dictionary = placements.pop_front()
+			if Templates.check(region, city_id, placement).is_empty():
+				generated = Templates.buildable(region, city_id, placement)
+		else:
+			generated = _next_beside(region, city_id, created, attempt)
+			attempt += 1
+			if generated.is_empty():
 				continue
-			var layout = proposal.layout
-			# Proposals of a round are planned together: lay this one out
-			# again beside the districts built so far, so a street on the
-			# border between two of them is built once.
-			if built_this_round > 0:
-				var again: Dictionary = AreaGrowth.make_layout(region, city_id, proposal.piece)
-				if int(again["frontage_id"]) >= 0 and not again["layout"].blocks.is_empty():
-					layout = again["layout"]
-			# One park in the town's first district and, in a town of three
-			# or more districts, a larger one in its third.
-			if created.size() == 0:
-				_add_park(layout, region.generation_seed, PARK_BLOCKS[0])
-			elif created.size() == 2:
-				_add_park(layout, region.generation_seed, PARK_BLOCKS[1])
-			created.append(_build_district(region, city_id, layout, created.is_empty()))
-			built_this_round += 1
-		if built_this_round == 0:
-			break
+		if generated.is_empty() or int(generated.frontage_id) < 0 or generated.layout.blocks.is_empty():
+			continue
+		var layout = generated.layout
+		# One park in the town's first district and, in a town of three or
+		# more districts, a larger one in its third.
+		if created.size() == 0:
+			_add_park(layout, region.generation_seed, PARK_BLOCKS[0])
+		elif created.size() == 2:
+			_add_park(layout, region.generation_seed, PARK_BLOCKS[1])
+		created.append(_build_district(region, city_id, layout, created.is_empty()))
+		land += StateGeography.polygon_area(layout.polygon)
 		region.road_geometry_revision += 1
 		region.street_spatial_cache = {}
 	# A cramped town keeps the districts that fitted; only the player's town
@@ -101,143 +97,162 @@ static func found(region, city_id: int) -> Array:
 	return created
 
 
-## The square's side, turned to the angle (one of 12) whose frame crosses the
-## least water, steep ground or land outside the town; smaller frames are
-## tried when every angle is poor.
-static func _choose_frame(region, city_id: int, count: int) -> Dictionary:
+## The templates of the four corners, fixed per town: downtown first.
+static func _picks(region, city_id: int) -> Array:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash("%d:town-districts:%d" % [region.generation_seed, city_id])
+	var result: Array = [DOWNTOWN]
+	for _index in range(3):
+		result.append(STARTERS[rng.randi_range(0, STARTERS.size() - 1)])
+	var turn: int = rng.randi_range(0, 3)
+	return result.slice(4 - turn) + result.slice(0, 4 - turn) if turn > 0 else result
+
+
+## The cross's directions: out[side] = axis turned side quarter turns.
+static func _outs(axis: Vector2) -> Array[Vector2]:
+	var outs: Array[Vector2] = []
+	for side in range(4):
+		outs.append(axis.rotated(float(side) * PI * 0.5))
+	return outs
+
+
+## The district in quarter q (between arms q and q + 1), its corner on the
+## centre and its edges along the two arms.
+static func _corner(center: Vector2, axis: Vector2, quarter: int, template_id: String) -> Dictionary:
+	var outs: Array[Vector2] = _outs(axis)
+	# A placement's y runs along axis.orthogonal(), a quarter turn back from
+	# its x: x along arm q + 1 puts y along arm q.
+	return {"template": template_id, "origin": center, "axis": outs[(quarter + 1) % 4]}
+
+
+## The cross turned to the angle (one of 12) whose districts and arms cross
+## the least water, steep ground or land outside the town. Each arm reaches
+## ARM_KM past the districts beside it.
+static func _choose_frame(region, city_id: int, picks: Array, target_km2: float) -> Dictionary:
 	var center: Vector2 = region.cities[city_id].center_km
-	var side: float = clampf(sqrt(float(count) * KM2_PER_DISTRICT) * 1.15, MIN_SIDE_KM, MAX_SIDE_KM)
-	var jitter: Dictionary = _jitter(region, city_id)
 	var best: Dictionary = {}
-	for scale in [1.0, 0.85, 0.7]:
-		for step in range(12):
-			var axis: Vector2 = Vector2.from_angle(float(step) * PI / 24.0)
-			var frame: Dictionary = {"axis": axis, "half": side * scale * 0.5, "jitter": jitter}
-			var bad := 0
-			var total := 0
-			for segment in _segments(center, frame):
-				var points: PackedVector2Array = segment[2]
-				var length: float = points[0].distance_to(points[1])
-				for index in range(int(ceilf(length / SAMPLE_KM)) + 1):
-					total += 1
-					if not _dry(region, city_id, points[0].lerp(points[1], minf(1.0, float(index) * SAMPLE_KM / length))):
-						bad += 1
-			frame["bad"] = float(bad) / maxf(1.0, float(total))
-			if best.is_empty() or frame.bad < best.bad:
-				best = frame
-		if not best.is_empty() and best.bad < 0.05:
-			break
+	for step in range(12):
+		var axis: Vector2 = Vector2.from_angle(float(step) * PI / 24.0)
+		var outs: Array[Vector2] = _outs(axis)
+		var corners: Array = []
+		var reach: Array[float] = [0.0, 0.0, 0.0, 0.0]
+		for quarter in range(4):
+			var placement: Dictionary = _corner(center, axis, quarter, picks[quarter])
+			corners.append(placement)
+			for point in Templates.outline(placement):
+				for side in [quarter, (quarter + 1) % 4]:
+					reach[side] = maxf(reach[side], (point - center).dot(outs[side]))
+		var bad := 0
+		var total := 0
+		for side in range(4):
+			reach[side] = maxf(reach[side], sqrt(target_km2) * 0.55) + ARM_KM
+			var length: float = reach[side]
+			for index in range(int(ceilf(length / SAMPLE_KM)) + 1):
+				total += 1
+				if not _dry(region, city_id, center + outs[side] * minf(length, float(index) * SAMPLE_KM)):
+					bad += 1
+		for placement in corners:
+			var polygon: PackedVector2Array = Templates.outline(placement)
+			var box: Rect2 = StateGeography._bounds(polygon)
+			for y in range(6):
+				for x in range(6):
+					var point: Vector2 = box.position + box.size * Vector2(x + 0.5, y + 0.5) / 6.0
+					if Geometry2D.is_point_in_polygon(point, polygon):
+						total += 1
+						if not _dry(region, city_id, point):
+							bad += 1
+		var frame: Dictionary = {"axis": axis, "reach": reach, "corners": corners, "bad": float(bad) / maxf(1.0, float(total))}
+		if best.is_empty() or frame.bad < best.bad:
+			best = frame
 	return best if not best.is_empty() and best.bad < 0.6 else {}
 
 
-## Per town, fixed: how far each main street reaches (as a share of the half
-## side), and per quarter whether its outer corner is notched and by how much
-## (shares of its two sides). Every frame angle is square: towns on a grid
-## have right-angled districts, L-shaped where a corner is cut out.
-static func _jitter(region, city_id: int) -> Dictionary:
-	var rng := RandomNumberGenerator.new()
-	rng.seed = hash("%d:town-frame:%d" % [region.generation_seed, city_id])
-	var result: Dictionary = {}
-	for side in range(4):
-		result["e%d" % side] = rng.randf_range(-0.15, 0.15)
-		result["n%d" % side] = Vector2(rng.randf_range(0.55, 0.8), rng.randf_range(0.55, 0.8)) if rng.randf() < NOTCH_SHARE else Vector2.ONE
-	return result
+## The next district beside the town: a shape drawn for this attempt, tried
+## just outside each edge of the districts built so far, nearest the centre
+## first, snapped onto them. The first that can be built wins: the town grows
+## compact, ring by ring. Returns make_layout's result or {}.
+static func _next_beside(region, city_id: int, built: Array, attempt: int) -> Dictionary:
+	var center: Vector2 = region.cities[city_id].center_km
+	var template_id: String = RING_TEMPLATES[hash("%d:%d:ring" % [region.generation_seed, attempt]) % RING_TEMPLATES.size()]
+	var half: float = Templates.size_km(Templates.by_id(template_id)).length() * 0.5
+	var cursors: Array = []
+	for neighborhood in built:
+		var polygon: PackedVector2Array = neighborhood.street_layout.polygon
+		for index in range(polygon.size()):
+			var a: Vector2 = polygon[index]
+			var b: Vector2 = polygon[(index + 1) % polygon.size()]
+			if a.distance_to(b) < 0.1:
+				continue
+			var middle: Vector2 = (a + b) * 0.5
+			# Outward: away from the district's own middle.
+			var normal: Vector2 = (b - a).normalized().orthogonal()
+			if normal.dot(middle - neighborhood.street_layout.bounds.get_center()) < 0.0:
+				normal = -normal
+			for along in [-0.3, 0.0, 0.3]:
+				var cursor: Vector2 = middle + (b - a) * along + normal * (half * 0.75 + 0.02)
+				cursors.append(cursor)
+	cursors.sort_custom(func(x: Vector2, y: Vector2) -> bool: return x.distance_to(center) < y.distance_to(center))
+	var tried := 0
+	for cursor in cursors:
+		if tried >= MAX_TRIES:
+			break
+		# Spots on built land cannot take a district.
+		if built.any(func(n) -> bool: return n.street_layout.bounds.has_point(cursor) and Geometry2D.is_point_in_polygon(cursor, n.street_layout.polygon)):
+			continue
+		tried += 1
+		var placement: Dictionary = Templates.snap(region, city_id, template_id, cursor, attempt)
+		if placement.is_empty() or placement.snapped.is_empty() or not Templates.check(region, city_id, placement).is_empty():
+			continue
+		var generated: Dictionary = Templates.buildable(region, city_id, placement)
+		if not generated.is_empty():
+			return generated
+	return {}
 
 
 static func _dry(region, city_id: int, point: Vector2) -> bool:
 	return region.city_id_at_point(point) == city_id and not region.terrain.water_at(point) and region.terrain.slope_at(point) <= MAX_SLOPE
 
 
-## Frame pieces as [from key, to key, points]. Keys name the frame's nodes:
-## "c" the centre, "e0".."e3" the ends of the main streets on the ring,
-## "a0".."a3" the arm ends, and per quarter q (between main streets q and
-## q + 1) "k<q>" its outer corner or, when notched, "k<q>" the notch's inner
-## corner with "p<q>" and "q<q>" its outer ones. All ring pieces run along
-## the town grid, so every corner is square.
+## The cross: from the centre "c" an arterial out along each side to "a<side>",
+## as [from key, to key, points].
 static func _segments(center: Vector2, frame: Dictionary) -> Array:
-	var axis: Vector2 = frame.axis
-	var half: float = frame.half
-	var jitter: Dictionary = frame.get("jitter", {})
-	var points: Dictionary = {"c": center}
-	var reach: Array[float] = []
-	var outs: Array[Vector2] = []
-	for side in range(4):
-		outs.append(axis.rotated(float(side) * PI * 0.5))
-		reach.append(half * (1.0 + float(jitter.get("e%d" % side, 0.0))))
-		points["e%d" % side] = center + outs[side] * reach[side]
-		points["a%d" % side] = center + outs[side] * (reach[side] + ARM_KM)
+	var outs: Array[Vector2] = _outs(frame.axis)
 	var result: Array = []
 	for side in range(4):
-		var edge := "e%d" % side
-		result.append(["c", edge, PackedVector2Array([points.c, points[edge]])])
-		result.append([edge, "a%d" % side, PackedVector2Array([points[edge], points["a%d" % side]])])
-	for quarter in range(4):
-		var next: int = (quarter + 1) % 4
-		var x: float = reach[quarter]
-		var y: float = reach[next]
-		var notch: Vector2 = jitter.get("n%d" % quarter, Vector2.ONE)
-		var at := func(u: float, v: float) -> Vector2: return center + outs[quarter] * u + outs[next] * v
-		var corner := "k%d" % quarter
-		var first := "e%d" % quarter
-		var last := "e%d" % next
-		if notch == Vector2.ONE:
-			points[corner] = at.call(x, y)
-			result.append([first, corner, PackedVector2Array([points[first], points[corner]])])
-			result.append([last, corner, PackedVector2Array([points[last], points[corner]])])
-			continue
-		# Cut the corner out: (x, 0) -> (x, y·b) -> (x·a, y·b) -> (x·a, y) -> (0, y).
-		var p := "p%d" % quarter
-		var q := "q%d" % quarter
-		points[p] = at.call(x, y * notch.y)
-		points[corner] = at.call(x * notch.x, y * notch.y)
-		points[q] = at.call(x * notch.x, y)
-		result.append([first, p, PackedVector2Array([points[first], points[p]])])
-		result.append([p, corner, PackedVector2Array([points[p], points[corner]])])
-		result.append([corner, q, PackedVector2Array([points[corner], points[q]])])
-		result.append([q, last, PackedVector2Array([points[q], points[last]])])
+		result.append(["c", "a%d" % side, PackedVector2Array([center, center + outs[side] * float(frame.reach[side])])])
 	return result
 
 
-## Arterials along the frame's dry pieces; a piece that crosses water or steep
-## ground is left out (the water closes the frame there instead).
+## Arterials along the cross, each cut back where it first meets water or
+## steep ground.
 static func _lay_frame(region, city_id: int, frame: Dictionary) -> void:
 	var center: Vector2 = region.cities[city_id].center_km
-	var nodes: Dictionary = {"c": region.city_hub_node_ids[city_id]}
+	var hub: int = region.city_hub_node_ids[city_id]
 	var bounds := Rect2(center, Vector2.ZERO)
 	for segment in _segments(center, frame):
 		var points: PackedVector2Array = segment[2]
-		var dry := true
 		var length: float = points[0].distance_to(points[1])
-		for index in range(int(ceilf(length / SAMPLE_KM)) + 1):
-			dry = dry and _dry(region, city_id, points[0].lerp(points[1], minf(1.0, float(index) * SAMPLE_KM / length)))
-		if not dry:
+		var dry_length := 0.0
+		for index in range(1, int(ceilf(length / SAMPLE_KM)) + 1):
+			var along: float = minf(length, float(index) * SAMPLE_KM)
+			if not _dry(region, city_id, points[0].lerp(points[1], along / length)):
+				break
+			dry_length = along
+		if dry_length < 0.2:
 			continue
-		var ends: Array[int] = []
-		for end in [0, 1]:
-			var key: String = segment[end]
-			if not nodes.has(key):
-				var node = RoadNodeData.new()
-				node.id = region.road_nodes.size()
-				node.position_km = points[end]
-				node.city_id = city_id
-				region.road_nodes.append(node)
-				nodes[key] = node.id
-			ends.append(nodes[key])
-		RoadPlanner._append_link(region, ends[0], ends[1], Roads.ARTERIAL, 1, points, region.road_owner_for_points(points, Roads.ARTERIAL))
-		bounds = bounds.expand(points[0]).expand(points[1])
+		points[1] = points[0].lerp(points[1], dry_length / length)
+		var node = RoadNodeData.new()
+		node.id = region.road_nodes.size()
+		node.position_km = points[1]
+		node.city_id = city_id
+		region.road_nodes.append(node)
+		RoadPlanner._append_link(region, hub, node.id, Roads.ARTERIAL, 1, points, region.road_owner_for_points(points, Roads.ARTERIAL))
+		bounds = bounds.expand(points[1])
 	region.cities[city_id]["frame_km"] = bounds
 
 
-static func _overlaps(polygon: PackedVector2Array, districts: Array) -> bool:
-	for neighborhood in districts:
-		for part in Geometry2D.intersect_polygons(polygon, neighborhood.street_layout.polygon):
-			if absf(StateGeography.polygon_area(part)) > 0.005:
-				return true
-	return false
-
-
-## An established district on a proposal: the town's seed district takes the
-## first, later ones are new districts. Residents, jobs and finished streets.
+## An established district on a placed layout: the town's seed district
+## takes the first, later ones are new districts. Residents, jobs and finished streets.
 static func _build_district(region, city_id: int, layout, first: bool):
 	var polygon: PackedVector2Array = layout.polygon
 	var area_center: Vector2 = StateGeography._bounds(polygon).get_center()

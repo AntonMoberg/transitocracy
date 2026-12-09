@@ -39,12 +39,21 @@ func _run() -> void:
 	Traffic.change_mode(region, profile, one_step, Traffic.DAY, Traffic.MINUTE)
 	var home: int = region.cities[region.start_city_id]["neighborhood_ids"][0] # hidden towns have no streets
 	_check(one_step.local_clock == start + 900 and one_step.local_districts[home]["queues"] == before[home]["queues"], "zoom and simulation mode changes must preserve local queues")
-	var layout = region.neighborhoods[home].street_layout
+	# Any district of the town whose trips use its local streets.
 	var congested_edge := -1
-	var record: Dictionary = one_step.local_districts[home]
-	for edge_id in range(layout.edges.size()):
-		if Local.edge_rate(record, edge_id).length() > 0.0 and layout.classes[edge_id] == "Local":
-			congested_edge = edge_id
+	var layout = null
+	var record: Dictionary = {}
+	for district_id in region.cities[region.start_city_id]["neighborhood_ids"]:
+		if not one_step.local_districts.has(district_id) or region.neighborhoods[district_id].street_layout == null:
+			continue
+		layout = region.neighborhoods[district_id].street_layout
+		record = one_step.local_districts[district_id]
+		for edge_id in range(layout.edges.size()):
+			if Local.edge_rate(record, edge_id).length() > 0.0 and layout.classes[edge_id] == "Local":
+				congested_edge = edge_id
+				break
+		if congested_edge >= 0:
+			home = district_id
 			break
 	_check(congested_edge >= 0, "actual neighborhood trips must reach local streets")
 	if congested_edge >= 0:
