@@ -499,3 +499,8 @@ The player now places predefined districts; towns no longer start districts on l
 - **Bulb-outs are raised kerb slabs** (a prism in 3D, a kerb rim on the map), drawn at every junction end; the crosswalk spans only the travel lanes between them.
 - **Only arterials keep widening land** behind the sidewalk (to 3 lanes each way). Local streets and collectors widen into their parking lanes: at 2 lanes each way they have no parking (`StreetCrossSection.parking(class, lanes)`).
 - **Lots are at most 45 m deep** (`ParcelGeometry.MAX_LOT_DEPTH_KM`): a deeper block is lined with lots on all four sides around a lawn courtyard (`MapStyle.COURTYARD`) instead of lots a hundred metres long.
+
+### Round 15: corner bulb-outs
+
+- **Bulb-outs join at the corner:** each reaches back to the crossing street's lanes (`StreetDetailGeometry._bulb_back`), so the two streets' bulbs meet as one corner, rounded 1.5 m (`CORNER_M`). They cover the kerb edge to join the sidewalk, and the kerb edge (`MapStyle.KERB`) runs around their road sides.
+- **Main roads find their town across map cells:** block areas, grown 35 m, are filed under every cell they reach; and a run of a main road through town keeps its bulbs where it meets a junction despite rounding in the run's ends.
