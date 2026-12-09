@@ -130,6 +130,7 @@ static func kerb_polygon(block: Dictionary) -> PackedVector2Array:
 	var polygon: PackedVector2Array = block["polygon"]
 	var fronts: PackedByteArray = block.get("fronts", PackedByteArray())
 	var clockwise: bool = Geometry2D.is_polygon_clockwise(polygon)
+	var counter: bool = _counter_clockwise(polygon)
 	var result: PackedVector2Array = polygon
 	for index in range(polygon.size()):
 		var half: float = (float(fronts[index]) if fronts.size() == polygon.size() else half_width_m("Local", 1)) * 0.001
@@ -140,9 +141,7 @@ static func kerb_polygon(block: Dictionary) -> PackedVector2Array:
 		if a.distance_to(b) < 0.0005:
 			continue
 		var along: Vector2 = (b - a).normalized()
-		var inward: Vector2 = along.orthogonal()
-		if not Geometry2D.is_point_in_polygon((a + b) * 0.5 + inward * 0.0005, polygon):
-			inward = -inward
+		var inward: Vector2 = _inward(along, counter)
 		var strip := PackedVector2Array([a - along * half - inward * half, b + along * half - inward * half, b + along * half + inward * half, a - along * half + inward * half])
 		var best := PackedVector2Array()
 		var best_area := 0.0
@@ -170,6 +169,7 @@ static func reserve_bands(block: Dictionary, kerb: PackedVector2Array) -> Array[
 	var reserves: PackedFloat32Array = block.get("reserves", PackedFloat32Array())
 	if kerb.size() < 3 or fronts.size() != polygon.size() or reserves.size() != polygon.size():
 		return result
+	var counter: bool = _counter_clockwise(polygon)
 	for index in range(polygon.size()):
 		var reserve: float = float(reserves[index]) * 0.001
 		if fronts[index] == 0 or reserve <= 0.0:
@@ -180,15 +180,31 @@ static func reserve_bands(block: Dictionary, kerb: PackedVector2Array) -> Array[
 		if a.distance_to(b) < 0.0005:
 			continue
 		var along: Vector2 = (b - a).normalized()
-		var inward: Vector2 = along.orthogonal()
-		if not Geometry2D.is_point_in_polygon((a + b) * 0.5 + inward * 0.0005, polygon):
-			inward = -inward
+		var inward: Vector2 = _inward(along, counter)
 		var reach: float = half + reserve
 		var strip := PackedVector2Array([a - along * reach, b + along * reach, b + along * reach + inward * reach, a - along * reach + inward * reach])
 		for piece in Geometry2D.intersect_polygons(kerb, strip):
 			if piece.size() >= 3 and absf(Geography.polygon_area(piece)) > 0.0000005:
 				result.append(piece)
 	return result
+
+
+## Whether the polygon winds counter-clockwise (y up: positive signed area),
+## measured near its first vertex: a point-in-polygon test half a metre
+## off a side is unreliable at world coordinates in 32-bit floats.
+static func _counter_clockwise(polygon: PackedVector2Array) -> bool:
+	var twice := 0.0
+	for index in range(polygon.size()):
+		var p: Vector2 = polygon[index] - polygon[0]
+		var q: Vector2 = polygon[(index + 1) % polygon.size()] - polygon[0]
+		twice += p.x * q.y - q.x * p.y
+	return twice > 0.0
+
+
+## The inward normal of a side running along `along`: left of it on a
+## counter-clockwise polygon, right on a clockwise one.
+static func _inward(along: Vector2, counter: bool) -> Vector2:
+	return Vector2(-along.y, along.x) if counter else Vector2(along.y, -along.x)
 
 
 ## A house at a block's end is at most this many lot widths wide.

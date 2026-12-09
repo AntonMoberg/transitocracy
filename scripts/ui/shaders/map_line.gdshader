@@ -58,7 +58,7 @@ void fragment() {
 		if (slot == -5) color = vec4(0.71,0.64,0.80,0.72);
 		if (slot == -6) color = vec4(0.98,0.92,0.69,1.0);
 		if (slot == -7) color = vec4(0.96,0.96,0.94,1.0);
-		if (slot == -8) color = vec4(0.98,0.98,0.97,1.0);
+		if (slot == -8) color = vec4(0.863,0.843,0.800,1.0); // MapStyle.SIDEWALK
 		if (slot == -9) color = vec4(0.78,0.79,0.80,0.55);
 	} else if (pass < 1.5) {
 		color = mix(road_colors[int(cartography.x)], vec4(0.48,0.57,0.65,1.0), 0.28);

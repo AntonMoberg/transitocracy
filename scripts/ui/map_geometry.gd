@@ -10,7 +10,7 @@ const MAX_VERTICES = 12288
 ## Lawn colour of the lots (yards) under buildings.
 ## Alpha stays under 0.9: the map shader greys building colours above it.
 const YARD_COLOR := Color("d9e6c8", .85)
-const SIDEWALK_COLOR := Color("f4f3ef")
+const SIDEWALK_COLOR := Style.SIDEWALK
 
 static func building_parts(feature:Dictionary) -> Array:
 	var parts:Array=[]

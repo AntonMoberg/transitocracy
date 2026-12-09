@@ -3,7 +3,8 @@ extends SceneTree
 ## Arguments: -- seed=N found=K (also found the K towns nearest the start
 ## town, as joining them does, and shoot each). Saves
 ## user://town_<seed>[_<city>].png. close=KM also saves a KM-wide close-up
-## of each town's first park (or centre, or at=X,Y km) as user://town_<seed>_close.png;
+## of each town's first park (or centre, at=X,Y km, or near=X,Y km from the
+## town's centre along its grid) as user://town_<seed>_close.png;
 ## with tilt, also the same view in 3D as user://town_<seed>_<city>_3d.png.
 ## zoning also saves the town with the Zoning panel open and a district
 ## ghost under the cursor as user://town_<seed>_zoning.png, and the park fill
@@ -24,6 +25,7 @@ func _run() -> void:
 	var close := 0.0
 	var at := Vector2.INF
 	var tilt := false
+	var near := Vector2.INF # km from the town's centre, along its grid
 	var zoning := false
 	for argument in OS.get_cmdline_user_args():
 		if argument.begins_with("seed="):
@@ -33,6 +35,9 @@ func _run() -> void:
 		elif argument.begins_with("at="):
 			var parts: PackedStringArray = argument.substr(3).split(",")
 			at = Vector2(float(parts[0]), float(parts[1]))
+		elif argument.begins_with("near="):
+			var parts: PackedStringArray = argument.substr(5).split(",")
+			near = Vector2(float(parts[0]), float(parts[1]))
 		elif argument == "tilt":
 			tilt = true
 		elif argument == "zoning":
@@ -111,6 +116,9 @@ func _run() -> void:
 			main._choose_district("")
 			main._on_map_mode_selected(0)
 		if close > 0.0:
+			if near != Vector2.INF:
+				var axis: Vector2 = main.region.cities[city_id].get("street_axis", Vector2.RIGHT).normalized()
+				at = main.region.cities[city_id].center_km + axis * near.x + axis.orthogonal() * near.y
 			var focus: Vector2 = town.get_center() if at == Vector2.INF else at
 			for n in main.region.neighborhoods:
 				if n.city_id != city_id or n.street_layout == null or at != Vector2.INF:

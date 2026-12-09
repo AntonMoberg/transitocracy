@@ -8,6 +8,9 @@ const OPEN = Color("f2efe3")
 const ROCK = Color("e8e1ce")
 const URBAN = Color("f3f2f1")
 const PARK = Color("b5e7cc")
+## Sidewalks, the paved fronts of lots and kerb bulb-outs: warm concrete,
+## apart from the lawns and the blue-grey roads.
+const SIDEWALK = Color("dcd7cc")
 ## Paved gap fills (GapFill): plazas and parking lots.
 const PLAZA = Color("e9dfcc")
 const PARKING = Color("cdd1d4")

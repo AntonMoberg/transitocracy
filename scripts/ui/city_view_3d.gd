@@ -682,7 +682,7 @@ func _street_batches(source: Dictionary, ids: Array) -> Array:
 	return batches
 
 
-const SIDEWALK_COLOR = Color(0.98, 0.98, 0.97)
+const SIDEWALK_COLOR = MapStyle.SIDEWALK
 const CENTER_LINE_COLOR = Color(0.98, 0.92, 0.69)
 const LANE_LINE_COLOR = Color(0.96, 0.96, 0.94)
 const ROAD_TINT = Color(0.68, 0.74, 0.80)
