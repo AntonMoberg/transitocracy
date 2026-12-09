@@ -1,9 +1,12 @@
 extends SceneTree
 ## Screenshot of the start town as founded (needs a graphical renderer).
-## Arguments: -- seed=N. Saves user://town_<seed>.png.
+## Arguments: -- seed=N found=K (also found the K towns nearest the start
+## town, as joining them does, and shoot each). Saves
+## user://town_<seed>[_<city>].png.
 
 const Fixture = preload("res://tests/ui_fixture.gd")
 const InfillSmoke = preload("res://tests/infill_growth_smoke.gd")
+const CityUnlocks = preload("res://scripts/world/city_unlocks.gd")
 
 
 func _initialize() -> void:
@@ -12,20 +15,49 @@ func _initialize() -> void:
 
 func _run() -> void:
 	var seed_value := 1729
+	var found := 0
 	for argument in OS.get_cmdline_user_args():
 		if argument.begins_with("seed="):
 			seed_value = int(argument.substr(5))
+		elif argument.begins_with("found="):
+			found = int(argument.substr(6))
 	root.size = Vector2i(1400, 950)
 	var main = await Fixture.attach(self, seed_value)
 	main.playing = false
 	main._on_map_mode_selected(0)
-	var town: Rect2 = InfillSmoke._built_bounds(main.region, main.region.start_city_id)
-	main.map_view.focus_bounds(town.grow(0.4), false)
-	await Fixture.settle_map(self, main.map_view)
-	for i in range(10):
-		await process_frame
-	await RenderingServer.frame_post_draw
-	var path := "user://town_%d.png" % seed_value
-	root.get_texture().get_image().save_png(path)
-	print("SHOT %s" % ProjectSettings.globalize_path(path))
+	var cities: Array = [main.region.start_city_id]
+	var region = main.region
+	main.dev_mode_enabled = true
+	region.dev_mode = true
+	for city_id in CityUnlocks.nearest_hidden(region, region.start_city_id, found, true):
+		main.selected_jurisdiction_id = region.city_jurisdiction_ids[city_id]
+		main._on_join_city_pressed()
+		for frame in range(1200):
+			await process_frame
+			if main.region.cities[city_id].get("neighborhood_ids", []).size() > 0 and not main._region_snapshot_busy() and main.deferred_region_edits.is_empty():
+				break
+		region = main.region
+		print("Joined %s: %d districts" % [region.cities[city_id].name, region.cities[city_id].get("neighborhood_ids", []).size()])
+		cities.append(city_id)
+	var all_towns: bool = found > 0
+	for city_id in cities:
+		var town := Rect2()
+		for n in main.region.neighborhoods:
+			if n.city_id == city_id and n.street_layout != null:
+				town = n.street_layout.bounds if not town.has_area() else town.merge(n.street_layout.bounds)
+		print("%s bounds %s" % [main.region.cities[city_id].name, town])
+		var area: int = main.region.city_jurisdiction_ids[city_id]
+		if main.levels.can_enter(area):
+			main._navigate_to(area)
+			for i in range(5):
+				await process_frame
+		main.hud.hide_inspector() if main.hud.has_method("hide_inspector") else null
+		main.map_view.focus_bounds(town.grow(0.4), false)
+		await Fixture.settle_map(self, main.map_view)
+		for i in range(10):
+			await process_frame
+		await RenderingServer.frame_post_draw
+		var path := "user://town_%d.png" % seed_value if not all_towns else "user://town_%d_%d.png" % [seed_value, city_id]
+		root.get_texture().get_image().save_png(path)
+		print("SHOT %s %s" % [main.region.cities[city_id].name, ProjectSettings.globalize_path(path)])
 	quit(0)

@@ -381,4 +381,3 @@ static func _find_access(region, layout, node_ids: Dictionary, boundary_nodes: D
 	elif exact_nodes.is_empty():
 		result["node_ids"] = [best_node]
 	return result
-

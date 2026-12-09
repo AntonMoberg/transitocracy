@@ -777,7 +777,7 @@ func _build_interface() -> void:
 		var input := OptionButton.new()
 		for option in {
 			"growth_focus": ["Balanced", "Near center"],
-			"block_design": ["Fine grid", "Long across", "Long along"],
+			"block_design": ["Automatic", "Long across", "Long along"],
 			"land_use_focus": ["Local mix", "Homes", "Jobs", "Mixed use"],
 			"density": ["Low", "Medium", "High"],
 		}[field]:

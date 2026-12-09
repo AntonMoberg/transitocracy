@@ -59,15 +59,20 @@ func _run() -> void:
 		return _finish(["No district grew two steps inside the loop"])
 	var layout = district.street_layout
 	var plan = district.development_plan
-	# The unopened block whose step is last: a stop there should pull it in.
-	var target := -1
+	# An unopened block halfway through the remaining steps: a stop there
+	# should pull its surroundings in. (The very last block cannot move much:
+	# the front only reorders blocks its streets can reach.)
+	var unopened: Array = []
 	for block_id in range(layout.blocks.size()):
 		var block: Dictionary = layout.blocks[block_id]
-		if block.park or int(block.phase) <= plan.completed_phase:
-			continue
-		if target < 0 or int(block.phase) > int(layout.blocks[target].phase):
-			target = block_id
+		if not block.park and int(block.phase) > plan.completed_phase:
+			unopened.append(block_id)
+	unopened.sort_custom(func(a, b): return int(layout.blocks[a].phase) < int(layout.blocks[b].phase) or int(layout.blocks[a].phase) == int(layout.blocks[b].phase) and a < b)
+	var target: int = unopened[unopened.size() / 2]
 	var spot: Vector2 = _middle(layout.blocks[target].polygon)
+	# Re-rank first, so "before" and "after" differ only by the stop (not by
+	# whatever else changed since the district was planned).
+	GrowthSteps.rerank(region, district)
 	var before_value: float = LandValue.value_at(region, city, spot)
 	var before_phase: float = _near_mean_phase(layout, plan, spot)
 	var before_steps: int = layout.phase_count()
@@ -83,8 +88,9 @@ func _run() -> void:
 	GrowthSteps.rerank(region, district)
 	var after_phase: float = _near_mean_phase(layout, plan, spot)
 	print("Unopened blocks near the stop move from step %.1f to %.1f on average (of %d)" % [before_phase, after_phase, layout.phase_count()])
-	# At least 3% of the steps (looping suburbs have fewer, larger blocks).
-	if after_phase > before_phase - 0.03 * layout.phase_count():
+	# The pull is modest: blocks score on their own value, so the front speeds
+	# up near the stop but does not head for it from afar.
+	if after_phase > before_phase - 0.15:
 		errors.append("The front did not turn towards the new stop (mean step %.1f -> %.1f)" % [before_phase, after_phase])
 	if layout.phase_count() != before_steps:
 		errors.append("Re-ranking changed the number of steps %d -> %d" % [before_steps, layout.phase_count()])

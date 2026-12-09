@@ -27,7 +27,9 @@ const MIN_ACCESS_SHARE = 0.10
 const MIN_AREA_KM2 = 0.06
 ## Larger frames (regional roads around open country) do not urbanize at once.
 const MAX_AREA_KM2 = 6.0
-const SIMPLIFY_KM = 0.02
+## Straightens the traced cell outline: just over one cell, so
+## stair steps along a diagonal edge become one straight line.
+const SIMPLIFY_KM = 0.065
 
 const POCKET_LEFT_OPEN = -2
 
@@ -530,10 +532,10 @@ static func _outline(region, city_id: int, grid: Dictionary, labels: PackedInt32
 			link_box = link_box.expand(point)
 		if not link_box.intersects(box):
 			continue
-		for strip in Geometry2D.offset_polyline(link.points, 0.004, Geometry2D.JOIN_MITER, Geometry2D.END_BUTT):
+		for strip in Geometry2D.offset_polyline(link.points, 0.004, Geometry2D.JOIN_MITER, Geometry2D.END_SQUARE):
 			cutters.append(strip)
 	for points in extra_roads:
-		for strip in Geometry2D.offset_polyline(points, 0.004, Geometry2D.JOIN_MITER, Geometry2D.END_BUTT):
+		for strip in Geometry2D.offset_polyline(points, 0.004, Geometry2D.JOIN_MITER, Geometry2D.END_SQUARE):
 			cutters.append(strip)
 	for neighborhood in region.neighborhoods:
 		if neighborhood.street_layout == null:
