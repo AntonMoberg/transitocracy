@@ -33,91 +33,129 @@ static func parcels(block: Dictionary, zone: String, density: int, character: St
 		var local := Vector2(offset.dot(axis), offset.dot(normal))
 		bounds = Rect2(local, Vector2.ZERO) if index == 0 else bounds.expand(local)
 	var profile: String = Character.LARGE_PLOT if zone == "Industry" else character
-	var columns: int = clampi(roundi(bounds.size.x / Character.frontage_km(profile)), 1, 16)
-	var rows: int = 2 if polygon.size() >= 4 and bounds.size.y >= 0.085 and profile != Character.LARGE_PLOT else 1
-	var margins: Vector3 = Character.margins_km(profile, density)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = int(block["seed"])
+	var margins: Vector3 = Character.margins_km(profile, density)
+	for lot_spec in lot_rects(bounds, profile, zone in ["Commercial", "Mixed"]):
+		var rect: Rect2 = lot_spec[0]
+		var facing: int = lot_spec[1]
+		var strip := PackedVector2Array([
+			origin + axis * rect.position.x + normal * rect.position.y,
+			origin + axis * rect.end.x + normal * rect.position.y,
+			origin + axis * rect.end.x + normal * rect.end.y,
+			origin + axis * rect.position.x + normal * rect.end.y,
+		])
+		var lot := PackedVector2Array()
+		var best_area := 0.0
+		for piece in Geometry2D.intersect_polygons(polygon, strip):
+			var area: float = Geography.polygon_area(piece)
+			if area > best_area:
+				lot = piece
+				best_area = area
+		if best_area < 0.00005:
+			continue
+		# Work in the lot's own frame: u along its street, v away from it.
+		var width: float = rect.size.x if facing < 2 else rect.size.y
+		var deep: float = rect.size.y if facing < 2 else rect.size.x
+		var footprint: Rect2 = _footprint(zone, profile, density, width, deep, margins, rng)
+		var footprints: Array[PackedVector2Array] = []
+		if footprint.size.x >= 0.004 and footprint.size.y >= 0.005:
+			var envelopes: Array[Rect2] = [footprint]
+			if profile == Character.COURTYARD and zone in ["Residential", "Mixed"] and footprint.size.x >= 0.023 and footprint.size.y >= 0.030:
+				var wing: float = rng.randf_range(.010, .016)
+				var court := Rect2(footprint.position + Vector2(wing, wing), footprint.size - Vector2(wing, wing) * 2.0)
+				if court.size.x >= 0.003 and court.size.y >= 0.003:
+					envelopes = [
+						Rect2(footprint.position, Vector2(footprint.size.x, wing)),
+						Rect2(Vector2(footprint.position.x, court.end.y), Vector2(footprint.size.x, footprint.end.y - court.end.y)),
+						Rect2(Vector2(footprint.position.x, court.position.y), Vector2(wing, court.size.y)),
+						Rect2(Vector2(court.end.x, court.position.y), Vector2(footprint.end.x - court.end.x, court.size.y)),
+					]
+			for envelope_rect in envelopes:
+				var envelope := PackedVector2Array()
+				for corner in [envelope_rect.position, Vector2(envelope_rect.end.x, envelope_rect.position.y), envelope_rect.end, Vector2(envelope_rect.position.x, envelope_rect.end.y)]:
+					var local: Vector2 = _lot_to_block(rect, facing, corner)
+					envelope.append(origin + axis * local.x + normal * local.y)
+				for piece in Geometry2D.intersect_polygons(lot, envelope):
+					if piece.size() >= 3 and Geography.polygon_area(piece) >= 0.000012 and (terrain == null or terrain.footprint_buildable(piece)):
+						footprints.append(piece)
+		result.append({"polygon": lot, "buildings": footprints})
+	return result
+
+
+## The deepest lot: 125 ft, as in Chicago and San Francisco's Sunset.
+const MAX_LOT_DEPTH_KM := 0.038
+
+## Lots of a block in its frame (x along its longest side, y across), as
+## [Rect2, facing]: facing 0/1 front on the y-low/y-high street, 2/3 on the
+## x-low/x-high street. Like grid cities (Manhattan, San Francisco, Chicago),
+## lots stand back to back in two rows and front the local streets along the
+## block's long sides. Only shops (`corner_shops`) also take the ends of a
+## long block, facing the main street across its short side.
+static func lot_rects(bounds: Rect2, profile: String, corner_shops: bool = false) -> Array:
+	var result: Array = []
+	var lot_width: float = Character.frontage_km(profile)
+	var height: float = bounds.size.y
+	var rows: int = 2 if height >= (0.09 if profile == Character.LARGE_PLOT else 0.045) else 1
+	# Lots are at most MAX_LOT_DEPTH_KM deep; a deeper block keeps its middle
+	# as back yards. Industry, large plots and courtyard (perimeter) blocks
+	# take the whole depth.
+	var lot_depth: float = height / float(rows)
+	if profile not in [Character.LARGE_PLOT, Character.COURTYARD]:
+		lot_depth = minf(lot_depth, MAX_LOT_DEPTH_KM)
+	var end_depth: float = lot_depth
+	var ends: bool = corner_shops and rows == 2 and profile != Character.LARGE_PLOT and bounds.size.x >= 2.0 * end_depth + 4.0 * lot_width
+	var x0: float = bounds.position.x + (end_depth if ends else 0.0)
+	var x1: float = bounds.end.x - (end_depth if ends else 0.0)
+	var columns: int = clampi(roundi((x1 - x0) / lot_width), 1, 48)
 	for row in range(rows):
 		for column in range(columns):
-			var x0: float = bounds.position.x + bounds.size.x * float(column) / float(columns)
-			var x1: float = bounds.position.x + bounds.size.x * float(column + 1) / float(columns)
-			var y0: float = bounds.position.y + bounds.size.y * float(row) / float(rows)
-			var y1: float = bounds.position.y + bounds.size.y * float(row + 1) / float(rows)
-			var strip := PackedVector2Array([
-				origin + axis * x0 + normal * y0,
-				origin + axis * x1 + normal * y0,
-				origin + axis * x1 + normal * y1,
-				origin + axis * x0 + normal * y1,
-			])
-			var pieces: Array = Geometry2D.intersect_polygons(polygon, strip)
-			var lot := PackedVector2Array()
-			var best_area := 0.0
-			for piece in pieces:
-				var area: float = Geography.polygon_area(piece)
-				if area > best_area:
-					lot = piece
-					best_area = area
-			if best_area < 0.00005:
-				continue
-			var front: float = margins.x if row == 0 else margins.z
-			var rear: float = margins.z if row == 0 else margins.x
-			var side: float = margins.y
-			var variation: float = rng.randf_range(0.0, minf(0.003, (x1 - x0) * 0.08))
-			var build_x0: float = x0 + side
-			var build_x1: float = x1 - side - variation
-			var build_y0: float = y0 + front
-			var build_y1: float = y1 - rear
-			# The lot is not the building: keep back gardens and service yards.
-			var depth:float = rng.randf_range(.015,.020)
-			var frontage:float = rng.randf_range(.005,.008)
-			if profile==Character.GARDEN and zone=="Residential" and density<2:
-				depth=rng.randf_range(.010,.018)
-				frontage=rng.randf_range(.008,.014)
-			elif profile==Character.COURTYARD and zone in ["Residential","Mixed"]:
-				depth=build_y1-build_y0
-				frontage=build_x1-build_x0
-			elif zone=="Industry":
-				depth=rng.randf_range(.020,.050)
-				frontage=rng.randf_range(.025,.060)
-			elif zone=="Office":
-				depth=rng.randf_range(.015,.025)
-				frontage=rng.randf_range(.018,.035)
-			elif zone in ["Commercial","Mixed"] or density==2:
-				depth=rng.randf_range(.012,.025 if zone=="Commercial" else .020)
-				frontage=rng.randf_range(.012,.024)
-			build_x1=minf(build_x1,build_x0+frontage)
-			if row==0: build_y1=minf(build_y1,build_y0+depth)
-			else: build_y0=maxf(build_y0,build_y1-depth)
-			var footprints: Array[PackedVector2Array] = []
-			if build_x1 - build_x0 >= 0.004 and build_y1 - build_y0 >= 0.005:
-				var envelopes: Array[Rect2] = [Rect2(Vector2(build_x0, build_y0), Vector2(build_x1 - build_x0, build_y1 - build_y0))]
-				if profile == Character.COURTYARD and build_x1 - build_x0 >= 0.023 and build_y1 - build_y0 >= 0.030:
-					var wing:float=rng.randf_range(.010,.016)
-					var court_width: float = maxf(.003,build_x1-build_x0-wing*2)
-					var court_height: float = maxf(.003,build_y1-build_y0-wing*2)
-					var court_x0: float = (build_x0 + build_x1 - court_width) * 0.5
-					var court_x1: float = court_x0 + court_width
-					var court_y0: float = (build_y0 + build_y1 - court_height) * 0.5
-					var court_y1: float = court_y0 + court_height
-					envelopes = [
-						Rect2(Vector2(build_x0, build_y0), Vector2(build_x1 - build_x0, court_y0 - build_y0)),
-						Rect2(Vector2(build_x0, court_y1), Vector2(build_x1 - build_x0, build_y1 - court_y1)),
-						Rect2(Vector2(build_x0, court_y0), Vector2(court_x0 - build_x0, court_y1 - court_y0)),
-						Rect2(Vector2(court_x1, court_y0), Vector2(build_x1 - court_x1, court_y1 - court_y0)),
-					]
-				for rect in envelopes:
-					var envelope := PackedVector2Array([
-						origin + axis * rect.position.x + normal * rect.position.y,
-						origin + axis * rect.end.x + normal * rect.position.y,
-						origin + axis * rect.end.x + normal * rect.end.y,
-						origin + axis * rect.position.x + normal * rect.end.y,
-					])
-					for footprint in Geometry2D.intersect_polygons(lot, envelope):
-						if footprint.size() >= 3 and Geography.polygon_area(footprint) >= 0.000012 and (terrain == null or terrain.footprint_buildable(footprint)):
-							footprints.append(footprint)
-			result.append({"polygon": lot, "buildings": footprints})
+			var a: float = x0 + (x1 - x0) * float(column) / float(columns)
+			var b: float = x0 + (x1 - x0) * float(column + 1) / float(columns)
+			var y: float = bounds.position.y if row == 0 else bounds.end.y - lot_depth
+			result.append([Rect2(Vector2(a, y), Vector2(b - a, lot_depth)), row])
+	if ends:
+		var count: int = clampi(roundi(height / lot_width), 1, 16)
+		for side in range(2):
+			for index in range(count):
+				var y: float = bounds.position.y + height * float(index) / float(count)
+				var x: float = bounds.position.x if side == 0 else x1
+				result.append([Rect2(Vector2(x, y), Vector2(end_depth, height / float(count))), 2 + side])
 	return result
+
+
+## A lot point (u along its street, v away from it) in the block frame.
+static func _lot_to_block(rect: Rect2, facing: int, point: Vector2) -> Vector2:
+	match facing:
+		0: return Vector2(rect.position.x + point.x, rect.position.y + point.y)
+		1: return Vector2(rect.position.x + point.x, rect.end.y - point.y)
+		2: return Vector2(rect.position.x + point.y, rect.position.y + point.x)
+	return Vector2(rect.end.x - point.y, rect.position.y + point.x)
+
+
+## The building on a lot `width` wide and `deep` deep, in the lot frame.
+## Row houses, shops and flats fill the lot's width (party walls, as on
+## grid-city streets); detached houses keep side yards.
+static func _footprint(zone: String, profile: String, density: int, width: float, deep: float, margins: Vector3, rng: RandomNumberGenerator) -> Rect2:
+	var front: float = margins.x
+	var side: float = margins.y
+	var rear: float = margins.z
+	var depth: float = rng.randf_range(.015, .020)
+	var span: float = width - 2.0 * side
+	if profile == Character.GARDEN and zone == "Residential" and density < 2:
+		depth = rng.randf_range(.010, .015)
+		span *= rng.randf_range(0.8, 0.95)
+	elif profile == Character.COURTYARD and zone in ["Residential", "Mixed"]:
+		depth = deep - front - rear
+	elif zone == "Industry":
+		depth = rng.randf_range(.020, .050)
+		span *= rng.randf_range(0.6, 0.9)
+	elif zone == "Office":
+		depth = rng.randf_range(.015, .025)
+	elif zone in ["Commercial", "Mixed"] or density == 2:
+		depth = rng.randf_range(.012, .025 if zone == "Commercial" else .020)
+	depth = minf(depth, deep - front - rear)
+	return Rect2(Vector2(side, front), Vector2(span, depth))
 
 
 static func update_buildings(neighborhood) -> void:

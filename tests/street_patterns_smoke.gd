@@ -64,7 +64,8 @@ func _run() -> void:
 		if preload("res://scripts/simulation/street_layout_ops.gd").triangulate(block.polygon).is_empty():
 			errors.append("An organic block is not a valid polygon")
 			break
-	# Loops: a low-density policy over the site gives cul-de-sacs, every block reachable.
+	# Loops: a low-density policy over the site gives curving streets and
+	# cul-de-sacs (blocks keep the town's size), every block reachable.
 	var center: Vector2 = sites[0].layout.bounds.get_center()
 	var area: Dictionary = Policies.area_at(region, "Circle", center)
 	area.polygon = PackedVector2Array([sites[0].layout.bounds.position, Vector2(sites[0].layout.bounds.end.x, sites[0].layout.bounds.position.y), sites[0].layout.bounds.end, Vector2(sites[0].layout.bounds.position.x, sites[0].layout.bounds.end.y)])
@@ -76,8 +77,10 @@ func _run() -> void:
 	print("Fine grid: %d blocks, %d closed streets; loops: %d blocks, %d closed streets" % [fine.blocks.size(), fine.closed_edges.size(), looped.blocks.size(), looped.closed_edges.size()])
 	if fine.interior_style != Patterns.FINE_GRID or looped.interior_style != Patterns.LOOPS:
 		errors.append("Policies did not set the pattern (%s, %s)" % [fine.interior_style, looped.interior_style])
-	elif looped.closed_edges.size() <= fine.closed_edges.size() or looped.blocks.size() >= fine.blocks.size():
-		errors.append("Loops have no cul-de-sacs or no longer blocks")
+	elif looped.closed_edges.size() <= fine.closed_edges.size():
+		errors.append("Loops have no cul-de-sacs")
+	elif not _curves(looped, fine):
+		errors.append("Loop streets do not curve")
 	elif Patterns._reachable_blocks(looped) < Patterns._reachable_blocks(fine) * looped.blocks.size() / fine.blocks.size() - 1:
 		errors.append("A cul-de-sac cut off a block")
 	region.growth_policies.clear()
@@ -107,6 +110,20 @@ func _run() -> void:
 	if complete == 0:
 		errors.append("No ribbon house was finished")
 	_finish(errors)
+
+
+## Some inner corners of the looping layout moved off the fine grid's.
+static func _curves(looped, fine) -> bool:
+	var moved := 0
+	for point in looped.nodes:
+		var nearest := INF
+		for other in fine.nodes:
+			nearest = minf(nearest, point.distance_to(other))
+		if nearest > 0.004:
+			moved += 1
+	print("Loops: %d of %d corners off the grid" % [moved, looped.nodes.size()])
+	# Corners on the outline and the frontage stay fixed: only inner ones move.
+	return moved >= looped.nodes.size() / 10
 
 
 func _finish(found) -> void:

@@ -566,10 +566,40 @@ static func _outline(region, city_id: int, grid: Dictionary, labels: PackedInt32
 			best = piece
 	if best.size() < 3:
 		return best
+	best = _without_panhandles(best)
+	if best.size() < 3:
+		return best
 	var city = region.jurisdictions[region.city_jurisdiction_ids[city_id]]
 	if _leaves_city(best, city):
 		best = _largest(Geometry2D.intersect_polygons(best, city.polygon_km))
 	return _without_repeats(best)
+
+
+## Parts of an area narrower than this (twice the value) are not built: a
+## strip beyond a road holds one row of lots at most, and a district stops at
+## the road instead of running on along it.
+const PANHANDLE_KM = 0.04
+
+
+## The polygon without its thin strips and the necks that join them: shrunk
+## and grown back by PANHANDLE_KM (square corners stay square), largest part,
+## inside the original. Done near the origin, where clipping is exact.
+static func _without_panhandles(polygon: PackedVector2Array) -> PackedVector2Array:
+	var anchor: Vector2 = polygon[0]
+	var local := PackedVector2Array()
+	for point in polygon:
+		local.append(point - anchor)
+	var shrunk: Array[PackedVector2Array] = Geometry2D.offset_polygon(local, -PANHANDLE_KM, Geometry2D.JOIN_MITER)
+	if shrunk.is_empty():
+		return polygon
+	var core: PackedVector2Array = _largest(Geometry2D.offset_polygon(_largest(shrunk), PANHANDLE_KM, Geometry2D.JOIN_MITER))
+	var kept: PackedVector2Array = _largest(Geometry2D.intersect_polygons(core, local))
+	if kept.size() < 3:
+		return polygon
+	var result := PackedVector2Array()
+	for point in kept:
+		result.append(point + anchor)
+	return result
 
 
 ## Drop points within a metre of the one before: clipping leaves such pairs,

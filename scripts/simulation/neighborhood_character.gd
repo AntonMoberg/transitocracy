@@ -37,24 +37,28 @@ static func resolve(region, city_id: int, center: Vector2, street_style: String,
 
 static func frontage_km(profile: String) -> float:
 	match profile:
+		# Lot widths from grid cities: about 25–30 ft for row houses (New
+		# York, San Francisco, Chicago), 50 ft for detached houses (Portland,
+		# Sacramento), wider for courtyard blocks and industry.
 		COURTYARD:
-			return 0.040
+			return 0.036
 		GARDEN:
-			return 0.031
+			return 0.016
 		LARGE_PLOT:
 			return 0.075
 		_:
-			return 0.017
+			return 0.009
 
 
 static func margins_km(profile: String, density: int) -> Vector3:
 	# Front, side and rear distances in kilometres.
 	match profile:
 		COURTYARD:
-			return Vector3(0.004, 0.003, 0.011)
+			return Vector3(0.003, 0.0, 0.006)
 		GARDEN:
-			return Vector3(0.008, 0.004, 0.012)
+			return Vector3(0.006, 0.0015, 0.008)
 		LARGE_PLOT:
 			return Vector3(0.006, 0.006, 0.010)
 		_:
-			return Vector3(0.002, 0.001 if density >= 1 else 0.002, 0.008)
+			# Row houses: shared side walls, a small front step back.
+			return Vector3(0.002 if density >= 1 else 0.003, 0.0, 0.006)

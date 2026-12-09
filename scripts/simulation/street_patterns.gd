@@ -6,7 +6,9 @@ extends RefCounted
 ## - Grid on flat land along an arterial (the chart as it is);
 ## - Fine grid in a financial district;
 ## - Loops at the edge of a grown town ("later era") or under a low-density
-##   policy: long blocks, and some inner streets end as cul-de-sacs;
+##   policy: streets curve in long, gentle bends, and some inner streets end
+##   as cul-de-sacs (blocks keep the town's size: suburbs in grid cities keep
+##   80–100 m deep blocks, they do not double them);
 ## - Industrial next to highways or industry: large blocks.
 ## Sites are bounded by arterials and collectors, so patterns meet at those
 ## roads or along a block edge, never mid-block.
@@ -24,7 +26,7 @@ const LOOPS := "Loops"
 const INDUSTRIAL := "Industrial"
 ## Lattice variant per pattern (GridFamily): 1 skips every other row, 3 every
 ## other row and column.
-const VARIANT := {ORGANIC: 0, GRID: 0, FINE_GRID: 0, LOOPS: 1, INDUSTRIAL: 3}
+const VARIANT := {ORGANIC: 0, GRID: 0, FINE_GRID: 0, LOOPS: 0, INDUSTRIAL: 3}
 
 ## Hills: slope above this (6%) at the site grows organic streets.
 const ORGANIC_SLOPE := 0.06
@@ -36,8 +38,16 @@ const HIGHWAY_REACH_KM := 0.35
 ## Closeness to existing industry (the land value factor, 0–1) that makes
 ## a site industrial.
 const INDUSTRY_NEAR := 0.6
-## How far organic corners move (km).
+## How far organic corners move (km), and how often they bend (per km).
 const WARP_KM := 0.016
+const WARP_FREQUENCY := 6.0
+## Looping suburbs bend further and more slowly: long curves.
+const LOOP_WARP_KM := 0.035
+const LOOP_WARP_FREQUENCY := 2.5
+## A block shallower than this (km; area over its longest side) cannot hold
+## a row of lots (real lots are 30–38 m deep): it joins its neighbour, so a
+## district's last row reaches the road or district next to it.
+const MIN_BLOCK_DEPTH_KM := 0.032
 ## Share of inner local streets a looping suburb leaves out.
 const CUL_DE_SAC_SHARE := 0.22
 
@@ -74,8 +84,109 @@ static func choose(region, city_id: int, polygon: PackedVector2Array) -> String:
 ## Shapes a filled lattice after its pattern. `fixed` holds node ids that must
 ## not move (on the outline or an arterial).
 static func shape(layout, pattern: String, fixed: Dictionary, seed_value: int) -> void:
+	merge_slivers(layout)
 	if pattern == ORGANIC:
-		_warp(layout, fixed, seed_value)
+		_warp(layout, fixed, seed_value, WARP_KM, WARP_FREQUENCY)
+	elif pattern == LOOPS:
+		_warp(layout, fixed, seed_value, LOOP_WARP_KM, LOOP_WARP_FREQUENCY)
+
+
+## Joins blocks too shallow for a row of lots (slivers where the chart meets
+## a slanted road or district edge) to the neighbour they share the longest
+## local street with; that street is left out.
+static func merge_slivers(layout) -> void:
+	var edge_of: Dictionary = {}
+	for edge_id in range(layout.edges.size()):
+		var edge: Vector2 = layout.edges[edge_id]
+		edge_of[_pair(int(edge.x), int(edge.y))] = edge_id
+	var gone: Dictionary = {}
+	for index in range(layout.blocks.size()):
+		var block: Dictionary = layout.blocks[index]
+		if gone.has(index) or block.get("park", false) or _depth(block["polygon"]) >= MIN_BLOCK_DEPTH_KM:
+			continue
+		var best := -1
+		var best_edges: Array = []
+		var best_length := 0.0
+		for other in range(layout.blocks.size()):
+			if other == index or gone.has(other) or layout.blocks[other].get("park", false):
+				continue
+			var shared: Array = _shared_edges(layout, block, layout.blocks[other], edge_of)
+			if shared.is_empty():
+				continue
+			var length := 0.0
+			var collector := false
+			for edge_id in shared:
+				length += float(layout.lengths[edge_id])
+				collector = collector or layout.classes[edge_id] != Roads.LOCAL
+			if not collector and length > best_length:
+				best = other
+				best_edges = shared
+				best_length = length
+		if best < 0:
+			continue
+		var joined: Array = Geometry2D.merge_polygons(block["polygon"], layout.blocks[best]["polygon"]).filter(func(part): return not Geometry2D.is_polygon_clockwise(part))
+		if joined.size() != 1:
+			continue
+		var nodes := PackedInt32Array()
+		var candidates: PackedInt32Array = block["nodes"] + layout.blocks[best]["nodes"]
+		for point in joined[0]:
+			var match_id := -1
+			for node_id in candidates:
+				if layout.nodes[node_id].distance_to(point) < 0.0005:
+					match_id = node_id
+					break
+			if match_id < 0:
+				nodes = PackedInt32Array()
+				break
+			if nodes.is_empty() or nodes[nodes.size() - 1] != match_id:
+				nodes.append(match_id)
+		if nodes.size() < 3:
+			continue
+		var target: Dictionary = layout.blocks[best]
+		var polygon := PackedVector2Array()
+		for node_id in nodes:
+			polygon.append(layout.nodes[node_id])
+		target["polygon"] = polygon
+		target["nodes"] = nodes
+		target["area_ha"] = Geography.polygon_area(polygon) * 100.0
+		for edge_id in best_edges:
+			layout.closed_edges[edge_id] = true
+		gone[index] = true
+	if gone.is_empty():
+		return
+	var kept: Array = []
+	for index in range(layout.blocks.size()):
+		if not gone.has(index):
+			kept.append(layout.blocks[index])
+	layout.blocks = kept
+
+
+static func _pair(a: int, b: int) -> String:
+	return "%d:%d" % [mini(a, b), maxi(a, b)]
+
+
+## Streets along the boundary two blocks share (consecutive corners of the
+## first block that are both corners of the second).
+static func _shared_edges(layout, block: Dictionary, other: Dictionary, edge_of: Dictionary) -> Array:
+	var theirs: Dictionary = {}
+	for node_id in other["nodes"]:
+		theirs[int(node_id)] = true
+	var result: Array = []
+	var ring: PackedInt32Array = block["nodes"]
+	for index in range(ring.size()):
+		var a: int = ring[index]
+		var b: int = ring[(index + 1) % ring.size()]
+		if theirs.has(a) and theirs.has(b) and edge_of.has(_pair(a, b)):
+			result.append(edge_of[_pair(a, b)])
+	return result
+
+
+## Mean depth of a block: its area over its longest side.
+static func _depth(polygon: PackedVector2Array) -> float:
+	var longest := 0.0
+	for index in range(polygon.size()):
+		longest = maxf(longest, polygon[index].distance_to(polygon[(index + 1) % polygon.size()]))
+	return Geography.polygon_area(polygon) / maxf(0.001, longest)
 
 
 ## After the layout's access and collectors are in place: looping suburbs
@@ -85,17 +196,17 @@ static func finish(layout, pattern: String, seed_value: int) -> void:
 		_cul_de_sacs(layout, seed_value)
 
 
-static func _warp(layout, fixed: Dictionary, seed_value: int) -> void:
+static func _warp(layout, fixed: Dictionary, seed_value: int, amount_km: float, frequency: float) -> void:
 	var noise := FastNoiseLite.new()
 	noise.seed = seed_value
-	noise.frequency = 6.0 # per km: a bend every ~150 m
+	noise.frequency = frequency
 	for node_id in range(layout.nodes.size()):
 		if fixed.has(node_id):
 			continue
 		var point: Vector2 = layout.nodes[node_id]
 		if not Geometry2D.is_point_in_polygon(point, layout.polygon):
 			continue
-		var offset := Vector2(noise.get_noise_2d(point.x, point.y), noise.get_noise_2d(point.x + 31.7, point.y - 12.3)) * WARP_KM
+		var offset := Vector2(noise.get_noise_2d(point.x, point.y), noise.get_noise_2d(point.x + 31.7, point.y - 12.3)) * amount_km
 		var moved: Vector2 = point + offset
 		if Geometry2D.is_point_in_polygon(moved, layout.polygon):
 			layout.nodes[node_id] = moved

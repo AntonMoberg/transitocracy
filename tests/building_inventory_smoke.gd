@@ -25,7 +25,10 @@ func _initialize() -> void:
 		_check(b.housing==1 and b.floors==2,"row house has one home and two floors")
 		for polygon in b.footprints:
 			var box:=Inventory.Geography._bounds(polygon)
-			_check(box.size.y<=.0201 and box.size.y>=.0149,"row-house depth is 15–20 m")
+			# Depth runs away from the lot's street: across the block for the
+			# long rows, along it for end lots facing the cross street.
+			var depth:float=maxf(box.size.x,box.size.y)
+			_check(depth<=.0201 and depth>=.0149,"row-house depth is 15–20 m")
 	Inventory.advance_day(region,n,true)
 	_check(not n.buildings.any(func(b):return b.state!="Planned"),"nothing starts without the town's growth allowance")
 	Inventory.advance_day(region,n,true,1000.0)

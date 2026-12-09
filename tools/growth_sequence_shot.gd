@@ -1,7 +1,8 @@
 extends SceneTree
 ## Screenshots of land enclosed by a new arterial loop filling in over game
 ## days (needs a graphical renderer): user://growth_day_N.png.
-## Arguments: -- seed=N days=10,20,35,60
+## Arguments: -- seed=N days=10,20,35,60 strip=KM (instead of a square
+## loop, a road around a strip KM deep along the town's north edge)
 
 const Fixture = preload("res://tests/ui_fixture.gd")
 const InfillSmoke = preload("res://tests/infill_growth_smoke.gd")
@@ -42,7 +43,15 @@ func _run() -> void:
 		if side != 0:
 			break
 	var frame_size: float = float(side / 10) / 10.0 if side >= 10 else 1.6
-	var frame: Rect2 = InfillSmoke.frame_open_land(region, region.start_city_id, side % 10, frame_size)
+	var frame: Rect2
+	var strip := 0.0
+	for argument in OS.get_cmdline_user_args():
+		if argument.begins_with("strip="):
+			strip = float(argument.substr(6))
+	if strip > 0.0:
+		frame = _strip(region, town, strip)
+	else:
+		frame = InfillSmoke.frame_open_land(region, region.start_city_id, side % 10, frame_size)
 	print("Frame %s (side %d)" % [frame, side % 10])
 	var flow = main.flow_profile
 	var state = main.traffic_state
@@ -59,7 +68,10 @@ func _run() -> void:
 			main.refresh_info_view()
 		main.map_view.refresh_static()
 		main.map_view.refresh_dynamic()
-		main.map_view.focus_bounds(frame.grow(0.25), false)
+		var focus: Rect2 = frame.grow(0.25)
+		if OS.get_cmdline_user_args().has("close"):
+			focus = Rect2(frame.get_center() - Vector2(0.45, 0.3), Vector2(0.9, 0.6))
+		main.map_view.focus_bounds(focus, false)
 		main.map_view.chunk_renderer.invalidate()
 		for i in range(3):
 			await process_frame
@@ -80,3 +92,38 @@ func _run() -> void:
 		root.get_texture().get_image().save_png(path)
 		print("SHOT %s" % ProjectSettings.globalize_path(path))
 	quit(0)
+
+
+## A road from the town's north-west corner up, along, and back down to its
+## north-east corner: the land between it and the town is a strip.
+func _strip(region, town: Rect2, depth: float) -> Rect2:
+	var RoadPlanner = load("res://scripts/simulation/road_planner.gd")
+	var RoadNode = load("res://scripts/simulation/road_node_data.gd")
+	var ends: Array[int] = []
+	for corner in [town.position, Vector2(town.end.x, town.position.y)]:
+		var best := -1
+		for node in region.road_nodes:
+			if node.is_urban_street or node.kind != "Junction":
+				continue
+			if best < 0 or node.position_km.distance_to(corner) < region.road_nodes[best].position_km.distance_to(corner):
+				best = node.id
+		ends.append(best)
+	var a: Vector2 = region.road_nodes[ends[0]].position_km
+	var b: Vector2 = region.road_nodes[ends[1]].position_km
+	var points: Array = [a, a + Vector2(0, -depth), b + Vector2(0, -depth), b]
+	var ids: Array[int] = [ends[0]]
+	for point in [points[1], points[2]]:
+		var node = RoadNode.new()
+		node.id = region.road_nodes.size()
+		node.position_km = point
+		node.city_id = region.city_id_at_point(point)
+		region.road_nodes.append(node)
+		ids.append(node.id)
+	ids.append(ends[1])
+	for index in range(3):
+		var line := PackedVector2Array([points[index], points[index + 1]])
+		RoadPlanner._append_link(region, ids[index], ids[index + 1], "Collector", 1, line, region.road_owner_for_points(line, "Collector"))
+	region.road_geometry_revision += 1
+	load("res://scripts/simulation/development_planner.gd").refresh_candidates(region)
+	print("Strip from %s to %s" % [a, b])
+	return Rect2(points[1], Vector2.ZERO).expand(b)

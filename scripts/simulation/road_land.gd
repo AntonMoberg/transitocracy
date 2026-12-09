@@ -1,5 +1,6 @@
 extends RefCounted
 
+const StreetLayoutOps = preload("res://scripts/simulation/street_layout_ops.gd")
 const ARTERIAL_WIDTH_KM = 0.024
 const HIGHWAY_WIDTH_KM = 0.050
 const LAND_COST_PER_HA = 150000.0
@@ -343,7 +344,7 @@ static func _local_masks(masks:Array[PackedVector2Array],bounds:Rect2) -> Array[
 	return result
 
 
-static func polygon_intersects_masks(polygon: PackedVector2Array, masks: Array[PackedVector2Array]) -> bool:
+static func polygon_intersects_masks(polygon: PackedVector2Array, masks: Array[PackedVector2Array], tolerance_km2: float = 0.00000001) -> bool:
 	if polygon.size() < 3:
 		return false
 	var bounds: Rect2 = _bounds(polygon)
@@ -351,7 +352,7 @@ static func polygon_intersects_masks(polygon: PackedVector2Array, masks: Array[P
 		if not bounds.intersects(_bounds(mask)):
 			continue
 		for overlap in Geometry2D.intersect_polygons(polygon, mask):
-			if _area(overlap) > 0.00000001:
+			if _area(overlap) > tolerance_km2:
 				return true
 	return false
 
@@ -555,7 +556,11 @@ static func _rebuild_blocks(neighborhood, affected: PackedInt32Array, masks: Arr
 		var old_zone: int = int(old.get("previous_zone", 0))
 		for fragment in fragments:
 			var area: float = _area(fragment)
-			if area < 0.000025 or Geometry2D.triangulate_polygon(fragment).is_empty() or polygon_intersects_masks(fragment, masks):
+			# Triangulate near the origin: at world coordinates (~1,000 km) it
+			# fails on valid pieces, which dropped land next to every road.
+			# A piece left by clipping may graze a mask by rounding: ignore
+			# overlaps under 2 m².
+			if area < 0.000025 or StreetLayoutOps.triangulate(fragment).is_empty() or polygon_intersects_masks(fragment, masks, 0.000002):
 				continue
 			var access_node: int = _nearest_active_node(layout, old["nodes"], fragment, masks)
 			if access_node < 0:

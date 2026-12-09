@@ -24,6 +24,8 @@ const ARM_KM := 0.6
 const SAMPLE_KM := 0.1
 const MAX_SLOPE := 0.17
 const MAX_ROUNDS := 6
+## Blocks in the town's first and second park.
+const PARK_BLOCKS := [2, 3]
 
 
 ## Lays the frame and founds the town's districts. Returns the districts.
@@ -64,7 +66,14 @@ static func found(region, city_id: int) -> Array:
 			# around what was built.
 			if _overlaps(proposal.layout.polygon, created):
 				continue
-			created.append(_build_district(region, city_id, _design(region, city_id, proposal, frame), created.is_empty()))
+			var layout = _design(region, city_id, proposal, frame)
+			# One park in the town's first district and, in a town of three
+			# or more districts, a larger one in its third.
+			if created.size() == 0:
+				_add_park(layout, region.generation_seed, PARK_BLOCKS[0])
+			elif created.size() == 2:
+				_add_park(layout, region.generation_seed, PARK_BLOCKS[1])
+			created.append(_build_district(region, city_id, layout, created.is_empty()))
 			built_this_round += 1
 		if built_this_round == 0:
 			break
@@ -259,3 +268,65 @@ static func _add_gateway(region, neighborhood) -> void:
 			region.set(field, values)
 	if region.accessibility.size() == neighborhood.id:
 		region.accessibility.append(0.0)
+
+
+## Marks `wanted` adjoining whole blocks near the district's middle as a
+## municipal park and retires the local streets inside it.
+static func _add_park(layout, seed_value: int, wanted: int) -> void:
+	var areas: Array[float] = []
+	for block in layout.blocks:
+		if not block.park and not block.get("demolished", false):
+			areas.append(float(block.area_ha))
+	if areas.size() < wanted + 4:
+		return
+	areas.sort()
+	# Whole blocks only: clipped corner pieces make ragged parks.
+	var whole: float = areas[areas.size() / 2] * 0.8
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash("%d:park:%s" % [seed_value, layout.key])
+	var bounds: Rect2 = StateGeography._bounds(layout.polygon)
+	var hint: Vector2 = bounds.get_center() + Vector2(rng.randf_range(-0.2, 0.2), rng.randf_range(-0.2, 0.2)) * bounds.size
+	var chosen: Array[int] = []
+	while chosen.size() < wanted:
+		var next := -1
+		var best := INF
+		for id in range(layout.blocks.size()):
+			var block: Dictionary = layout.blocks[id]
+			if chosen.has(id) or block.park or block.get("demolished", false) or float(block.area_ha) < whole:
+				continue
+			if not chosen.is_empty() and not chosen.any(func(other: int) -> bool: return _shared_side(layout.blocks[other].polygon, block.polygon)):
+				continue
+			var distance: float = StateGeography._bounds(block.polygon).get_center().distance_to(hint)
+			if distance < best:
+				best = distance
+				next = id
+		if next < 0:
+			break
+		chosen.append(next)
+	for id in chosen:
+		var block: Dictionary = layout.blocks[id]
+		block.park = true
+		block["park_kind"] = "Municipal"
+		layout.blocks[id] = block
+	var streets = preload("res://scripts/simulation/park_streets.gd")
+	streets.apply_layout(layout, streets.plan(layout, streets.index_blocks([layout], [ALL_PHASES]), ALL_PHASES))
+
+
+const ALL_PHASES := 1000000
+
+
+static func _shared_side(first: PackedVector2Array, second: PackedVector2Array) -> bool:
+	for i in range(first.size()):
+		var a: Vector2 = first[i]
+		var delta: Vector2 = first[(i + 1) % first.size()] - a
+		if delta.length() < .01:
+			continue
+		var axis := delta.normalized()
+		for j in range(second.size()):
+			var p: Vector2 = second[j] - a
+			var q: Vector2 = second[(j + 1) % second.size()] - a
+			if absf(p.cross(axis)) > .003 or absf(q.cross(axis)) > .003:
+				continue
+			if minf(delta.length(), maxf(p.dot(axis), q.dot(axis))) - maxf(0, minf(p.dot(axis), q.dot(axis))) > .01:
+				return true
+	return false

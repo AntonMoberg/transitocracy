@@ -172,7 +172,7 @@ static func _add_lattice(layout, part: PackedVector2Array, chart: Dictionary, va
 					edge_ids[edge_key] = true
 					if _road_already_covers(first, last, road_context) or _on_chart_divider(first, last, chart):
 						continue
-					var road_class: String = Roads.COLLECTOR if _collector_line(first, last, chart) else Roads.LOCAL
+					var road_class: String = Roads.COLLECTOR if _collector_line(first, last, chart, variant) else Roads.LOCAL
 					StreetLayoutOps._append_edge(layout, first_id, last_id, road_class, 1 if road_class == Roads.COLLECTOR else 2)
 					layout.canonical_edges[layout.edges.size() - 1] = edge_key
 				StreetLayoutOps._append_block_polygon(layout, clipped, vertices, 2, hash("%d:%s:%d:%d:%d" % [seed_value, chart_key, x0, y0, variant]), false, false)
@@ -245,19 +245,16 @@ static func _on_chart_divider(first: Vector2, last: Vector2, chart: Dictionary) 
 	return absf(axis.cross(first - anchor)) < 0.002 and absf(axis.cross(last - anchor)) < 0.002
 
 
-static func _collector_line(first: Vector2, last: Vector2, chart: Dictionary) -> bool:
+## Like Manhattan's avenues, the streets across the blocks' short sides are
+## collectors and the streets along their long sides are local: houses front
+## the quiet street and traffic crosses the grid on the main one.
+static func _collector_line(first: Vector2, last: Vector2, chart: Dictionary, variant: int = 0) -> bool:
 	var axis: Vector2 = chart["axis"]
 	var normal: Vector2 = axis.orthogonal()
-	var origin: Vector2 = chart["origin"]
-	var delta: Vector2 = last - first
-	if absf(delta.normalized().dot(axis)) > 0.998:
-		var row: float = (first - origin).dot(normal) / float(chart["row_spacing"])
-		return absf(row - roundf(row)) < 0.01 and posmod(roundi(row), 4) == 0
-	if absf(delta.normalized().dot(normal)) > 0.998:
-		var column: float = (first - origin).dot(axis) / float(chart["column_spacing"])
-		var coordinates: PackedFloat32Array = chart.get("column_coordinates", PackedFloat32Array())
-		if not coordinates.is_empty():
-			var nearest: int = _nearest_column_index(coordinates, column)
-			return absf(column - _column_coordinate(coordinates, nearest)) < 0.01 and posmod(nearest, 4) == 0
-		return absf(column - roundf(column)) < 0.01 and posmod(roundi(column), 4) == 0
-	return false
+	var delta: Vector2 = (last - first).normalized()
+	# Block extent along the axis and across it, with skipped lines.
+	var along: float = float(chart["column_spacing"]) * (2.0 if variant in [2, 3] else 1.0)
+	var across: float = float(chart["row_spacing"]) * (2.0 if variant in [1, 3] else 1.0)
+	if along >= across:
+		return absf(delta.dot(normal)) > 0.998
+	return absf(delta.dot(axis)) > 0.998

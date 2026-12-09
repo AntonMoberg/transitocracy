@@ -21,7 +21,7 @@ const Roads = preload("res://scripts/simulation/road_link_data.gd")
 const GrowthSteps = preload("res://scripts/simulation/growth_steps.gd")
 const StreetPatterns = preload("res://scripts/simulation/street_patterns.gd")
 
-## A piece spans this many chart columns and rows (collectors run every 4th).
+## A piece spans this many chart columns and rows.
 const PIECE_COLUMNS = 8
 const PIECE_ROWS = 12
 ## Pieces smaller than this share of a full piece join a neighbouring piece.
@@ -267,7 +267,12 @@ static func make_layout(region, city_id: int, piece: Dictionary, variant: int = 
 	UrbanGraph._connect_local_arterials(region, layout, road_context)
 	UrbanGraph._prune_redundant_edges(region, layout)
 	UrbanGraph._connect_access_to_collectors(layout, int(access["near_id"]))
-	_join_collector_fragments(layout, int(access["near_id"]))
+	# Collectors that meet an arterial are already on the network.
+	var anchored: Dictionary = {}
+	for node_id in range(layout.nodes.size()):
+		if GridFamily._point_on_arterial(layout.nodes[node_id], road_context):
+			anchored[node_id] = true
+	_join_collector_fragments(layout, int(access["near_id"]), anchored)
 	StreetPatterns.finish(layout, pattern, pattern_seed)
 	# Built a few blocks at a time, from the frontage inward (G1).
 	GrowthSteps.assign(layout, func(block): return GrowthSteps.block_bonus(region, city_id, block))
@@ -284,7 +289,7 @@ static func make_layout(region, city_id: int, piece: Dictionary, variant: int = 
 ## fragments that only local streets join. Only collectors reachable from the
 ## access road open with the district, so upgrade the shortest local path from
 ## the connected collectors to each other fragment.
-static func _join_collector_fragments(layout, access_node: int) -> void:
+static func _join_collector_fragments(layout, access_node: int, anchored: Dictionary = {}) -> void:
 	for _attempt in range(32):
 		var collector_neighbors: Dictionary = {}
 		var local_neighbors: Dictionary = {}
@@ -305,6 +310,10 @@ static func _join_collector_fragments(layout, access_node: int) -> void:
 			return
 		var connected: Dictionary = {start: true}
 		var queue: Array[int] = [start]
+		for node_id in anchored:
+			if collector_neighbors.has(node_id) and not connected.has(node_id):
+				connected[node_id] = true
+				queue.append(node_id)
 		var cursor := 0
 		while cursor < queue.size():
 			var current: int = queue[cursor]

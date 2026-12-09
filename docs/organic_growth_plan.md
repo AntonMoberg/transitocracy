@@ -364,6 +364,20 @@ Each phase is playable on its own and ends with its tests and a screenshot tool.
   - Junction types are not drawn on the map.
   - A district later built over a ribbon does not clear its houses.
 
+**After G6: grid-city blocks.** Blocks and lots follow American grid cities
+(Manhattan, San Francisco, Sacramento, Chicago, Portland):
+- The streets across the blocks' short sides are collectors, like Manhattan's
+  avenues. The streets along the long sides are local, and houses front them.
+  Only shops take the ends of a long block, facing the collector.
+- Lots are 9 m wide (16 m garden, 36 m courtyard) in two rows back to back.
+  They are at most 38 m deep, and a deeper block keeps its middle as yards.
+- Looping suburbs keep the town's block size and curve instead.
+- Sliver blocks merge into their neighbour.
+- A development area loses any strip narrower than 80 m, so a district stops
+  at a road instead of running on along it.
+- Each town is founded with a park: two blocks in its first district, and
+  three more in its third district if it has one.
+
 **Order and dependencies:** G1 comes first, because it carries most of the
 visual payoff. G2 and G3 can follow in either order. G4 needs G1 and G3. G5
 needs G2 (policies act on the field) and is best after G4, so policies attach
