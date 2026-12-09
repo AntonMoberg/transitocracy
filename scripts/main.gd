@@ -27,6 +27,7 @@ const DevelopmentPlanner = preload("res://scripts/simulation/development_planner
 const GrowthDirector = preload("res://scripts/simulation/growth_director.gd")
 const LandValue = preload("res://scripts/simulation/land_value.gd")
 const GrowthPolicies = preload("res://scripts/simulation/growth_policies.gd")
+const JunctionTypes = preload("res://scripts/simulation/junction_types.gd")
 const DevelopmentBudget = preload("res://scripts/simulation/development_budget.gd")
 const RoadTrafficSummary = preload("res://scripts/simulation/road_traffic_summary.gd")
 const RoadRouteBuilder = preload("res://scripts/simulation/road_route_builder.gd")
@@ -2273,7 +2274,10 @@ func _on_road_node_clicked(node_id: int) -> void:
 			else:
 				selected_road_link_id = -1
 				hud.show_inspector()
+				var control: String = JunctionTypes.at(region, node_id)
 				inspector.text = "[font_size=21][b]%s[/b][/font_size]\n\nNode %d  •  %.1f, %.1f km\nHighway access: %s" % [node.display_name(), node_id, node.position_km.x, node.position_km.y, "yes" if node.is_interchange else "no"]
+				if control != "":
+					inspector.text += "\n[b]%s[/b] (set by the roads that meet here)\n%s" % [control, JunctionTypes.DESCRIPTION[control]]
 	_update_road_status()
 
 

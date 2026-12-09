@@ -19,7 +19,9 @@ static func resolve(region, city_id: int, center: Vector2, street_style: String,
 		weighted_density += float(shares[zone]) * float(densities.get(zone, 0)) / 100.0
 	if industrial >= 35:
 		return LARGE_PLOT
-	if street_style == "Organic" and residential >= 35:
+	if street_style == "Industrial":
+		return LARGE_PLOT
+	if street_style in ["Organic", "Loops"] and residential >= 35:
 		return GARDEN
 	if weighted_density >= 1.3:
 		return COURTYARD

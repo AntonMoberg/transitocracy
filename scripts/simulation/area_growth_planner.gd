@@ -19,6 +19,7 @@ const RoadGraph = preload("res://scripts/simulation/road_graph.gd")
 const Geography = preload("res://scripts/simulation/state_geography.gd")
 const Roads = preload("res://scripts/simulation/road_link_data.gd")
 const GrowthSteps = preload("res://scripts/simulation/growth_steps.gd")
+const StreetPatterns = preload("res://scripts/simulation/street_patterns.gd")
 
 ## A piece spans this many chart columns and rows (collectors run every 4th).
 const PIECE_COLUMNS = 8
@@ -234,13 +235,23 @@ static func make_layout(region, city_id: int, piece: Dictionary, variant: int = 
 	var layout = Layout.new()
 	layout.key = piece["key"]
 	layout.city_id = city_id
-	layout.interior_style = "Grid"
 	layout.polygon = piece["polygon"]
 	layout.bounds = Geography._bounds(layout.polygon)
+	# The site's pattern from its terrain, the town's era and policies (G6).
+	var pattern: String = StreetPatterns.choose(region, city_id, layout.polygon)
+	layout.interior_style = pattern
+	if variant == 0:
+		variant = int(StreetPatterns.VARIANT[pattern])
+	var pattern_seed: int = hash([region.generation_seed, piece["key"]])
 	var road_context: Dictionary = DirectionField.city_context(region, city_id, layout.bounds.grow(0.85))
 	var filled: Dictionary = GridFamily.fill(layout, chart, {"uniform_far": true, "far_chart": chart}, variant, road_context, region.generation_seed)
 	if layout.blocks.is_empty() or layout.edges.is_empty():
 		return {"layout": layout, "frontage_id": -1}
+	var fixed: Dictionary = {}
+	for key in filled["boundary_nodes"]:
+		if filled["node_ids"].has(key):
+			fixed[int(filled["node_ids"][key])] = true
+	StreetPatterns.shape(layout, pattern, fixed, pattern_seed)
 	var access: Dictionary = UrbanGraph._find_access(region, layout, filled["node_ids"], filled["boundary_nodes"], 0.25)
 	var frontage_id: int = int(access.get("link_id", -1))
 	if frontage_id < 0:
@@ -257,6 +268,7 @@ static func make_layout(region, city_id: int, piece: Dictionary, variant: int = 
 	UrbanGraph._prune_redundant_edges(region, layout)
 	UrbanGraph._connect_access_to_collectors(layout, int(access["near_id"]))
 	_join_collector_fragments(layout, int(access["near_id"]))
+	StreetPatterns.finish(layout, pattern, pattern_seed)
 	# Built a few blocks at a time, from the frontage inward (G1).
 	GrowthSteps.assign(layout, func(block): return GrowthSteps.block_bonus(region, city_id, block))
 	StreetLayoutOps._build_core_paths(layout)

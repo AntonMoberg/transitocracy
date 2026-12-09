@@ -111,7 +111,7 @@ static func _add_lattice(layout, part: PackedVector2Array, chart: Dictionary, va
 	var column_coordinates: PackedFloat32Array = chart.get("column_coordinates", PackedFloat32Array())
 	if column_coordinates.is_empty():
 		for x in range(floori(low.x) - 1, ceili(high.x) + 2):
-			if variant != 2 or posmod(x, 2) == 0 or posmod(x, 4) == 0:
+			if variant not in [2, 3] or posmod(x, 2) == 0:
 				columns.append(x)
 	else:
 		# Portal columns are irregular near the arterial. Beyond their projected
@@ -122,10 +122,10 @@ static func _add_lattice(layout, part: PackedVector2Array, chart: Dictionary, va
 			var coordinate: float = _column_coordinate(column_coordinates, x)
 			if coordinate < low.x - 2.0 or coordinate > high.x + 2.0:
 				continue
-			if variant != 2 or posmod(x, 2) == 0 or posmod(x, 4) == 0:
+			if variant not in [2, 3] or posmod(x, 2) == 0:
 				columns.append(x)
 	for y in range(floori(low.y) - 1, ceili(high.y) + 2):
-		if variant != 1 or posmod(y, 2) == 0 or posmod(y, 4) == 0:
+		if variant not in [1, 3] or posmod(y, 2) == 0:
 			rows.append(y)
 	for row in range(rows.size() - 1):
 		for column in range(columns.size() - 1):

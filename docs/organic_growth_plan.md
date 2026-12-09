@@ -323,6 +323,46 @@ Each phase is playable on its own and ends with its tests and a screenshot tool.
 - Automatic junction types.
 - **Done when:** a grown town shows an organic core, a gridded middle and looping
   suburbs, and a road between two towns slowly gains a row of houses.
+- **Result (done):** `StreetPatterns` picks each growth site's pattern:
+  - a policy decides first (financial: fine grid; low density: loops;
+    industrial or office park: large blocks);
+  - otherwise slope above 6% gives organic streets (inner corners bend with
+    smooth noise, about 16 m);
+  - within 350 m of a highway, or next to industry: large blocks (every
+    other street left out);
+  - a town past 4,000 households grows loops beyond 1.3 km from its
+    centre: every other cross street is left out, and about a fifth of the
+    inner local streets become cul-de-sacs, keeping every block reachable;
+  - else a grid on the chart.
+
+  Sites are bounded by roads, so patterns meet at a road or a block edge.
+  The pattern also picks the building character (loops and organic: garden;
+  large blocks: large plots).
+
+  `RibbonGrowth` lines the country roads leaving a growing town with single
+  houses, one lot deep. Every 3 days, a town with budget adds a house next
+  to its edge or to its ribbons' last house, up to 1.6 km out. Each house
+  joins the nearest district of its town.
+
+  `JunctionTypes` sets each junction's control from the roads that meet
+  there: priority, stop, signals, roundabout (arterials crossing in open
+  country, or five or more roads) or interchange. Traffic keeps 70–85% of
+  the approach capacity, by type (it was a flat 75%). The node inspector
+  shows the type.
+
+  In `street_patterns_smoke`:
+  - the start town (past 4,000 households) grows loops at its edge;
+  - organic streets bend;
+  - loops have half the blocks of a fine grid, plus cul-de-sacs;
+  - after 120 days, the roads out of town carry 50 finished ribbon houses,
+    up to 12 on one road;
+  - the region has 78 priority, 19 stop and 20 signal junctions.
+
+  **Not done:**
+  - The founding cores keep their generated street fabric; organic applies
+    to hillside growth.
+  - Junction types are not drawn on the map.
+  - A district later built over a ribbon does not clear its houses.
 
 **Order and dependencies:** G1 comes first, because it carries most of the
 visual payoff. G2 and G3 can follow in either order. G4 needs G1 and G3. G5

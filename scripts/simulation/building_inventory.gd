@@ -318,6 +318,10 @@ static func rebuild(region,n,initial:bool=false,preserve_completed:bool=false,ti
 	var next_ids:Dictionary={}
 	for b in next: next_ids[b.id]=true
 	for b in n.buildings:
+		# Ribbon houses (G6) stand beside country roads, outside every block.
+		if b.get("ribbon",false):
+			if not b.footprints.any(func(polygon):return overlaps(polygon,masks,mask_bounds)): next.append(b)
+			continue
 		if next_ids.has(b.id) or b.state!="Complete" or b.block_id>=n.street_layout.blocks.size(): continue
 		if n.street_layout.blocks[b.block_id].get("demolished",false) or n.street_layout.blocks[b.block_id].park: continue
 		var safe:=true
@@ -443,7 +447,7 @@ static func refresh_planned_phases(n) -> void:
 		edge_bounds.append(Geography._bounds(path).grow(.05))
 	var edge_index:=BoundsIndex.new(edge_bounds)
 	for b in n.buildings:
-		if b.state!="Planned" or int(b.block_id)>=layout.blocks.size() or b.footprints.is_empty(): continue
+		if b.state!="Planned" or int(b.block_id)<0 or int(b.block_id)>=layout.blocks.size() or b.footprints.is_empty(): continue
 		var block:Dictionary=layout.blocks[b.block_id]
 		var phase:int=int(block.phase)
 		var nearest:=INF
@@ -473,7 +477,7 @@ static func densify(region,n,allowance:float) -> float:
 	var any_policy:bool=not region.growth_policies.is_empty()
 	var options:Array=[]
 	for b in n.buildings:
-		if b.state!="Complete" or b.has("upgrade_day"): continue
+		if b.state!="Complete" or b.has("upgrade_day") or b.get("ribbon",false): continue
 		if int(b.get("built_day",-1))>=0 and region.current_day_key-int(b.built_day)<MIN_AGE_DAYS: continue
 		var center:=Geography._bounds(b.parcel).get_center()
 		var factors:Dictionary=LandValue.sample(region,n.city_id,center)

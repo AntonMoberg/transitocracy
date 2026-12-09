@@ -83,7 +83,8 @@ func _run() -> void:
 	GrowthSteps.rerank(region, district)
 	var after_phase: float = _near_mean_phase(layout, plan, spot)
 	print("Unopened blocks near the stop move from step %.1f to %.1f on average (of %d)" % [before_phase, after_phase, layout.phase_count()])
-	if after_phase > before_phase - 0.5:
+	# At least 3% of the steps (looping suburbs have fewer, larger blocks).
+	if after_phase > before_phase - 0.03 * layout.phase_count():
 		errors.append("The front did not turn towards the new stop (mean step %.1f -> %.1f)" % [before_phase, after_phase])
 	if layout.phase_count() != before_steps:
 		errors.append("Re-ranking changed the number of steps %d -> %d" % [before_steps, layout.phase_count()])
