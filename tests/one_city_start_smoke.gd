@@ -66,8 +66,18 @@ func _run() -> void:
 	if not requirement.ok:
 		errors.append("A dev-mode join must be allowed: %s" % requirement.reason)
 	started = Time.get_ticks_msec()
-	var result: Dictionary = RoadRebuild.edit(region, built["traffic_state"], built["clock"].unix_seconds, built["flow"], {"kind": "join_city", "city_id": target})
+	var join_result: Dictionary = RoadRebuild.edit(region, built["traffic_state"], built["clock"].unix_seconds, built["flow"], {"kind": "join_city", "city_id": target})
 	print("Joining %s took %d ms" % [region.cities[target].name, Time.get_ticks_msec() - started])
+	if join_result.get("edit_failed", false):
+		return _finish(errors + PackedStringArray(["Join failed: %s" % join_result.reason]))
+	if not Unlocks.is_joined(join_result.region, target) or Unlocks.awaiting_exploration(join_result.region) != target:
+		errors.append("A joined town must be usable at once and wait to be explored around")
+	if join_result.region.cities.size() != region.cities.size():
+		errors.append("Joining itself must not grow the world (exploring does, in the background)")
+	# Then the game explores around it, as main does in the background.
+	started = Time.get_ticks_msec()
+	var result: Dictionary = RoadRebuild.edit(join_result.region, join_result["traffic_state"], built["clock"].unix_seconds, join_result["flow"], {"kind": "explore", "city_id": target})
+	print("Exploring around %s took %d ms" % [region.cities[target].name, Time.get_ticks_msec() - started])
 	var timings: Dictionary = result.get("edit_outcome", {}).get("stages_us", {}).duplicate()
 	for key in result.get("stages_us", {}):
 		if key != "edit":
@@ -77,12 +87,12 @@ func _run() -> void:
 	for name in names:
 		print("  %6d ms  %s" % [timings[name] / 1000, name])
 	if result.get("edit_failed", false):
-		return _finish(errors + PackedStringArray(["Join failed: %s" % result.reason]))
+		return _finish(errors + PackedStringArray(["Exploring failed: %s" % result.reason]))
 	var after = result["region"]
 	if not result["errors"].is_empty():
 		errors.append("World invalid after joining: %s" % result["errors"])
-	if not Unlocks.is_joined(after, target) or Unlocks.is_joined(region, target):
-		errors.append("Joining must publish a new world with the town joined")
+	if not Unlocks.is_joined(after, target) or Unlocks.is_joined(region, target) or Unlocks.awaiting_exploration(after) >= 0:
+		errors.append("Joining and exploring must publish a new world with the town joined and explored")
 	var found: Array = result["edit_outcome"].discovered
 	print("Joining revealed: %s" % [found.map(func(id): return after.cities[id].name)])
 	if found.is_empty():

@@ -37,6 +37,9 @@ static func build(seed_value: int, state_tax_rate: float, progress=null, large_s
 	preload("res://scripts/simulation/street_names.gd").assign(region)
 	if progress!=null: progress.measure("Street names",measured_start)
 	if progress!=null: progress.report("Finding development opportunities",region)
+	# Suggestion countdowns are dated: the calendar starts before them.
+	var clock = CalendarClock.new()
+	region.current_day_key = floori(float(clock.unix_seconds) / 86400.0)
 	measured_start=Time.get_ticks_usec()
 	DevelopmentPlanner.refresh_candidates(region)
 	if progress!=null: progress.measure("Development suggestions",measured_start)
@@ -49,8 +52,6 @@ static func build(seed_value: int, state_tax_rate: float, progress=null, large_s
 	NeighborhoodDynamics.initialize(region)
 	if progress!=null: progress.measure("Neighborhood dynamics",measured_start)
 	RoadPlanner.refresh_upkeep(region)
-	var clock = CalendarClock.new()
-	region.current_day_key = floori(float(clock.unix_seconds) / 86400.0)
 	var flow = TripFlowCalculator.build(region)
 	TripFlowCalculator.populate_day(flow, seed_value, clock.unix_seconds, clock.is_weekend())
 	measured_start=Time.get_ticks_usec()

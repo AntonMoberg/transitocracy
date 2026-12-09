@@ -288,6 +288,9 @@ func _process(delta: float) -> void:
 			edit.call()
 	if _region_snapshot_busy():
 		return
+	_explore_next()
+	if _region_snapshot_busy():
+		return
 	_start_development_job()
 	if _region_snapshot_busy(): return
 	var handoff_started: int = Time.get_ticks_usec()
@@ -2682,10 +2685,12 @@ func _poll_road_rebuild() -> void:
 		levels.reset()
 	_refresh_navigation()
 	if result.get("edit_kind","")=="join_city":
+		inspector_notice = "%s joined. Exploring around it…" % region.cities[result.edit_outcome.joined].name
+		_on_jurisdiction_selected(region.city_jurisdiction_ids[result.edit_outcome.joined])
+	if result.get("edit_kind","")=="explore":
 		var found: Array = result.edit_outcome.get("discovered", [])
 		var names: Array = found.map(func(id): return region.cities[id].name)
-		inspector_notice = "%s joined. Discovered: %s." % [region.cities[result.edit_outcome.joined].name, ", ".join(names) if not names.is_empty() else "no new towns"]
-		_on_jurisdiction_selected(region.city_jurisdiction_ids[result.edit_outcome.joined])
+		inspector_notice = "Explored around %s. Discovered: %s." % [region.cities[result.edit_outcome.explored].name, ", ".join(names) if not names.is_empty() else "no new towns"]
 	if result.get("edit_kind","")=="approval": zoning_status_label.text="Development updated."
 	if result.get("edit_kind","")=="approvals":
 		zoning_tool_message="%d projects approved. %s"%[result.edit_outcome.approved,result.edit_outcome.reason]
@@ -3141,6 +3146,19 @@ func _refresh_join_button(area) -> void:
 	join_city_button.text = "Join %s" % area.name if requirement.ok else "Join %s: %s" % [area.name, requirement.reason]
 
 
+## Exploring around a joined town (founding the towns beyond, growing the
+## world) runs in the background after the join, as its own region edit. It
+## is not an undo step: undoing the join undoes both.
+func _explore_next() -> void:
+	# The player's own queued roads go first.
+	if region == null or road_rebuild_thread != null or not development_waiting_approval.is_empty() or not road_draw.pending.is_empty():
+		return
+	var city_id: int = CityUnlocks.awaiting_exploration(region)
+	if city_id >= 0:
+		_start_region_edit({"kind": "explore", "city_id": city_id})
+		road_status_label.text = "Exploring around %s…" % region.cities[city_id].name
+
+
 func _on_join_city_pressed() -> void:
 	var city_id: int = region.city_jurisdiction_ids.find(selected_jurisdiction_id)
 	if city_id < 0 or not CityUnlocks.join_requirement(region, city_id).ok:
@@ -3149,7 +3167,7 @@ func _on_join_city_pressed() -> void:
 		deferred_region_edits.append(Callable(self, "_on_join_city_pressed"))
 		return
 	join_city_button.disabled = true
-	join_city_button.text = "Joining %s and exploring around it…" % region.cities[city_id].name
+	join_city_button.text = "Joining %s…" % region.cities[city_id].name
 	_start_region_edit({"kind": "join_city", "city_id": city_id})
 
 

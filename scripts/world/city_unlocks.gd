@@ -130,13 +130,33 @@ static func join_requirement(region, city_id: int) -> Dictionary:
 	return {"ok": true, "reason": "", "residents": residents, "needed": needed}
 
 
-## Make a discovered town the player's and discover the towns around it.
-## Runs on a worker against a detached world (RoadRebuild "join_city").
+## Make a discovered town the player's. It is generated already, so it can
+## be used at once; exploring around it (founding the towns beyond and
+## growing the world) follows as its own background step (`explore`).
 static func join(region, city_id: int) -> Dictionary:
 	var requirement: Dictionary = join_requirement(region, city_id)
 	if not requirement.ok:
 		return requirement
 	region.city_status[city_id] = JOINED
+	region.cities[city_id]["explored"] = false
+	return {"ok": true, "reason": "", "joined": city_id}
+
+
+## A joined town whose surroundings are not explored yet (-1 when none): the
+## game explores around it next, also after loading a save made in between.
+static func awaiting_exploration(region) -> int:
+	for city_id in joined_ids(region):
+		if not bool(region.cities[city_id].get("explored", true)):
+			return city_id
+	return -1
+
+
+## Discover the towns around a joined town and grow the world past them.
+## Runs on a worker against a detached world (RoadRebuild "explore").
+static func explore(region, city_id: int) -> Dictionary:
+	if not is_joined(region, city_id) or bool(region.cities[city_id].get("explored", true)):
+		return {"ok": false, "reason": "Nothing left to explore around this town."}
+	region.cities[city_id]["explored"] = true
 	var stages: Dictionary = {}
 	var clock: Array = [Time.get_ticks_usec()]
 	var lap := func(name: String) -> void:
@@ -185,7 +205,7 @@ static func join(region, city_id: int) -> Dictionary:
 	FiscalCalculator.assess_homes(region)
 	NeighborhoodDynamics.refresh_desirability(region)
 	lap.call("residents and homes")
-	return {"ok": true, "reason": "", "joined": city_id, "discovered": found, "provinces_added": grown.size(), "stages_us": stages}
+	return {"ok": true, "reason": "", "explored": city_id, "discovered": found, "provinces_added": grown.size(), "stages_us": stages}
 
 
 ## Generate a hidden town in full: founding districts, residents and jobs,

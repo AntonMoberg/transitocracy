@@ -48,8 +48,16 @@ func _run() -> void:
 	var cities_before: int = main.CityUnlocks.joined_ids(region).size()
 	main.join_city_button.pressed.emit()
 	var join_deadline: int = Time.get_ticks_msec() + 90000
-	while (main.road_rebuild_thread != null or main.CityUnlocks.joined_ids(main.region).size() == cities_before) and Time.get_ticks_msec() < join_deadline:
+	while main.CityUnlocks.joined_ids(main.region).size() == cities_before and Time.get_ticks_msec() < join_deadline:
 		await process_frame
+	_check(main.CityUnlocks.is_joined(main.region, discovered) and main.region.cities.size() == region.cities.size(), "Join makes the town the player's at once, before exploring")
+	# Exploring around it follows in the background; it is not an undo step.
+	var towns_before: int = main.region.cities.size()
+	var undo_steps: int = main.undo_stack.entries.size()
+	while (main.road_rebuild_thread != null or main.CityUnlocks.awaiting_exploration(main.region) >= 0) and Time.get_ticks_msec() < join_deadline:
+		await process_frame
+	_check(main.CityUnlocks.awaiting_exploration(main.region) < 0 and main.region.cities.size() > towns_before, "the game explores around a joined town in the background")
+	_check(main.undo_stack.entries.size() == undo_steps, "exploring adds no undo step")
 	region = main.region
 	_check(main.CityUnlocks.is_joined(region, discovered), "Join makes the town the player's")
 	_check(levels.can_enter(discovered_area) and not main.join_city_button.visible, "a joined town opens like the start town")

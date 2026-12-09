@@ -34,6 +34,15 @@ func _run() -> void:
 	if joined.get("edit_failed", false):
 		return _finish(["Join failed: %s" % joined.reason])
 	region = joined.region
+	# Save between the join and the exploring around it: loading picks it up.
+	var waiting: Dictionary = SaveGame.save(region, built.clock.unix_seconds, PATH)
+	var resumed: Dictionary = SaveGame.load_game(PATH)
+	if not waiting.ok or not resumed.errors.is_empty() or Unlocks.awaiting_exploration(resumed.region) != target:
+		errors.append("A save made before exploring must still explore after loading")
+	joined = RoadRebuild.edit(region, joined.traffic_state, built.clock.unix_seconds, joined.flow, {"kind": "explore", "city_id": target})
+	if joined.get("edit_failed", false):
+		return _finish(["Exploring failed: %s" % joined.reason])
+	region = joined.region
 	var saved: Dictionary = SaveGame.save(region, built.clock.unix_seconds, PATH)
 	if not saved.ok:
 		return _finish([saved.reason])
@@ -53,6 +62,13 @@ func _run() -> void:
 	_same("road nodes", region.road_nodes.size(), after.road_nodes.size())
 	_same("next road link id", region.next_road_link_id, after.next_road_link_id)
 	_same("infill state", region.infill_state, after.infill_state)
+	if region.infill_state != after.infill_state:
+		for key in region.infill_state:
+			if region.infill_state[key] != after.infill_state.get(key):
+				print("  infill %s: %s vs %s" % [key, region.infill_state[key], after.infill_state.get(key)])
+		for key in after.infill_state:
+			if not region.infill_state.has(key):
+				print("  infill %s only after: %s" % [key, after.infill_state[key]])
 	_same("day", region.current_day_key, after.current_day_key)
 	_same("clock", built.clock.unix_seconds, loaded.clock.unix_seconds)
 	for index in range(mini(region.neighborhoods.size(), after.neighborhoods.size())):
@@ -88,6 +104,8 @@ func _run() -> void:
 			break
 	after.dev_mode = true
 	var again: Dictionary = RoadRebuild.edit(after, loaded.traffic_state, loaded.clock.unix_seconds, loaded.flow, {"kind": "join_city", "city_id": next})
+	if not again.get("edit_failed", false):
+		again = RoadRebuild.edit(again.region, again.traffic_state, loaded.clock.unix_seconds, again.flow, {"kind": "explore", "city_id": next})
 	if again.get("edit_failed", false) or not again.errors.is_empty():
 		errors.append("Joining after loading failed: %s" % again.get("reason", again.get("errors")))
 	else:
