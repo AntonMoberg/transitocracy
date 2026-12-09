@@ -428,3 +428,11 @@ to tracts. G6 is polish on top of any of these.
 - Trees keep their trunks off streets and sidewalks (a per-district street index with each street's half-width); a crown may overhang the sidewalk. Sizes now include big trees (19% at 1.3–2.4) and old giants (6% at 2.4–3.4, up to ~27 m tall with 19 m crowns).
 - Lot lines: low fences (1.2 m tall, 0.3 m thick) along lot edges, each shared edge drawn once and cut back from the kerb. They read as thin lines from above.
 - tools/growth_shot.gd draws a start town's plan after N days of growth (headless); town_shot's `tilt` option also saves the close-up in 3D.
+
+### Round 5: shared border streets, corners, ribbons in rows
+
+- Two districts that meet without a road between them share one border street: a new layout skips grid edges that lie within 9 m of a neighbouring district's open street (GridFamily `_on_district_street`), and lots front the neighbour's streets too (StreetNetwork.mark_fronts). Districts founded in the same round are laid out again one after another so they see each other's streets. Proposals with fewer open streets than developable blocks (slivers whose streets are all their neighbours') are dropped.
+- Area outlines grow a further 30 m into corners near roads (straightening could cut a corner between two roads by up to 65 m), so districts reach into intersections; open edges are unchanged.
+- Ribbon houses tile the road one frontage (22 m) apart and may touch, so ribbons are rows of houses without gaps.
+- Founded districts are all initially developed while their town is founding, however many it takes.
+- Tried and reverted: quartering districts near the centre and founding by land. It left founded frames full and new towns without room to grow; district size will be the player's choice under the planned plopped-district mechanic. `split()` keeps the optional quartering (`_tile_cuts`).

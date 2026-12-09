@@ -50,6 +50,7 @@ static func found(region, city_id: int) -> Array:
 	region.road_geometry_revision += 1
 	region.street_spatial_cache = {}
 	var created: Array = []
+	city["founding"] = true
 	# Founding ignores the network check: the country roads come afterwards.
 	var rooted := PackedByteArray()
 	for _round in range(MAX_ROUNDS):
@@ -69,6 +70,13 @@ static func found(region, city_id: int) -> Array:
 			if _overlaps(proposal.layout.polygon, created):
 				continue
 			var layout = proposal.layout
+			# Proposals of a round are planned together: lay this one out
+			# again beside the districts built so far, so a street on the
+			# border between two of them is built once.
+			if built_this_round > 0:
+				var again: Dictionary = AreaGrowth.make_layout(region, city_id, proposal.piece)
+				if int(again["frontage_id"]) >= 0 and not again["layout"].blocks.is_empty():
+					layout = again["layout"]
 			# One park in the town's first district and, in a town of three
 			# or more districts, a larger one in its third.
 			if created.size() == 0:
@@ -85,6 +93,7 @@ static func found(region, city_id: int) -> Array:
 	# must have one.
 	if created.is_empty() and city_id == region.start_city_id:
 		region.generation_errors.append("%s has no room for its founding districts." % city.name)
+	city.erase("founding")
 	city["initial_neighborhood_count"] = created.size()
 	if created.is_empty():
 		for neighborhood_id in city.neighborhood_ids:

@@ -22,10 +22,17 @@ func _run() -> void:
 		var region = Setup.build(seed_value, 0.1).region
 		var start: int = region.start_city_id
 		var people := 0
+		var area := 0.0
+		var homes := 0
+		var buildings := 0
 		for n in region.neighborhoods:
 			if n.city_id == start:
 				people += n.population
-		print("seed %d: start town %s, %d districts, %d people" % [seed_value, region.cities[start].name, region.cities[start].neighborhood_ids.size(), people])
+				homes += n.housing_capacity
+				buildings += n.buildings.size()
+				if n.street_layout != null:
+					area += Geography.polygon_area(n.street_layout.polygon)
+		print("seed %d: start town %s, %d districts, %d people, %.2f km2, %d homes, %d buildings" % [seed_value, region.cities[start].name, region.cities[start].neighborhood_ids.size(), people, area, homes, buildings])
 		for n in region.neighborhoods:
 			if n.street_layout == null:
 				continue

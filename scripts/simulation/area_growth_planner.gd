@@ -26,6 +26,10 @@ const PIECE_COLUMNS = 8
 const PIECE_ROWS = 12
 ## Pieces smaller than this share of a full piece join a neighbouring piece.
 const SLIVER_SHARE = 0.3
+## Tiles reaching within this distance (km) of the town centre are mostly
+## quartered, within INNER_KM often halved.
+const DOWNTOWN_KM = 0.6
+const INNER_KM = 1.6
 ## Frontage within this angle of the city grid keeps the city grid.
 const CITY_GRID_ANGLE = 0.1396 # 8 degrees
 const MAX_PROPOSALS_PER_CITY = 4
@@ -74,6 +78,8 @@ static func _plan_city(region, city_id: int, rooted: PackedByteArray) -> Array[D
 		if not area["qualifies"]:
 			continue
 		var chart: Dictionary = area_chart(region, city_id, area)
+		# Pieces are whole tiles; split() can quarter them near the centre
+		# (pass the town centre) once districts are set by the player.
 		for piece in split(area, chart):
 			# Pieces of two areas (a strip beside a road and the land past it)
 			# can share a chart tile. Areas come largest first, so the larger
@@ -107,6 +113,11 @@ static func _plan_city(region, city_id: int, rooted: PackedByteArray) -> Array[D
 		# (across a river or behind a lake). A piece left mostly closed is
 		# not a usable district.
 		if float(layout.edges.size() - layout.closed_edges.size()) < float(layout.edges.size()) * MIN_OPEN_STREET_SHARE:
+			continue
+		# A sliver between districts whose streets are nearly all its
+		# neighbours' (shared border streets) has no street network of its
+		# own to reach its blocks by.
+		if layout.edges.size() - layout.closed_edges.size() < developable:
 			continue
 		var link_index: int = RoadGraph.link_index(region, frontage_id)
 		if link_index < 0 or rooted[region.road_links[link_index].from_node_id] == 0 or rooted[region.road_links[link_index].to_node_id] == 0:
@@ -147,7 +158,7 @@ static func area_chart(region, city_id: int, area: Dictionary) -> Dictionary:
 
 ## Split an area into chart-aligned pieces of about one district. Slivers
 ## join the neighbouring piece they share the longest edge with.
-static func split(area: Dictionary, chart: Dictionary) -> Array[Dictionary]:
+static func split(area: Dictionary, chart: Dictionary, center: Vector2 = Vector2.INF) -> Array[Dictionary]:
 	var polygon: PackedVector2Array = area["polygon"]
 	var axis: Vector2 = chart["axis"]
 	var normal: Vector2 = axis.orthogonal()
@@ -164,27 +175,34 @@ static func split(area: Dictionary, chart: Dictionary) -> Array[Dictionary]:
 	var pieces: Array[Dictionary] = []
 	for ty in range(floori(low.y), ceili(high.y)):
 		for tx in range(floori(low.x), ceili(high.x)):
-			var tile := PackedVector2Array([
-				origin + axis * (tx * tile_x) + normal * (ty * tile_y),
-				origin + axis * ((tx + 1) * tile_x) + normal * (ty * tile_y),
-				origin + axis * ((tx + 1) * tile_x) + normal * ((ty + 1) * tile_y),
-				origin + axis * (tx * tile_x) + normal * ((ty + 1) * tile_y),
-			])
+			var corner: Vector2 = origin + axis * (tx * tile_x) + normal * (ty * tile_y)
+			# The tile's nearest point to the centre: a long tile reaching
+			# downtown is cut up too.
+			var nearest: Vector2 = corner
+			if center != Vector2.INF:
+				var local := Vector2(clampf((center - corner).dot(axis), 0.0, tile_x), clampf((center - corner).dot(normal), 0.0, tile_y))
+				nearest = corner + axis * local.x + normal * local.y
+			var cuts: Vector2i = _tile_cuts(nearest, center, chart_key, Vector2i(tx, ty), tile_x >= tile_y)
 			var part_index := 0
-			for part in Geometry2D.intersect_polygons(polygon, tile):
-				if part.size() < 3 or Geometry2D.is_polygon_clockwise(part) != Geometry2D.is_polygon_clockwise(polygon):
-					continue
-				var area_km2: float = Geography.polygon_area(part)
-				if area_km2 < 0.002:
-					continue
-				pieces.append({"polygon": part, "area_km2": area_km2, "tile": Vector2i(tx, ty), "part": part_index})
-				part_index += 1
-	var full: float = tile_x * tile_y
+			for sy in range(cuts.y):
+				for sx in range(cuts.x):
+					var sub_x: float = tile_x / float(cuts.x)
+					var sub_y: float = tile_y / float(cuts.y)
+					var base: Vector2 = corner + axis * (sx * sub_x) + normal * (sy * sub_y)
+					var tile := PackedVector2Array([base, base + axis * sub_x, base + axis * sub_x + normal * sub_y, base + normal * sub_y])
+					for part in Geometry2D.intersect_polygons(polygon, tile):
+						if part.size() < 3 or Geometry2D.is_polygon_clockwise(part) != Geometry2D.is_polygon_clockwise(polygon):
+							continue
+						var area_km2: float = Geography.polygon_area(part)
+						if area_km2 < 0.002:
+							continue
+						pieces.append({"polygon": part, "area_km2": area_km2, "tile": Vector2i(tx, ty), "part": part_index, "full_km2": sub_x * sub_y})
+						part_index += 1
 	var merged := true
 	while merged:
 		merged = false
 		for index in range(pieces.size()):
-			if float(pieces[index]["area_km2"]) >= full * SLIVER_SHARE:
+			if float(pieces[index]["area_km2"]) >= float(pieces[index]["full_km2"]) * SLIVER_SHARE:
 				continue
 			var best := -1
 			var best_polygon := PackedVector2Array()
@@ -219,6 +237,22 @@ static func split(area: Dictionary, chart: Dictionary) -> Array[Dictionary]:
 	return result
 
 
+## How a tile is cut into districts (columns, rows): near the town centre
+## mostly into quarters, so policies can be set street by street downtown;
+## further out more often in halves or whole. Varies tile by tile.
+static func _tile_cuts(nearest: Vector2, center: Vector2, chart_key: String, tile: Vector2i, wide: bool) -> Vector2i:
+	if center == Vector2.INF:
+		return Vector2i.ONE
+	var distance: float = nearest.distance_to(center)
+	var roll: float = float(posmod(hash("%s:%d:%d:cuts" % [chart_key, tile.x, tile.y]), 1000)) / 1000.0
+	var half := Vector2i(2, 1) if wide else Vector2i(1, 2)
+	if distance < DOWNTOWN_KM:
+		return Vector2i(2, 2) if roll < 0.75 else half
+	if distance < INNER_KM:
+		return Vector2i(2, 2) if roll < 0.2 else (half if roll < 0.75 else Vector2i.ONE)
+	return half if roll < 0.35 else Vector2i.ONE
+
+
 static func _priority(region, city_id: int, piece: Dictionary) -> float:
 	var polygon: PackedVector2Array = piece["polygon"]
 	var center: Vector2 = Geography._bounds(polygon).get_center()
@@ -244,6 +278,9 @@ static func make_layout(region, city_id: int, piece: Dictionary, variant: int = 
 		variant = int(StreetPatterns.VARIANT[pattern])
 	var pattern_seed: int = hash([region.generation_seed, piece["key"]])
 	var road_context: Dictionary = DirectionField.city_context(region, city_id, layout.bounds.grow(0.85))
+	# A street along the border with a district already there is shared: the
+	# new district fronts it and does not build a second one beside it.
+	road_context["district_streets"] = district_streets(region, layout.bounds.grow(0.02))
 	var filled: Dictionary = GridFamily.fill(layout, chart, {"uniform_far": true, "far_chart": chart}, variant, road_context, region.generation_seed)
 	if layout.blocks.is_empty() or layout.edges.is_empty():
 		return {"layout": layout, "frontage_id": -1}
@@ -371,3 +408,22 @@ static func _join_collector_fragments(layout, access_node: int, anchored: Dictio
 			layout.phase_costs[0] += roundi(length * Roads.construction_cost(Roads.COLLECTOR))
 			layout.phase_upkeep[0] += length * Roads.upkeep(Roads.COLLECTOR)
 			node = int(step["from"])
+
+
+## Open streets of the districts already laid out near `box`, as
+## [first, last, half-width m] segments.
+static func district_streets(region, box: Rect2, except_id: int = -1) -> Array:
+	var result: Array = []
+	for neighborhood in region.neighborhoods:
+		var layout = neighborhood.street_layout
+		if neighborhood.id == except_id or layout == null or not layout.bounds.grow(0.02).intersects(box):
+			continue
+		for edge_id in range(layout.edges.size()):
+			if layout.closed_edges.has(edge_id):
+				continue
+			var edge: Vector2 = layout.edges[edge_id]
+			var first: Vector2 = layout.nodes[int(edge.x)]
+			var last: Vector2 = layout.nodes[int(edge.y)]
+			if Rect2(first, Vector2.ZERO).expand(last).grow(0.01).intersects(box):
+				result.append([first, last, layout.classes[edge_id]])
+	return result

@@ -29,7 +29,11 @@ const MIN_AREA_KM2 = 0.06
 const MAX_AREA_KM2 = 6.0
 ## Straightens the traced cell outline: just over one cell, so
 ## stair steps along a diagonal edge become one straight line.
+## Tolerance when straightening a traced outline (the raster's stairs). It
+## can cut a corner by this much; the outline grows past it again.
 const SIMPLIFY_KM = 0.065
+## Around roads the outline grows this much further into corners (km).
+const CORNER_REACH_KM = 0.03
 
 const POCKET_LEFT_OPEN = -2
 
@@ -522,6 +526,23 @@ static func _outline(region, city_id: int, grid: Dictionary, labels: PackedInt32
 	if grown.is_empty():
 		return PackedVector2Array()
 	var pieces: Array[PackedVector2Array] = [_largest(grown)]
+	# Straightening can cut a corner between two roads by up to SIMPLIFY_KM:
+	# near the roads, grow that much further, so the roads (which cut it
+	# below) set the edge right into the corner. Open edges stay put.
+	var reach: Array[PackedVector2Array] = Geometry2D.offset_polygon(traced, CELL_KM * 1.6 + SIMPLIFY_KM, Geometry2D.JOIN_MITER)
+	if not reach.is_empty():
+		var far: PackedVector2Array = _largest(reach)
+		var far_box: Rect2 = Geography._bounds(far)
+		for link in region.road_links:
+			if link.road_class == Roads.LOCAL or link.points.size() < 2 or not Geography._bounds(link.points).grow(CORNER_REACH_KM).intersects(far_box):
+				continue
+			for strip in Geometry2D.offset_polyline(link.points, CORNER_REACH_KM, Geometry2D.JOIN_MITER, Geometry2D.END_SQUARE):
+				for extra in Geometry2D.intersect_polygons(far, strip):
+					if extra.size() < 3 or Geometry2D.is_polygon_clockwise(extra):
+						continue
+					var joined: Array[PackedVector2Array] = Geometry2D.merge_polygons(pieces[0], extra)
+					if not joined.is_empty():
+						pieces = [_largest(joined)]
 	var box: Rect2 = Geography._bounds(pieces[0]).grow(CELL_KM)
 	var cutters: Array[PackedVector2Array] = []
 	var near: Array = []

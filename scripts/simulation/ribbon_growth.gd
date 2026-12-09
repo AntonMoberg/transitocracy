@@ -21,7 +21,6 @@ const START_REACH_KM := 0.25
 const STEP_REACH_KM := 0.06
 ## A ribbon ends this far from where it left town.
 const MAX_LENGTH_KM := 1.6
-const SAMPLE_KM := 0.03
 const FRONTAGE_KM := 0.022
 const DEPTH_KM := 0.032
 const SETBACK_KM := 0.012
@@ -92,9 +91,11 @@ static func _best_spot(region, city_id: int, districts: Array, houses: Array) ->
 			var a: Vector2 = link.points[index - 1]
 			var b: Vector2 = link.points[index]
 			var length: float = a.distance_to(b)
-			var steps: int = maxi(1, floori(length / SAMPLE_KM))
+			# Lots tile the road one frontage apart, so a ribbon is a row of
+			# houses side by side, not houses with gaps between.
+			var steps: int = maxi(1, floori(length / FRONTAGE_KM))
 			for step in range(steps):
-				var along: float = (float(step) + 0.5) / float(steps)
+				var along: float = (float(step) + 0.5) * FRONTAGE_KM / length
 				var point: Vector2 = a.lerp(b, along)
 				if claimed.any(func(box: Rect2) -> bool: return box.has_point(point)):
 					continue
@@ -155,8 +156,15 @@ static func _lot(region, link, point: Vector2, direction: Vector2, side: float) 
 ## A lot overlaps a house or a road (other than its own frontage).
 static func _blocked(region, parcel: PackedVector2Array, houses: Array) -> bool:
 	var box: Rect2 = Geography._bounds(parcel)
+	# Neighbours share a side: only a real overlap blocks.
+	var inset: PackedVector2Array = parcel
+	var shrunk: Array[PackedVector2Array] = Geometry2D.offset_polygon(_local(parcel, parcel[0]), -0.001)
+	if not shrunk.is_empty():
+		inset = PackedVector2Array()
+		for point in shrunk[0]:
+			inset.append(point + parcel[0])
 	for house in houses:
-		if Geography._bounds(house.parcel).grow(0.002).intersects(box) and not Geometry2D.intersect_polygons(parcel, house.parcel).is_empty():
+		if Geography._bounds(house.parcel).grow(0.002).intersects(box) and not Geometry2D.intersect_polygons(inset, house.parcel).is_empty():
 			return true
 	var inner: Rect2 = box.grow(-0.003)
 	for link in region.road_links:
@@ -170,6 +178,13 @@ static func _blocked(region, parcel: PackedVector2Array, houses: Array) -> bool:
 			if inner.has_point(a) or inner.has_point(b):
 				return true
 	return false
+
+
+static func _local(polygon: PackedVector2Array, anchor: Vector2) -> PackedVector2Array:
+	var result := PackedVector2Array()
+	for point in polygon:
+		result.append(point - anchor)
+	return result
 
 
 ## A lot reaches into a district. Districts stop at the road between them, so

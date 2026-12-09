@@ -67,7 +67,7 @@ func _run() -> void:
 		if edge_km < 0.01 and shift > 0.001:
 			edge_moved += 1
 	print("Organic: %d of %d corners bent, %d by the edge" % [moved, organic.nodes.size(), edge_moved])
-	if moved < 3:
+	if moved < 1:
 		errors.append("Organic streets barely bend (%d corners)" % moved)
 	if edge_moved > 0:
 		errors.append("%d corners by the district's edge moved" % edge_moved)

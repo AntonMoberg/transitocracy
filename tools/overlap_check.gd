@@ -112,4 +112,43 @@ static func report(region) -> void:
 							same_block += 1
 						if lot_overlaps <= 12:
 							print("lot overlap %.0f m2: d%d %s %s %s / d%d %s %s %s at %s" % [overlap, lots[index][0], a.id, a.zone, a.state, lots[other][0], b.id, b.zone, b.state, lots[index][3].get_center()])
+	# Streets of two districts that run side by side (a doubled street).
+	var segments: Array = [] # [district, a, b, class]
+	for n in region.neighborhoods:
+		if n.city_id != city or n.street_layout == null:
+			continue
+		var layout = n.street_layout
+		for edge_id in range(layout.edges.size()):
+			if layout.closed_edges.has(edge_id):
+				continue
+			var edge: Vector2 = layout.edges[edge_id]
+			segments.append([n.id, layout.nodes[int(edge.x)], layout.nodes[int(edge.y)], layout.classes[edge_id]])
+	var doubled := 0
+	var doubled_km := 0.0
+	for i in range(segments.size()):
+		for j in range(i + 1, segments.size()):
+			if segments[i][0] == segments[j][0]:
+				continue
+			var a1: Vector2 = segments[i][1]
+			var b1: Vector2 = segments[i][2]
+			var a2: Vector2 = segments[j][1]
+			var b2: Vector2 = segments[j][2]
+			if minf(a1.x, b1.x) > maxf(a2.x, b2.x) + 0.015 or minf(a2.x, b2.x) > maxf(a1.x, b1.x) + 0.015 or minf(a1.y, b1.y) > maxf(a2.y, b2.y) + 0.015 or minf(a2.y, b2.y) > maxf(a1.y, b1.y) + 0.015:
+				continue
+			var d1: Vector2 = (b1 - a1).normalized()
+			if absf(d1.cross((b2 - a2).normalized())) > 0.05:
+				continue
+			# Overlap along the first and distance across.
+			var across: float = absf(d1.cross(a2 - a1))
+			if across > 0.015:
+				continue
+			var t0: float = clampf((a2 - a1).dot(d1), 0.0, a1.distance_to(b1))
+			var t1: float = clampf((b2 - a1).dot(d1), 0.0, a1.distance_to(b1))
+			var shared: float = absf(t1 - t0)
+			if shared > 0.02:
+				doubled += 1
+				doubled_km += shared
+				if doubled <= 8:
+					print("doubled street %.0f m long, %.1f m apart: d%d %s / d%d %s at %s" % [shared * 1000.0, across * 1000.0, segments[i][0], segments[i][3], segments[j][0], segments[j][3], a1])
+	print("DOUBLED: %d street pairs, %.2f km" % [doubled, doubled_km])
 	print("SUMMARY: %d overlapping block pairs, %d overlapping lot pairs (%d in one block), %d lots" % [found, lot_overlaps, same_block, lots.size()])

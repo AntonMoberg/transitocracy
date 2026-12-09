@@ -1,5 +1,6 @@
 extends RefCounted
 
+const AreaGrowth = preload("res://scripts/simulation/area_growth_planner.gd")
 const ParcelGeometry = preload("res://scripts/simulation/parcel_geometry.gd")
 const Plan = preload("res://scripts/simulation/development_plan.gd")
 const Roads = preload("res://scripts/simulation/road_link_data.gd")
@@ -55,7 +56,13 @@ static func mark_fronts(region, layout) -> void:
 			continue
 		if Geography._bounds(link.points).intersects(box):
 			roads.append([link.points, ParcelGeometry.half_width_m(link.road_class, link.lanes_per_direction)])
+	# Streets of neighbouring districts: a border street is built once and
+	# both districts' lots front it.
+	for street in AreaGrowth.district_streets(region, box, -1):
+		if street[0].distance_to(street[1]) > 0.0:
+			roads.append([PackedVector2Array([street[0], street[1]]), ParcelGeometry.half_width_m(street[2], 1)])
 	ParcelGeometry.mark_fronts(layout, roads)
+
 
 
 ## A growing district's area follows its streets (docs/organic_growth_plan.md
