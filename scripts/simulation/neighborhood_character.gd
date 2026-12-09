@@ -55,6 +55,25 @@ static func frontage_km(profile: String, density: int = 1, zone: String = "Resid
 	return 0.014 if density == 0 else 0.009
 
 
+## Detached-house lot widths: tight 40 ft lots to airy 100 ft ones. Garden
+## suburbs lean wide.
+const DETACHED_LOTS_KM := [0.012, 0.014, 0.016, 0.019, 0.023, 0.028]
+## Lot size changes over this distance, so neighbouring blocks match.
+const LOT_FIELD_KM := 0.45
+
+
+## The detached-house lot width around `point`: a field over the town, so a
+## neighbourhood has one lot size and the next another.
+static func detached_lot_km(profile: String, point: Vector2) -> float:
+	var cell := Vector2i(floori(point.x / LOT_FIELD_KM), floori(point.y / LOT_FIELD_KM))
+	var value: int = posmod(hash("lots:%d:%d" % [cell.x, cell.y]), 1000)
+	var count: int = DETACHED_LOTS_KM.size()
+	var index: int = value * count / 1000
+	if profile == GARDEN:
+		index = mini(count - 1, index + 2)
+	return DETACHED_LOTS_KM[index]
+
+
 ## Whether a lot holds a detached house with side yards.
 static func detached(profile: String, density: int, zone: String) -> bool:
 	return zone == "Residential" and (density == 0 and profile in [FINE_GRAIN, GARDEN] or density == 1 and profile == GARDEN)

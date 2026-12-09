@@ -54,7 +54,7 @@ static func mark_fronts(region, layout) -> void:
 		if link.points.size() < 2 or link.road_class == Roads.HIGHWAY:
 			continue
 		if Geography._bounds(link.points).intersects(box):
-			roads.append(link.points)
+			roads.append([link.points, ParcelGeometry.half_width_m(link.road_class, link.lanes_per_direction)])
 	ParcelGeometry.mark_fronts(layout, roads)
 
 

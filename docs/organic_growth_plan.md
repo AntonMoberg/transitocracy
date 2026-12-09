@@ -410,3 +410,13 @@ to tracts. G6 is polish on top of any of these.
 - **Saves:** the save format has a version. G3 and G4 change the world model, so
   they bump it, and older saves are refused rather than migrated, unless saves
   matter by then.
+
+### Round 3: packed rows, varied suburbs, trees
+
+- Lots take half their block's depth (up to 60 m), so row-house blocks are lots back to back with no empty middle band; row-house footprints fill each lot's full width.
+- A long block's ends hold two or three wide lots facing the collector; every other lot fronts a local street along the block's long sides. Shops no longer line whole block ends.
+- Detached-house lot widths vary by neighbourhood (a 450 m field), from tight 12 m lots to airy 28 m ones; garden suburbs lean wide. Houses sit centred with side yards and deeper setbacks on wide lots.
+- Block fronts record each street's half-width, so setbacks are measured from the kerb, not the centre line.
+- Collector and local streets reserve only their own width; the parcel buffer applies beside arterials and highways only.
+- 3D trees: broadleaf (5–7 sided) and conifers in six greens. They never overlap (a per-district spatial index) and keep off houses. Wider lots get more trees, mostly in back yards. Park trees are denser and larger (spacing 8.5 m, size 0.9–1.9), with lawn clearings, and are inset 13 m from the park outline so none stand in the street.
+- Yards and trees are built in slices of the 8 ms frame budget, so large districts no longer stall a frame.

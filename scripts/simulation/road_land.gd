@@ -7,15 +7,32 @@ const LAND_COST_PER_HA = 150000.0
 const SITE_COST_PER_HA = 25000.0
 const JOB_COMPENSATION = 50000.0
 const CLEARANCE_KM = 0.005
-const PARCEL_BUFFER_KM = 0.007
+const PARCEL_BUFFER_KM = 0.0055
+const COLLECTOR_WIDTH_KM = 0.0125
+const LOCAL_WIDTH_KM = 0.011
 const ParcelGeometry = preload("res://scripts/simulation/parcel_geometry.gd")
 const Geography = preload("res://scripts/simulation/state_geography.gd")
 const NeighborhoodSpatialIndex = preload("res://scripts/simulation/neighborhood_spatial_index.gd")
 const RoadTerrain = preload("res://scripts/simulation/road_terrain.gd")
 
 
+## Land a road takes: its full corridor for highways and arterials (room to
+## widen); a collector or local street only its carriageway and sidewalks.
 static func width_for(road_class: String) -> float:
-	return HIGHWAY_WIDTH_KM if road_class == "Highway" else ARTERIAL_WIDTH_KM
+	match road_class:
+		"Highway":
+			return HIGHWAY_WIDTH_KM
+		"Collector":
+			return COLLECTOR_WIDTH_KM
+		"Local":
+			return LOCAL_WIDTH_KM
+	return ARTERIAL_WIDTH_KM
+
+
+## Lots stand this far back from a road's land: a buffer beside the main
+## roads, none beside streets (houses front them).
+static func parcel_buffer(road_class: String) -> float:
+	return PARCEL_BUFFER_KM if road_class in ["Highway", "Arterial"] else 0.0
 
 
 static func corridor(points: PackedVector2Array, road_class: String) -> Array[PackedVector2Array]:
@@ -27,7 +44,7 @@ static func clearance_corridor(points: PackedVector2Array, road_class: String) -
 
 
 static func parcel_corridor(points: PackedVector2Array, road_class: String) -> Array[PackedVector2Array]:
-	return Geometry2D.offset_polyline(points, width_for(road_class) * 0.5 + PARCEL_BUFFER_KM, Geometry2D.JOIN_ROUND, Geometry2D.END_ROUND)
+	return Geometry2D.offset_polyline(points, width_for(road_class) * 0.5 + parcel_buffer(road_class), Geometry2D.JOIN_ROUND, Geometry2D.END_ROUND)
 
 
 static func _masks_for_paths(paths: Array[PackedVector2Array], road_class: String, kind: int) -> Array[PackedVector2Array]:

@@ -73,6 +73,7 @@ var materials: Dictionary = {}
 var chunks: Dictionary = {} # neighborhood id -> {key, node}
 var pending: Array = [] # neighborhood ids waiting to be (re)built
 var pending_details: Array = [] # built neighborhoods still without yards and trees
+var detail_jobs: Dictionary = {} # neighborhood id -> {cursor, index}: yards and trees part built
 var static_key := 0
 var static_node: Node3D
 var roads_key := 0
@@ -257,6 +258,7 @@ func clear() -> void:
 	chunks.clear()
 	pending.clear()
 	pending_details.clear()
+	detail_jobs.clear()
 	for node in [static_node, roads_node, transit_node, draft_node, road_draft_node, street_node, labels_node, info_node, flow_node, traffic_node]:
 		if node != null:
 			node.queue_free()
@@ -487,7 +489,8 @@ func _process(delta: float) -> void:
 	while not pending.is_empty() and Time.get_ticks_msec() - started < BUILD_BUDGET_MSEC:
 		_build_neighborhood(pending.pop_front())
 	if pending.is_empty() and not pending_details.is_empty() and Time.get_ticks_msec() - started < BUILD_BUDGET_MSEC:
-		_build_details(pending_details.pop_front())
+		if _build_details(pending_details[0], started + BUILD_BUDGET_MSEC):
+			pending_details.pop_front()
 	_build_streets()
 	_place_street_names()
 
@@ -594,6 +597,7 @@ func _build_neighborhood(neighborhood_id: int) -> void:
 		_add_mesh(node, buildings, "buildings", true)
 		# Yards and trees follow in a later frame, so one district's rebuild
 		# stays short.
+		detail_jobs.erase(neighborhood_id)
 		if not pending_details.has(neighborhood_id):
 			pending_details.append(neighborhood_id)
 	world.add_child(node)
@@ -1472,20 +1476,35 @@ func _prism(batch: Batch, footprint: PackedVector2Array, height: float, color: C
 
 
 ## Yards and trees of a district, added to its node.
-func _build_details(neighborhood_id: int) -> void:
+## Builds a district's yards and trees, a slice per call until `deadline`
+## (msec ticks), so a large district spreads over frames. True when done.
+func _build_details(neighborhood_id: int, deadline: int) -> bool:
 	var chunk: Dictionary = chunks.get(neighborhood_id, {})
 	if chunk.is_empty() or not is_instance_valid(chunk.node):
-		return
+		detail_jobs.erase(neighborhood_id)
+		return true
 	var neighborhood = host.region.neighborhoods[neighborhood_id]
 	if neighborhood.street_layout == null or neighborhood.development_plan == null:
-		return
-	var open_step: int = neighborhood.development_plan.completed_phase
+		detail_jobs.erase(neighborhood_id)
+		return true
 	var yards := Batch.new()
 	var trees := Batch.new()
-	for block in neighborhood.street_layout.blocks:
-		if block.get("park", false) and int(block.get("phase", 1)) <= open_step and not block.get("demolished", false):
-			_park_trees(trees, block["polygon"], int(block.get("seed", 0)))
-	for record in neighborhood.buildings:
+	if not detail_jobs.has(neighborhood_id):
+		var open_step: int = neighborhood.development_plan.completed_phase
+		var new_index := TreeIndex.new()
+		for block in neighborhood.street_layout.blocks:
+			if block.get("park", false) and int(block.get("phase", 1)) <= open_step and not block.get("demolished", false):
+				_park_trees(trees, new_index, block["polygon"], int(block.get("seed", 0)))
+		detail_jobs[neighborhood_id] = {"cursor": 0, "index": new_index}
+	var job: Dictionary = detail_jobs[neighborhood_id]
+	var index: TreeIndex = job["index"]
+	var records: Array = neighborhood.buildings
+	var cursor: int = job["cursor"]
+	while cursor < records.size():
+		if cursor % 16 == 0 and Time.get_ticks_msec() >= deadline:
+			break
+		var record = records[cursor]
+		cursor += 1
 		var full: bool = record.state == "Complete"
 		if not full and record.state != "Constructing":
 			continue
@@ -1497,19 +1516,167 @@ func _build_details(neighborhood_id: int) -> void:
 		else:
 			_flat_polygon(yards, lot, 0.07, YARD_COLOR)
 		if full and record.zone == "Residential":
-			_yard_trees(trees, lot, record.footprints, hash(record.id))
+			_yard_trees(trees, index, lot, record.footprints, hash(record.id))
+	job["cursor"] = cursor
 	_add_mesh(chunk.node, yards, "static")
 	_add_mesh(chunk.node, trees, "buildings", true)
+	if cursor < records.size():
+		return false
+	detail_jobs.erase(neighborhood_id)
+	return true
 
 
 ## Lawn of the lots around houses.
 const YARD_COLOR = Color("dbe7cc")
-const TREE_COLORS = [Color("7fa06a"), Color("6d9460"), Color("8aab6f"), Color("6f8f5a")]
+const TREE_COLORS = [Color("7fa06a"), Color("6d9460"), Color("8aab6f"), Color("6f8f5a"), Color("5f8452"), Color("93b277")]
+const CONIFER_COLORS = [Color("4f7552"), Color("5a7f5a"), Color("466a4b")]
 const TRUNK_COLOR = Color("8a7560")
-## Park trees stand about this far apart (km).
-const PARK_TREE_SPACING_KM = 0.014
+## Canopy radius of a tree of size 1, in km.
+const TREE_RADIUS_KM = 0.0028
+## Park trees stand on a grid about this far apart (km), jittered.
+const PARK_TREE_SPACING_KM = 0.0085
+## Park trees keep this far (km) from the park's edge: its outline runs down
+## the middle of the streets around it.
+const PARK_EDGE_KM = 0.013
+const TREE_CELL_KM = 0.01
 
 
+## Trees placed in a district so far, by grid cell: [point, radius].
+class TreeIndex:
+	var cells := {}
+
+	func free_at(point: Vector2, radius: float) -> bool:
+		var cell := Vector2i(floori(point.x / TREE_CELL_KM), floori(point.y / TREE_CELL_KM))
+		for y in range(-1, 2):
+			for x in range(-1, 2):
+				for other in cells.get(cell + Vector2i(x, y), []):
+					if point.distance_to(other[0]) < radius + float(other[1]):
+						return false
+		return true
+
+	func add(point: Vector2, radius: float) -> void:
+		var cell := Vector2i(floori(point.x / TREE_CELL_KM), floori(point.y / TREE_CELL_KM))
+		if not cells.has(cell):
+			cells[cell] = []
+		cells[cell].append([point, radius])
+
+
+## Places a tree if its canopy is clear of other trees and of `footprints`.
+func _try_tree(batch: Batch, index: TreeIndex, at: Vector2, size: float, rng: RandomNumberGenerator, footprints: Array = []) -> bool:
+	var radius: float = TREE_RADIUS_KM * size
+	if not index.free_at(at, radius * 0.9):
+		return false
+	for footprint in footprints:
+		for offset in [Vector2.ZERO, Vector2(radius, 0.0), Vector2(-radius, 0.0), Vector2(0.0, radius), Vector2(0.0, -radius)]:
+			if Geometry2D.is_point_in_polygon(at + offset, footprint):
+				return false
+	index.add(at, radius)
+	if rng.randf() < 0.22:
+		_conifer(batch, at, size * rng.randf_range(0.9, 1.2), CONIFER_COLORS[rng.randi() % CONIFER_COLORS.size()])
+	else:
+		_tree(batch, at, size, TREE_COLORS[rng.randi() % TREE_COLORS.size()], rng.randi_range(5, 7))
+	return true
+
+
+## Trees in a lot's yards, more on wider lots: mostly behind the house, now
+## and then one in front.
+func _yard_trees(batch: Batch, index: TreeIndex, lot: PackedVector2Array, footprints: Array, seed_value: int) -> void:
+	var box: Rect2 = MapGeometry.bounds(lot)
+	var lot_center: Vector2 = box.get_center()
+	var house := Vector2.ZERO
+	var corners := 0
+	for footprint in footprints:
+		for point in footprint:
+			house += point
+			corners += 1
+	if corners == 0:
+		return
+	house /= float(corners)
+	var back: Vector2 = (lot_center - house).normalized()
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed_value
+	var twice := 0.0
+	for i in range(lot.size()):
+		twice += (lot[i] - lot[0]).cross(lot[(i + 1) % lot.size()] - lot[0])
+	var area_m2: float = absf(twice) * 0.5 * 1000000.0
+	var wanted: int = clampi(roundi(area_m2 / 220.0 * rng.randf_range(0.5, 1.2)), 0, 6)
+	var placed := 0
+	for attempt in range(wanted * 4):
+		if placed >= wanted:
+			break
+		var at := Vector2(rng.randf_range(box.position.x, box.end.x), rng.randf_range(box.position.y, box.end.y))
+		if not Geometry2D.is_point_in_polygon(at, lot):
+			continue
+		# Front yards get a tree now and then; back yards most of them.
+		if (at - house).dot(back) < 0.0 and rng.randf() < 0.75:
+			continue
+		if _try_tree(batch, index, at, rng.randf_range(0.6, 1.25), rng, footprints):
+			placed += 1
+
+
+## Trees over a park on a jittered grid, with clearings, kept off its edge.
+func _park_trees(batch: Batch, index: TreeIndex, polygon: PackedVector2Array, seed_value: int) -> void:
+	var anchor: Vector2 = polygon[0]
+	var local := PackedVector2Array()
+	for point in polygon:
+		local.append(point - anchor)
+	var inner: Array[PackedVector2Array] = Geometry2D.offset_polygon(local, -PARK_EDGE_KM, Geometry2D.JOIN_MITER)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed_value
+	for part in inner:
+		if Geometry2D.is_polygon_clockwise(part):
+			continue
+		var box: Rect2 = MapGeometry.bounds(part)
+		var columns: int = mini(80, ceili(box.size.x / PARK_TREE_SPACING_KM))
+		var rows: int = mini(80, ceili(box.size.y / PARK_TREE_SPACING_KM))
+		# Clearings: lawns where a smooth field is low.
+		var phase := Vector2(rng.randf() * TAU, rng.randf() * TAU)
+		for row in range(rows):
+			for column in range(columns):
+				var at: Vector2 = box.position + Vector2(float(column) + rng.randf_range(0.0, 1.0), float(row) + rng.randf_range(0.0, 1.0)) * PARK_TREE_SPACING_KM
+				var lawn: float = sin(at.x * 70.0 + phase.x) * cos(at.y * 70.0 + phase.y)
+				if lawn > 0.45 or not Geometry2D.is_point_in_polygon(at, part):
+					continue
+				_try_tree(batch, index, at + anchor, rng.randf_range(0.9, 1.9), rng)
+
+
+## A low-poly broadleaf tree: a square trunk under a crown of `sides` faces,
+## widest at its middle. `size` scales a tree about 8 m tall.
+func _tree(batch: Batch, at_km: Vector2, size: float, color: Color, sides: int = 6) -> void:
+	var base: Vector3 = _v3(at_km, 0.0)
+	_trunk(batch, base, 0.25 * size, 2.6 * size)
+	var radius: float = 2.8 * size
+	var bottom := base + Vector3(0.0, 2.0 * size, 0.0)
+	var top := base + Vector3(0.0, 8.0 * size, 0.0)
+	var twist: float = fposmod(at_km.x * 9173.0 + at_km.y * 7919.0, TAU)
+	for side in range(sides):
+		var a := Vector2.from_angle(twist + float(side) * TAU / float(sides)) * radius
+		var b := Vector2.from_angle(twist + float(side + 1) * TAU / float(sides)) * radius
+		var lower_a := base + Vector3(a.x, 4.0 * size, a.y)
+		var lower_b := base + Vector3(b.x, 4.0 * size, b.y)
+		var upper_a := base + Vector3(a.x * 0.8, 5.8 * size, a.y * 0.8)
+		var upper_b := base + Vector3(b.x * 0.8, 5.8 * size, b.y * 0.8)
+		var out: Vector2 = ((a + b) * 0.5).normalized()
+		batch.quad(lower_a, lower_b, upper_b, upper_a, Vector3(out.x, 0.1, out.y).normalized(), color)
+		batch.triangle(upper_a, upper_b, top, Vector3(out.x, 0.8, out.y).normalized(), color.lightened(0.08))
+		batch.triangle(lower_a, lower_b, bottom, Vector3(out.x, -0.6, out.y).normalized(), color.darkened(0.1))
+
+
+## A low-poly conifer: a narrow trunk under a tall cone.
+func _conifer(batch: Batch, at_km: Vector2, size: float, color: Color) -> void:
+	var base: Vector3 = _v3(at_km, 0.0)
+	_trunk(batch, base, 0.22 * size, 1.6 * size)
+	var radius: float = 2.0 * size
+	var ring: float = 1.4 * size
+	var top := base + Vector3(0.0, 10.0 * size, 0.0)
+	for side in range(6):
+		var a := Vector2.from_angle(float(side) * TAU / 6.0) * radius
+		var b := Vector2.from_angle(float(side + 1) * TAU / 6.0) * radius
+		var out: Vector2 = ((a + b) * 0.5).normalized()
+		batch.triangle(base + Vector3(a.x, ring, a.y), base + Vector3(b.x, ring, b.y), top, Vector3(out.x, 0.4, out.y).normalized(), color)
+
+
+## Whether a polygon has no inward corners (then a fan draws it).
 static func _convex(polygon: PackedVector2Array) -> bool:
 	var sign := 0.0
 	for index in range(polygon.size()):
@@ -1526,77 +1693,12 @@ static func _convex(polygon: PackedVector2Array) -> bool:
 	return true
 
 
-## One or two trees behind a house: on the side of the lot away from the
-## building's middle, where the back yard is.
-func _yard_trees(batch: Batch, lot: PackedVector2Array, footprints: Array, seed_value: int) -> void:
-	var lot_center := Vector2.ZERO
-	for point in lot:
-		lot_center += point
-	lot_center /= float(lot.size())
-	var house := Vector2.ZERO
-	var corners := 0
-	for footprint in footprints:
-		for point in footprint:
-			house += point
-			corners += 1
-	if corners == 0:
-		return
-	house /= float(corners)
-	var back: Vector2 = lot_center - house
-	if back.length() < 0.002:
-		return
-	var rng := RandomNumberGenerator.new()
-	rng.seed = seed_value
-	var count: int = rng.randi_range(0, 2)
-	for index in range(count):
-		var at: Vector2 = house + back * rng.randf_range(1.5, 2.2) + back.orthogonal().normalized() * rng.randf_range(-0.004, 0.004)
-		if not Geometry2D.is_point_in_polygon(at, lot):
-			continue
-		var inside_house := false
-		for footprint in footprints:
-			inside_house = inside_house or Geometry2D.is_point_in_polygon(at, footprint)
-		if not inside_house:
-			_tree(batch, at, rng.randf_range(0.8, 1.2), TREE_COLORS[rng.randi() % TREE_COLORS.size()])
-
-
-## Trees scattered over a park on a jittered grid, with clearings.
-func _park_trees(batch: Batch, polygon: PackedVector2Array, seed_value: int) -> void:
-	var box: Rect2 = MapGeometry.bounds(polygon)
-	var rng := RandomNumberGenerator.new()
-	rng.seed = seed_value
-	var columns: int = mini(60, ceili(box.size.x / PARK_TREE_SPACING_KM))
-	var rows: int = mini(60, ceili(box.size.y / PARK_TREE_SPACING_KM))
-	for row in range(rows):
-		for column in range(columns):
-			var at: Vector2 = box.position + Vector2(float(column) + rng.randf_range(0.1, 0.9), float(row) + rng.randf_range(0.1, 0.9)) * PARK_TREE_SPACING_KM
-			if rng.randf() < 0.4 or not Geometry2D.is_point_in_polygon(at, polygon):
-				continue
-			_tree(batch, at, rng.randf_range(0.9, 1.4), TREE_COLORS[rng.randi() % TREE_COLORS.size()])
-
-
-## A low-poly tree: a square trunk under a six-sided double cone of leaves.
-## `size` scales a tree about 8 m tall.
-func _tree(batch: Batch, at_km: Vector2, size: float, color: Color) -> void:
-	var base: Vector3 = _v3(at_km, 0.0)
-	var trunk: float = 0.25 * size
-	var trunk_top: float = 2.6 * size
+func _trunk(batch: Batch, base: Vector3, half: float, height: float) -> void:
 	for side in range(4):
-		var a := Vector2.from_angle(float(side) * PI * 0.5 + PI * 0.25) * trunk
-		var b := Vector2.from_angle(float(side + 1) * PI * 0.5 + PI * 0.25) * trunk
+		var a := Vector2.from_angle(float(side) * PI * 0.5 + PI * 0.25) * half
+		var b := Vector2.from_angle(float(side + 1) * PI * 0.5 + PI * 0.25) * half
 		var out := Vector2.from_angle(float(side) * PI * 0.5 + PI * 0.75)
-		batch.quad(base + Vector3(a.x, 0.0, a.y), base + Vector3(b.x, 0.0, b.y), base + Vector3(b.x, trunk_top, b.y), base + Vector3(a.x, trunk_top, a.y), Vector3(out.x, 0.0, out.y), TRUNK_COLOR)
-	var radius: float = 2.8 * size
-	var middle: float = 4.6 * size
-	var bottom := base + Vector3(0.0, 2.0 * size, 0.0)
-	var top := base + Vector3(0.0, 8.0 * size, 0.0)
-	for side in range(6):
-		var a := Vector2.from_angle(float(side) * TAU / 6.0) * radius
-		var b := Vector2.from_angle(float(side + 1) * TAU / 6.0) * radius
-		var ring_a := base + Vector3(a.x, middle, a.y)
-		var ring_b := base + Vector3(b.x, middle, b.y)
-		var out: Vector2 = ((a + b) * 0.5).normalized()
-		batch.triangle(ring_a, ring_b, top, Vector3(out.x, 0.7, out.y).normalized(), color.lightened(0.06))
-		batch.triangle(ring_a, ring_b, bottom, Vector3(out.x, -0.5, out.y).normalized(), color.darkened(0.08))
+		batch.quad(base + Vector3(a.x, 0.0, a.y), base + Vector3(b.x, 0.0, b.y), base + Vector3(b.x, height, b.y), base + Vector3(a.x, height, a.y), Vector3(out.x, 0.0, out.y), TRUNK_COLOR)
 
 
 ## A flat strip of the given width (metres) along a polyline, with square ends

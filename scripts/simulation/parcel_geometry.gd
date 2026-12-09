@@ -2,6 +2,7 @@ extends RefCounted
 
 const Geography = preload("res://scripts/simulation/state_geography.gd")
 const Character = preload("res://scripts/simulation/neighborhood_character.gd")
+const Section = preload("res://scripts/simulation/street_cross_section.gd")
 
 
 static func buildings(block: Dictionary, zone: String, density: int, character: String = Character.FINE_GRAIN, terrain = null) -> Array:
@@ -36,12 +37,16 @@ static func parcels(block: Dictionary, zone: String, density: int, character: St
 	var rng := RandomNumberGenerator.new()
 	rng.seed = int(block["seed"])
 	var margins: Vector3 = Character.margins_km(profile, density, zone)
-	var shops: bool = zone in ["Commercial", "Mixed"]
-	for lot_spec in lot_rects(bounds, profile, shops, Character.frontage_km(profile, density, zone)):
+	var detached: bool = Character.detached(profile, density, zone)
+	# Detached houses: each block has its own lot size, from tight 40 ft lots
+	# to airy ones a hundred feet wide.
+	var lot_width: float = Character.detached_lot_km(profile, polygon[0]) if detached else Character.frontage_km(profile, density, zone)
+	for lot_spec in lot_rects(bounds, profile, lot_width):
 		var rect: Rect2 = lot_spec[0]
 		var facing: int = lot_spec[1]
 		var front: Vector2 = _lot_to_block(rect, facing, Vector2((rect.size.x if facing < 2 else rect.size.y) * 0.5, 0.0))
-		if not _fronts_street(block, polygon, origin + axis * front.x + normal * front.y):
+		var street: float = _front_street_km(block, polygon, origin + axis * front.x + normal * front.y)
+		if street < 0.0:
 			continue
 		var strip := PackedVector2Array([
 			origin + axis * rect.position.x + normal * rect.position.y,
@@ -61,11 +66,12 @@ static func parcels(block: Dictionary, zone: String, density: int, character: St
 		# Work in the lot's own frame: u along its street, v away from it.
 		var width: float = rect.size.x if facing < 2 else rect.size.y
 		var deep: float = rect.size.y if facing < 2 else rect.size.x
-		var footprint: Rect2 = _footprint(zone, profile, density, width, deep, margins, rng)
-		if facing >= 2 and not shops:
+		# Setbacks are from the kerb: the lot starts at the street's centre.
+		var footprint: Rect2 = _footprint(zone, profile, density, width, deep, margins + Vector3(street, 0.0, 0.0), rng)
+		if facing >= 2 and zone not in ["Commercial", "Mixed"]:
 			# A house at the block's end: a wide lot, a house of ordinary
 			# width in its middle.
-			var span: float = minf(footprint.size.x, Character.frontage_km(profile, density, zone) * END_HOUSE_WIDTHS)
+			var span: float = minf(footprint.size.x, lot_width * END_HOUSE_WIDTHS)
 			footprint = Rect2(Vector2(footprint.position.x + (footprint.size.x - span) * 0.5, footprint.position.y), Vector2(span, footprint.size.y))
 		var footprints: Array[PackedVector2Array] = []
 		if footprint.size.x >= 0.004 and footprint.size.y >= 0.005:
@@ -100,19 +106,24 @@ const FRONT_KM := 0.015
 
 
 ## Marks, per block, which sides of its polygon have a street:
-## block["fronts"][i] is 1 when a street runs along the side from vertex i.
-## Streets are the layout's open edges and `roads` (polylines, such as the
-## arterials around the district). Lots only front marked sides, so a side
-## on water or open land gets none.
+## block["fronts"][i] is the half-width in metres (kerb to centre, sidewalk
+## included) of the street along the side from vertex i, or 0 for none.
+## Streets are the layout's open edges and `roads` ([polyline, half-width m],
+## such as the arterials around the district). Lots only front marked sides,
+## so a side on water or open land gets none, and houses stand back from the
+## kerb, not from the street's centre line.
 static func mark_fronts(layout, roads: Array = []) -> void:
 	var lines: Array = []
+	var halves: Array = []
 	for edge_id in range(layout.edges.size()):
 		if layout.closed_edges.has(edge_id):
 			continue
 		var edge: Vector2 = layout.edges[edge_id]
 		lines.append(layout.edge_paths.get(edge_id, PackedVector2Array([layout.nodes[int(edge.x)], layout.nodes[int(edge.y)]])))
-	for points in roads:
-		lines.append(points)
+		halves.append(half_width_m(layout.classes[edge_id], 1))
+	for road in roads:
+		lines.append(road[0])
+		halves.append(float(road[1]))
 	var boxes: Array[Rect2] = []
 	for points in lines:
 		boxes.append(Geography._bounds(points).grow(FRONT_KM))
@@ -122,37 +133,51 @@ static func mark_fronts(layout, roads: Array = []) -> void:
 		var fronts := PackedByteArray()
 		fronts.resize(polygon.size())
 		var nearby: Array = []
+		var nearby_halves: Array = []
 		var block_box: Rect2 = Geography._bounds(polygon)
 		for index in range(lines.size()):
 			if boxes[index].intersects(block_box):
 				nearby.append(lines[index])
+				nearby_halves.append(halves[index])
 		for index in range(polygon.size()):
 			var a: Vector2 = polygon[index]
 			var b: Vector2 = polygon[(index + 1) % polygon.size()]
 			var hits := 0
+			var half := 0.0
 			for share in [0.25, 0.5, 0.75]:
-				if _near_line(a.lerp(b, share), nearby):
+				var line: int = _near_line(a.lerp(b, share), nearby)
+				if line >= 0:
 					hits += 1
-			fronts[index] = 1 if hits >= 2 else 0
+					half = maxf(half, float(nearby_halves[line]))
+			fronts[index] = clampi(ceili(half), 1, 255) if hits >= 2 else 0
 		block["fronts"] = fronts
 		layout.blocks[block_id] = block
 
 
-static func _near_line(point: Vector2, lines: Array) -> bool:
-	for points in lines:
+## Kerb to centre line of a street, in metres: half its carriageway and
+## one sidewalk.
+static func half_width_m(road_class: String, lanes: int) -> float:
+	return Section.carriageway(road_class, lanes) * 0.5 + Section.sidewalk(road_class)
+
+
+## The index of a line within FRONT_KM of the point, or -1.
+static func _near_line(point: Vector2, lines: Array) -> int:
+	for line in range(lines.size()):
+		var points: PackedVector2Array = lines[line]
 		for index in range(1, points.size()):
 			if point.distance_to(Geometry2D.get_closest_point_to_segment(point, points[index - 1], points[index])) < FRONT_KM:
-				return true
-	return false
+				return line
+	return -1
 
 
-## Whether a lot whose street side has its middle at `point` fronts a
-## street: the block side nearest to it must be one. Blocks without marks
-## (made before marking) front streets on every side.
-static func _fronts_street(block: Dictionary, polygon: PackedVector2Array, point: Vector2) -> bool:
+## The street a lot fronts, whose street side has its middle at `point`:
+## the half-width (km) of the street along the block side nearest to it, or
+## -1 when that side has no street. Blocks without marks (made before
+## marking) front a local street on every side.
+static func _front_street_km(block: Dictionary, polygon: PackedVector2Array, point: Vector2) -> float:
 	var fronts: PackedByteArray = block.get("fronts", PackedByteArray())
 	if fronts.size() != polygon.size():
-		return true
+		return half_width_m("Local", 1) * 0.001
 	var best := INF
 	var side := 0
 	for index in range(polygon.size()):
@@ -160,36 +185,33 @@ static func _fronts_street(block: Dictionary, polygon: PackedVector2Array, point
 		if distance < best:
 			best = distance
 			side = index
-	return fronts[side] == 1
+	return float(fronts[side]) * 0.001 if fronts[side] > 0 else -1.0
 
 
-## The deepest lot: 125 ft, as in Chicago and San Francisco's Sunset.
-const MAX_LOT_DEPTH_KM := 0.038
+## The deepest lot. Lots take half their block's depth, as in grid cities
+## (San Francisco's Sunset: 120 ft lots back to back), up to this.
+const MAX_LOT_DEPTH_KM := 0.06
 
 ## Lots of a block in its frame (x along its longest side, y across), as
 ## [Rect2, facing]: facing 0/1 front on the y-low/y-high street, 2/3 on the
 ## x-low/x-high street. Like grid cities (Manhattan, San Francisco's Sunset,
 ## Chicago), lots stand back to back in two rows and front the local streets
-## along the block's long sides. A long block's ends hold one or two lots
-## facing the collector across its short side; shops (`corner_shops`) line
-## the whole end.
-static func lot_rects(bounds: Rect2, profile: String, corner_shops: bool = false, lot_width: float = -1.0) -> Array:
+## along the block's long sides. A long block's ends hold two or three wider
+## lots facing the collector across its short side.
+static func lot_rects(bounds: Rect2, profile: String, lot_width: float = -1.0) -> Array:
 	var result: Array = []
 	if lot_width <= 0.0:
 		lot_width = Character.frontage_km(profile)
 	var height: float = bounds.size.y
 	var rows: int = 2 if height >= (0.09 if profile == Character.LARGE_PLOT else 0.045) else 1
-	# Lots are at most MAX_LOT_DEPTH_KM deep; a deeper block keeps its middle
-	# as back yards. Industry, large plots and courtyard (perimeter) blocks
-	# take the whole depth.
 	var lot_depth: float = height / float(rows)
-	if profile not in [Character.LARGE_PLOT, Character.COURTYARD]:
+	if profile != Character.LARGE_PLOT:
 		lot_depth = minf(lot_depth, MAX_LOT_DEPTH_KM)
-	var end_depth: float = lot_depth
+	var end_depth: float = minf(lot_depth, 4.0 * lot_width)
 	var ends: bool = rows == 2 and profile != Character.LARGE_PLOT and bounds.size.x >= 2.0 * end_depth + 4.0 * lot_width
 	var x0: float = bounds.position.x + (end_depth if ends else 0.0)
 	var x1: float = bounds.end.x - (end_depth if ends else 0.0)
-	var columns: int = clampi(roundi((x1 - x0) / lot_width), 1, 48)
+	var columns: int = clampi(roundi((x1 - x0) / lot_width), 1, 60)
 	for row in range(rows):
 		for column in range(columns):
 			var a: float = x0 + (x1 - x0) * float(column) / float(columns)
@@ -197,7 +219,7 @@ static func lot_rects(bounds: Rect2, profile: String, corner_shops: bool = false
 			var y: float = bounds.position.y if row == 0 else bounds.end.y - lot_depth
 			result.append([Rect2(Vector2(a, y), Vector2(b - a, lot_depth)), row])
 	if ends:
-		var count: int = clampi(roundi(height / lot_width), 1, 16) if corner_shops else (2 if height >= 4.0 * lot_width else 1)
+		var count: int = clampi(roundi(height / (4.0 * lot_width)), 2, 3) if height >= 4.0 * lot_width else 1
 		for side in range(2):
 			for index in range(count):
 				var y: float = bounds.position.y + height * float(index) / float(count)
@@ -225,8 +247,12 @@ static func _footprint(zone: String, profile: String, density: int, width: float
 	var depth: float = rng.randf_range(.015, .020)
 	var span: float = width - 2.0 * side
 	if Character.detached(profile, density, zone):
-		depth = rng.randf_range(.010, .015)
-		span *= rng.randf_range(0.8, 0.95)
+		# Bigger houses, set further back, on wider lots; the house stands
+		# in the middle of its lot with side yards.
+		depth = rng.randf_range(.010, .016)
+		span = clampf(span * rng.randf_range(0.6, 0.85), 0.008, 0.020)
+		front += clampf(width - 0.014, 0.0, 0.016) * rng.randf_range(0.3, 0.6)
+		return Rect2(Vector2((width - span) * 0.5 + rng.randf_range(-0.15, 0.15) * (width - span), front), Vector2(span, minf(depth, deep - front - rear)))
 	elif profile == Character.COURTYARD and zone in ["Residential", "Mixed"]:
 		depth = deep - front - rear
 	elif zone == "Industry":

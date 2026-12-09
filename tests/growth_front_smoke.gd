@@ -10,7 +10,7 @@ const DayCalculator = preload("res://scripts/simulation/multiscale_day_calculato
 const GrowthSteps = preload("res://scripts/simulation/growth_steps.gd")
 
 const SEED = 8752568
-const DAYS := 60
+const DAYS := 75
 
 var errors := PackedStringArray()
 
