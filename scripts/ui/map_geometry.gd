@@ -7,13 +7,29 @@ const RiverGeometry = preload("res://scripts/ui/river_geometry.gd")
 const GRID = 64
 const MAX_VERTICES = 12288
 
+## Lawn colour of the lots (yards) under buildings.
+## Alpha stays under 0.9: the map shader greys building colours above it.
+const YARD_COLOR := Color("d9e6c8", .85)
+
 static func building_parts(feature:Dictionary) -> Array:
 	var parts:Array=[]
+	var lot:PackedVector2Array=feature.get("points",PackedVector2Array())
+	if lot.size()>=3:
+		# The lot is drawn first, so yards show around the building.
+		var indices:=_local_triangulation(lot)
+		if not indices.is_empty(): parts.append({"polygon":lot,"indices":indices,"color":YARD_COLOR})
 	for polygon in feature.footprints:
-		parts.append({"polygon":polygon,"indices":Geometry2D.triangulate_polygon(polygon),"color":Color("cdd1dc",.85)})
+		parts.append({"polygon":polygon,"indices":_local_triangulation(polygon),"color":Color("cdd1dc",.85)})
 		for inset in Geometry2D.offset_polygon(polygon,-.00018):
-			parts.append({"polygon":inset,"indices":Geometry2D.triangulate_polygon(inset),"color":Color("f3f2f1",.8) if feature.constructing else feature.color})
+			parts.append({"polygon":inset,"indices":_local_triangulation(inset),"color":Color("f3f2f1",.8) if feature.constructing else feature.color})
 	return parts
+
+## Triangle indices of a polygon, found near the origin (triangulation at
+## world coordinates can fail for long thin shapes).
+static func _local_triangulation(polygon:PackedVector2Array) -> PackedInt32Array:
+	var local:=PackedVector2Array()
+	for point in polygon: local.append(point-polygon[0])
+	return Geometry2D.triangulate_polygon(local)
 
 static func bounds(points: PackedVector2Array) -> Rect2:
 	if points.is_empty():
@@ -58,7 +74,7 @@ static func index_source(source: Dictionary) -> Dictionary:
 	var pending:Array=[]
 	for feature in source.features:
 		if feature.kind!="building_inventory": continue
-		var stamp:int=hash([feature.footprints,feature.color,feature.constructing])
+		var stamp:int=hash([feature.points,feature.footprints,feature.color,feature.constructing])
 		var old:Dictionary=source.get("prepared_buildings",{}).get(feature.identity,{})
 		var entry:Dictionary={"feature":feature,"stamp":stamp,"parts":[]}
 		buildings.append(entry)

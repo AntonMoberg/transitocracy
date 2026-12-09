@@ -35,30 +35,44 @@ static func resolve(region, city_id: int, center: Vector2, street_style: String,
 	return FINE_GRAIN
 
 
-static func frontage_km(profile: String) -> float:
+## Lot width along the street. Lot widths from grid cities: 25-30 ft for row
+## houses (New York, San Francisco, Chicago), 45-65 ft for detached houses
+## (Portland, Sacramento, suburbs), about 100 ft for apartment buildings and
+## courtyard blocks, wider for industry. Homes step up with density:
+## detached houses (low), row houses (medium), apartment buildings (high).
+static func frontage_km(profile: String, density: int = 1, zone: String = "Residential") -> float:
 	match profile:
-		# Lot widths from grid cities: about 25–30 ft for row houses (New
-		# York, San Francisco, Chicago), 50 ft for detached houses (Portland,
-		# Sacramento), wider for courtyard blocks and industry.
 		COURTYARD:
 			return 0.036
-		GARDEN:
-			return 0.016
 		LARGE_PLOT:
 			return 0.075
-		_:
-			return 0.009
+	if zone != "Residential":
+		return 0.009 if profile != GARDEN else 0.016
+	if density >= 2:
+		return 0.030
+	if profile == GARDEN:
+		return 0.020 if density == 0 else 0.016
+	return 0.014 if density == 0 else 0.009
 
 
-static func margins_km(profile: String, density: int) -> Vector3:
+## Whether a lot holds a detached house with side yards.
+static func detached(profile: String, density: int, zone: String) -> bool:
+	return zone == "Residential" and (density == 0 and profile in [FINE_GRAIN, GARDEN] or density == 1 and profile == GARDEN)
+
+
+static func margins_km(profile: String, density: int, zone: String = "Residential") -> Vector3:
 	# Front, side and rear distances in kilometres.
 	match profile:
 		COURTYARD:
 			return Vector3(0.003, 0.0, 0.006)
-		GARDEN:
-			return Vector3(0.006, 0.0015, 0.008)
 		LARGE_PLOT:
 			return Vector3(0.006, 0.006, 0.010)
-		_:
-			# Row houses: shared side walls, a small front step back.
-			return Vector3(0.002 if density >= 1 else 0.003, 0.0, 0.006)
+	if detached(profile, density, zone):
+		return Vector3(0.007 if profile == GARDEN else 0.005, 0.0025 if profile == GARDEN else 0.0018, 0.008)
+	if zone == "Residential" and density >= 2:
+		# Apartment buildings: a short gap between neighbours, lawn in front.
+		return Vector3(0.005, 0.002, 0.008)
+	if profile == GARDEN:
+		return Vector3(0.006, 0.0015, 0.008)
+	# Row houses and shops: shared side walls, a small step back.
+	return Vector3(0.002 if density >= 1 else 0.003, 0.0, 0.006)

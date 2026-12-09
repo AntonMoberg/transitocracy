@@ -68,11 +68,15 @@ func _run() -> void:
 		_check(absf(straight - float(tunnel.line.length_km)) < 0.001, "metro runs straight between stations")
 		_check(tunnel.line.path_points.size() == tunnel.line.stop_points.size(), "metro path is just its stations")
 		_check(TransitNetwork.build_cost(viaduct.line) < TransitNetwork.build_cost(tunnel.line) * 0.6, "a viaduct is much cheaper than a tunnel")
-		var mixed_kinds: Array = tunnel_kinds.duplicate()
-		mixed_kinds[0] = TransitNetwork.ELEVATED
-		var mixed: Dictionary = TransitNetwork.plan_line(region, TransitNetwork.METRO, points, false, 6.0, mixed_kinds)
+		# Plan on the stations the metro keeps (close points merge), so each
+		# leg gets its own construction.
+		var stations: Array = Array(tunnel.line.stop_points)
+		var mixed_kinds: Array = []
+		for leg in range(stations.size() - 1):
+			mixed_kinds.append(TransitNetwork.ELEVATED if leg == 0 else TransitNetwork.TUNNEL)
+		var mixed: Dictionary = TransitNetwork.plan_line(region, TransitNetwork.METRO, stations, false, 6.0, mixed_kinds)
 		var split: Dictionary = TransitNetwork.metro_cost(mixed.line)
-		_check(split.elevated_km > 0.0 and split.tunnel_km > 0.0, "construction is chosen per leg")
+		_check(split.elevated_km > 0.0 and split.tunnel_km > 0.0, "construction is chosen per leg (%d stops, %s)" % [mixed.line.stop_points.size(), split])
 		var bus: Dictionary = TransitNetwork.plan_line(region, TransitNetwork.BUS, points, false, 6.0)
 		var bus_preview: Dictionary = TransitTool.predict(region, flow, bus.line)
 		var metro_preview: Dictionary = TransitTool.predict(region, flow, tunnel.line)

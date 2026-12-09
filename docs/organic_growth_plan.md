@@ -377,6 +377,15 @@ Each phase is playable on its own and ends with its tests and a screenshot tool.
   at a road instead of running on along it.
 - Each town is founded with a park: two blocks in its first district, and
   three more in its third district if it has one.
+- Lots only front block sides that have a street, never water or open land.
+  Homes step up with density: detached houses on 14-20 m lots (low), row
+  houses on 9 m lots (medium), apartment buildings on 30 m lots (high).
+- Road cuts that would leave a hole wait until the roads they join have cut
+  the area. Before this, a town's main streets never cut its districts, and
+  districts spilled across them. A road's dead end cuts on along its line.
+- Founding no longer doubles blocks for outer districts. The start town has 4
+  districts, a regional centre 4 and a market town 2.
+- The city view draws each lot's yard, trees in back yards and in parks.
 
 **Order and dependencies:** G1 comes first, because it carries most of the
 visual payoff. G2 and G3 can follow in either order. G4 needs G1 and G3. G5

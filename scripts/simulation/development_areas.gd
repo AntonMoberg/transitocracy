@@ -524,15 +524,29 @@ static func _outline(region, city_id: int, grid: Dictionary, labels: PackedInt32
 	var pieces: Array[PackedVector2Array] = [_largest(grown)]
 	var box: Rect2 = Geography._bounds(pieces[0]).grow(CELL_KM)
 	var cutters: Array[PackedVector2Array] = []
+	var near: Array = []
+	var degree: Dictionary = {}
 	for link in region.road_links:
 		if link.road_class == Roads.LOCAL or link.points.size() < 2:
 			continue
 		var link_box := Rect2(link.points[0], Vector2.ZERO)
 		for point in link.points:
 			link_box = link_box.expand(point)
-		if not link_box.intersects(box):
+		if not link_box.grow(DEAD_END_REACH_KM).intersects(box):
 			continue
-		for strip in Geometry2D.offset_polyline(link.points, 0.004, Geometry2D.JOIN_MITER, Geometry2D.END_SQUARE):
+		near.append(link)
+		for node_id in [link.from_node_id, link.to_node_id]:
+			degree[node_id] = int(degree.get(node_id, 0)) + 1
+	for link in near:
+		# A road that ends in the area (a town's arm, a spur) cuts on along
+		# its line, so the land beside it is not joined around its end.
+		var points: PackedVector2Array = link.points.duplicate()
+		if int(degree[link.from_node_id]) == 1:
+			points.insert(0, points[0] + (points[0] - points[1]).normalized() * DEAD_END_REACH_KM)
+		if int(degree[link.to_node_id]) == 1:
+			var last: int = points.size() - 1
+			points.append(points[last] + (points[last] - points[last - 1]).normalized() * DEAD_END_REACH_KM)
+		for strip in Geometry2D.offset_polyline(points, 0.004, Geometry2D.JOIN_MITER, Geometry2D.END_SQUARE):
 			cutters.append(strip)
 	for points in extra_roads:
 		for strip in Geometry2D.offset_polyline(points, 0.004, Geometry2D.JOIN_MITER, Geometry2D.END_SQUARE):
@@ -542,18 +556,34 @@ static func _outline(region, city_id: int, grid: Dictionary, labels: PackedInt32
 			continue
 		if neighborhood.street_layout.bounds.intersects(box):
 			cutters.append(neighborhood.street_layout.polygon)
-	for cutter in cutters:
-		var next: Array[PackedVector2Array] = []
-		for piece in pieces:
-			for part in Geometry2D.clip_polygons(piece, cutter):
-				if not Geometry2D.is_polygon_clockwise(part) == Geometry2D.is_polygon_clockwise(piece) and part.size() >= 3:
-					# A hole: clipping produced an inner ring. Holes are rare
-					# (a closed road loop inside the area); ignore them.
-					continue
-				next.append(part)
-		pieces = next
-		if pieces.is_empty():
-			return PackedVector2Array()
+	# A road wholly inside a piece would cut a hole. It waits until the roads
+	# it joins have cut the piece and it reaches the piece's edge (the main
+	# streets from a town's centre only cut once the others have); one that
+	# never does (a closed loop inside the area) is left out.
+	var pending: Array[PackedVector2Array] = cutters
+	var progress := true
+	while progress and not pending.is_empty():
+		progress = false
+		var waiting: Array[PackedVector2Array] = []
+		for cutter in pending:
+			var next: Array[PackedVector2Array] = []
+			var hole := false
+			for piece in pieces:
+				var parts: Array[PackedVector2Array] = Geometry2D.clip_polygons(piece, cutter)
+				for part in parts:
+					if part.size() >= 3 and Geometry2D.is_polygon_clockwise(part) != Geometry2D.is_polygon_clockwise(piece):
+						hole = true
+				if hole:
+					break
+				next.append_array(parts)
+			if hole:
+				waiting.append(cutter)
+				continue
+			progress = true
+			pieces = next
+			if pieces.is_empty():
+				return PackedVector2Array()
+		pending = waiting
 	# Keep the piece that covers most of the traced area.
 	var best := PackedVector2Array()
 	var best_overlap := 0.0
@@ -566,6 +596,8 @@ static func _outline(region, city_id: int, grid: Dictionary, labels: PackedInt32
 			best = piece
 	if best.size() < 3:
 		return best
+	# Close the slit a road's cut line leaves where it ends inside the piece.
+	best = _closed(best, 0.006)
 	best = _without_panhandles(best)
 	if best.size() < 3:
 		return best
@@ -579,6 +611,8 @@ static func _outline(region, city_id: int, grid: Dictionary, labels: PackedInt32
 ## strip beyond a road holds one row of lots at most, and a district stops at
 ## the road instead of running on along it.
 const PANHANDLE_KM = 0.04
+## How far a dead-end road's line cuts on past its end.
+const DEAD_END_REACH_KM = 0.4
 
 
 ## The polygon without its thin strips and the necks that join them: shrunk
@@ -598,6 +632,25 @@ static func _without_panhandles(polygon: PackedVector2Array) -> PackedVector2Arr
 		return polygon
 	var result := PackedVector2Array()
 	for point in kept:
+		result.append(point + anchor)
+	return result
+
+
+## The polygon grown and shrunk back by `km`: gaps narrower than twice that
+## close. Done near the origin.
+static func _closed(polygon: PackedVector2Array, km: float) -> PackedVector2Array:
+	var anchor: Vector2 = polygon[0]
+	var local := PackedVector2Array()
+	for point in polygon:
+		local.append(point - anchor)
+	var grown: Array[PackedVector2Array] = Geometry2D.offset_polygon(local, km, Geometry2D.JOIN_MITER)
+	if grown.is_empty():
+		return polygon
+	var back: PackedVector2Array = _largest(Geometry2D.offset_polygon(_largest(grown), -km, Geometry2D.JOIN_MITER))
+	if back.size() < 3:
+		return polygon
+	var result := PackedVector2Array()
+	for point in back:
 		result.append(point + anchor)
 	return result
 

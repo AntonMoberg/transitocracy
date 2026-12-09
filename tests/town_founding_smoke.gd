@@ -8,6 +8,7 @@ const RegionGenerator = preload("res://scripts/simulation/region_generator.gd")
 const RoadNetworkGenerator = preload("res://scripts/simulation/road_network_generator.gd")
 const RoadGraph = preload("res://scripts/simulation/road_graph.gd")
 const TownFounding = preload("res://scripts/world/town_founding.gd")
+const ProvinceWorld = preload("res://scripts/world/province_world.gd")
 
 var errors := PackedStringArray()
 
@@ -31,7 +32,7 @@ func _run(seed_value: int) -> void:
 		errors.append("seed %d: %s" % [seed_value, region.generation_errors])
 		return
 	var start: Dictionary = region.cities[region.start_city_id]
-	if start.neighborhood_ids.size() < 8:
+	if start.neighborhood_ids.size() < ProvinceWorld.START_DISTRICTS:
 		errors.append("seed %d: the start town has %d founding districts" % [seed_value, start.neighborhood_ids.size()])
 	var rooted: PackedByteArray = RoadGraph.neighborhoods_connected_to_start(region)
 	var counts: Array = []

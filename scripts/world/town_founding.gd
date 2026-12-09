@@ -66,7 +66,7 @@ static func found(region, city_id: int) -> Array:
 			# around what was built.
 			if _overlaps(proposal.layout.polygon, created):
 				continue
-			var layout = _design(region, city_id, proposal, frame)
+			var layout = proposal.layout
 			# One park in the town's first district and, in a town of three
 			# or more districts, a larger one in its third.
 			if created.size() == 0:
@@ -117,24 +117,6 @@ static func _choose_frame(region, city_id: int, count: int) -> Dictionary:
 		if not best.is_empty() and best.bad < 0.05:
 			break
 	return best if not best.is_empty() and best.bad < 0.6 else {}
-
-
-## The old core keeps the fine grid; districts farther out get one of the
-## longer block designs, chosen per district, so a town is not one pattern.
-static func _design(region, city_id: int, proposal: Dictionary, frame: Dictionary):
-	var center: Vector2 = region.cities[city_id].center_km
-	var middle: Vector2 = StateGeography._bounds(proposal.layout.polygon).get_center()
-	if middle.distance_to(center) < float(frame.half) * 0.75:
-		return proposal.layout
-	var rng := RandomNumberGenerator.new()
-	rng.seed = hash("%d:district-design:%s" % [region.generation_seed, proposal.layout.key])
-	var variant: int = rng.randi_range(0, 2)
-	if variant == 0:
-		return proposal.layout
-	var generated: Dictionary = AreaGrowth.make_layout(region, city_id, proposal.piece, variant)
-	if int(generated.frontage_id) < 0 or generated.layout.core_paths.is_empty() or generated.layout.blocks.size() < AreaGrowth.MIN_DEVELOPABLE_BLOCKS:
-		return proposal.layout
-	return generated.layout
 
 
 ## Per town, fixed: how far each edge midpoint (x, along its main street) and

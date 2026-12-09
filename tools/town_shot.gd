@@ -3,7 +3,7 @@ extends SceneTree
 ## Arguments: -- seed=N found=K (also found the K towns nearest the start
 ## town, as joining them does, and shoot each). Saves
 ## user://town_<seed>[_<city>].png. close=KM also saves a KM-wide close-up
-## of each town's first park (or centre) as user://town_<seed>_close.png.
+## of each town's first park (or centre, or at=X,Y km) as user://town_<seed>_close.png.
 
 const Fixture = preload("res://tests/ui_fixture.gd")
 const InfillSmoke = preload("res://tests/infill_growth_smoke.gd")
@@ -18,11 +18,15 @@ func _run() -> void:
 	var seed_value := 1729
 	var found := 0
 	var close := 0.0
+	var at := Vector2.INF
 	for argument in OS.get_cmdline_user_args():
 		if argument.begins_with("seed="):
 			seed_value = int(argument.substr(5))
 		elif argument.begins_with("found="):
 			found = int(argument.substr(6))
+		elif argument.begins_with("at="):
+			var parts: PackedStringArray = argument.substr(3).split(",")
+			at = Vector2(float(parts[0]), float(parts[1]))
 		elif argument.begins_with("close="):
 			close = float(argument.substr(6))
 	root.size = Vector2i(1400, 950)
@@ -65,18 +69,20 @@ func _run() -> void:
 		root.get_texture().get_image().save_png(path)
 		print("SHOT %s %s" % [main.region.cities[city_id].name, ProjectSettings.globalize_path(path)])
 		if close > 0.0:
-			var focus: Vector2 = town.get_center()
+			var focus: Vector2 = town.get_center() if at == Vector2.INF else at
 			for n in main.region.neighborhoods:
-				if n.city_id != city_id or n.street_layout == null:
+				if n.city_id != city_id or n.street_layout == null or at != Vector2.INF:
 					continue
 				for block in n.street_layout.blocks:
 					if block.get("park_kind", "") == "Municipal":
 						focus = block.polygon[0]
 						break
 			main.map_view.focus_bounds(Rect2(focus - Vector2(close, close) * 0.5, Vector2(close, close)), false)
-			await Fixture.settle_map(self, main.map_view)
-			for i in range(10):
-				await process_frame
+			# Close-up tiles are prepared on worker threads; give them time.
+			for i in range(3):
+				await Fixture.settle_map(self, main.map_view)
+				for frame in range(60):
+					await process_frame
 			await RenderingServer.frame_post_draw
 			var close_path := "user://town_%d_%d_close.png" % [seed_value, city_id]
 			root.get_texture().get_image().save_png(close_path)

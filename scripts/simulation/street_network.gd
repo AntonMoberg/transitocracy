@@ -18,6 +18,7 @@ const BUILT_REACH_KM := 0.012
 static func attach(region, neighborhood, layout, completed: bool = false, prepare_buildings: bool = true) -> void:
 	neighborhood.street_layout = layout
 	preload("res://scripts/simulation/street_names.gd").assign_layout(region.generation_seed,layout)
+	mark_fronts(region, layout)
 	if neighborhood.character_profile.is_empty():
 		neighborhood.character_profile = Character.resolve(region, neighborhood.city_id, neighborhood.position_km, layout.interior_style, neighborhood.zone_shares, neighborhood.zone_density)
 	var plan = Plan.new()
@@ -42,6 +43,19 @@ static func attach(region, neighborhood, layout, completed: bool = false, prepar
 	if region.building_model_version>0 and prepare_buildings:
 		preload("res://scripts/simulation/building_inventory.gd").rebuild(region,neighborhood)
 		plan.design_demand=maxf(1,plan.target_housing*2+plan.target_jobs)
+
+
+## Marks the sides of the layout's blocks that have a street (its own or a
+## region road beside it), so lots front only those.
+static func mark_fronts(region, layout) -> void:
+	var box: Rect2 = layout.bounds.grow(0.05)
+	var roads: Array = []
+	for link in region.road_links:
+		if link.points.size() < 2 or link.road_class == Roads.HIGHWAY:
+			continue
+		if Geography._bounds(link.points).intersects(box):
+			roads.append(link.points)
+	ParcelGeometry.mark_fronts(layout, roads)
 
 
 ## A growing district's area follows its streets (docs/organic_growth_plan.md
