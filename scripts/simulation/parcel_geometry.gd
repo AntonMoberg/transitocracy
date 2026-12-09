@@ -133,7 +133,7 @@ static func kerb_polygon(block: Dictionary) -> PackedVector2Array:
 	var counter: bool = _counter_clockwise(polygon)
 	var result: PackedVector2Array = polygon
 	for index in range(polygon.size()):
-		var half: float = (float(fronts[index]) if fronts.size() == polygon.size() else half_width_m("Local", 1)) * 0.001
+		var half: float = float(fronts[index]) * FRONT_UNIT_KM if fronts.size() == polygon.size() else half_width_m("Local", 1) * 0.001
 		if half <= 0.0:
 			continue
 		var a: Vector2 = polygon[index]
@@ -174,7 +174,7 @@ static func reserve_bands(block: Dictionary, kerb: PackedVector2Array) -> Array[
 		var reserve: float = float(reserves[index]) * 0.001
 		if fronts[index] == 0 or reserve <= 0.0:
 			continue
-		var half: float = float(fronts[index]) * 0.001
+		var half: float = float(fronts[index]) * FRONT_UNIT_KM
 		var a: Vector2 = polygon[index]
 		var b: Vector2 = polygon[(index + 1) % polygon.size()]
 		if a.distance_to(b) < 0.0005:
@@ -217,10 +217,11 @@ const FRONT_KM := 0.015
 
 
 ## Marks, per block, which sides of its polygon have a street:
-## block["fronts"][i] is the half-width in metres (kerb to centre, sidewalk
-## included) of the street along the side from vertex i, or 0 for none.
+## block["fronts"][i] is the half-width in decimetres (FRONT_UNIT_KM; centre
+## to the lots: half the carriageway, a sidewalk and its verge) of the street
+## along the side from vertex i, or 0 for none.
 ## block["reserves"][i] is the land (m) that street keeps behind its sidewalk
-## for widening (StreetCrossSection.widening): lots run to the sidewalk, houses
+## paved in front of its lots (StreetCrossSection.front): lots run to the verge, houses
 ## stand behind the reserve. Streets are the layout's open edges and `roads`
 ## ([polyline, half-width m, reserve m], such as the arterials around the
 ## district). Lots only front marked sides,
@@ -236,11 +237,11 @@ static func mark_fronts(layout, roads: Array = []) -> void:
 		var edge: Vector2 = layout.edges[edge_id]
 		lines.append(layout.edge_paths.get(edge_id, PackedVector2Array([layout.nodes[int(edge.x)], layout.nodes[int(edge.y)]])))
 		halves.append(half_width_m(layout.classes[edge_id], 1))
-		spares.append(Section.widening(layout.classes[edge_id], 1))
+		spares.append(Section.front(layout.classes[edge_id], 1))
 	for road in roads:
 		lines.append(road[0])
 		halves.append(float(road[1]))
-		spares.append(float(road[2]) if road.size() > 2 else Section.widening("Local", 1))
+		spares.append(float(road[2]) if road.size() > 2 else Section.front("Local", 1))
 	var boxes: Array[Rect2] = []
 	for points in lines:
 		boxes.append(Geography._bounds(points).grow(FRONT_KM))
@@ -272,17 +273,22 @@ static func mark_fronts(layout, roads: Array = []) -> void:
 					hits += 1
 					half = maxf(half, float(nearby_halves[line]))
 					spare = maxf(spare, float(nearby_spares[line]))
-			fronts[index] = clampi(ceili(half), 1, 255) if hits >= 2 else 0
+			fronts[index] = clampi(ceili(half * 0.001 / FRONT_UNIT_KM), 1, 255) if hits >= 2 else 0
 			reserves[index] = spare if hits >= 2 else 0.0
 		block["fronts"] = fronts
 		block["reserves"] = reserves
 		layout.blocks[block_id] = block
 
 
-## Kerb to centre line of a street, in metres: half its carriageway and
-## one sidewalk.
+## Centre line of a street to its lots, in metres: half its carriageway, one
+## sidewalk and the grass verge between the sidewalk and the lots.
 static func half_width_m(road_class: String, lanes: int) -> float:
-	return Section.carriageway(road_class, lanes) * 0.5 + Section.sidewalk(road_class)
+	return Section.carriageway(road_class, lanes) * 0.5 + Section.sidewalk(road_class) + Section.verge(road_class)
+
+
+## block["fronts"] are kept in these units (decimetres), so every street's
+## verge comes out its own width rather than rounded to a metre.
+const FRONT_UNIT_KM := 0.0001
 
 
 ## The index of a line within FRONT_KM of the point, or -1.
@@ -325,7 +331,7 @@ static func _front_street_km(block: Dictionary, polygon: PackedVector2Array, poi
 		if distance < best:
 			best = distance
 			side = index
-	return float(fronts[side]) * 0.001 if fronts[side] > 0 else -1.0
+	return float(fronts[side]) * FRONT_UNIT_KM if fronts[side] > 0 else -1.0
 
 
 

@@ -44,5 +44,20 @@ static func widening(road_class:String, lanes:int=1) -> float:
 static func sidewalk(road_class:String) -> float:
 	return 0.0 if road_class=="Highway" else 2.0
 
+
+## The paved front of the lots along a street, each side, in metres: behind
+## the sidewalk and its verge, in front of the houses. Along an arterial it is
+## the land kept for widening (at least FRONT_M), elsewhere FRONT_M.
+const FRONT_M := 2.5
+
+static func front(road_class:String, lanes:int=1) -> float:
+	if road_class=="Highway": return 0.0
+	return maxf(FRONT_M,widening(road_class,lanes))
+
+
+## A strip of grass between the sidewalk and the lots behind it.
+static func verge(road_class:String) -> float:
+	return 0.0 if road_class=="Highway" else 0.8
+
 static func exclusion(points:PackedVector2Array,road_class:String,lanes:int=1) -> Array[PackedVector2Array]:
 	return Geometry2D.offset_polyline(points,(carriageway(road_class,lanes)*.5+sidewalk(road_class)+.5)*.001,Geometry2D.JOIN_ROUND,Geometry2D.END_ROUND)

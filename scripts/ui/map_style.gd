@@ -19,8 +19,9 @@ const PLAZA = Color("e9dfcc")
 const PARKING = Color("cdd1d4")
 
 
-## Block ground between and behind the lots (a deep block's courtyard): lawn.
-const COURTYARD = Color("d8e4c9")
+## Block ground outside the lots (the grass verges along the sidewalks, a
+## deep block's courtyard): grass, greener than the yards.
+const COURTYARD = Color("c6dcb4")
 
 
 ## The ground colour of a block: courtyard lawn, park, plaza or parking.
