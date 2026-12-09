@@ -1,0 +1,260 @@
+# Organic growth plan
+
+How towns should grow and how the player should shape them, replacing district
+suggestions, countdowns and per-district zoning (decided 2026-12-09). This
+plan follows `level_views_plan.md` Phase 7 and replaces the "zoning policy
+paint" left open in its Phase 6.
+
+## 1. Goals
+
+- **The player builds the skeleton; the city fills in.** Arterials, transit and
+  a few policies are the player's levers. Local streets, lots and buildings
+  appear by themselves.
+- **Growth looks natural.** Towns spread gradually and unevenly from where
+  access is best. Edges are ragged, old cores densify, and street patterns
+  record when and where a part of town was built. Nothing appears as a
+  finished district all at once.
+- **Cause and effect are readable.** A player can tell why something grew:
+  "the tram stop made this dense", "the new arterial pulled houses out along
+  it", "the height limit kept the old town low".
+- **No manual zoning, no approval queue.** Policies are optional overlays with
+  trade-offs, not a paint-every-block chore.
+
+## 2. Today, and what changes
+
+| Today | Becomes |
+|---|---|
+| An enclosed area becomes up to 4 district proposals (`AreaGrowthPlanner`), each counts down 3 days (`InfillDirector`), then gets a full street layout and blocks at once. | Streets grow outward from existing roads, a few blocks at a time, from the best-connected edge of enclosed land (§3.2). |
+| Districts are the unit of growth, with zone shares and densities chosen per district. | Lots are the unit of building. Districts are drawn around grown streets, for statistics, the simulation and policy (§3.5). |
+| Density is set up front (`zone_density`). | Buildings start small and upgrade in place as demand and access rise (§3.4). |
+| Block variant 0–2 per district, chosen when it is founded. | The street pattern comes from terrain, the town's era and nearby roads (§3.3). |
+| Approve / pause / countdown labels on the map. | A growth-pressure overlay and faint previews of the next streets (§5). |
+| Zone shares and densities per district. | Policies: soft areas with effects and costs (§4). |
+
+**Kept:** the raster of enclosed land in `DevelopmentAreas` (it defines where
+growth may go), the town's street grid and direction field (`CityStreetPlan`,
+`StreetDirectionField`), block and lot geometry (`ParcelGeometry`,
+`BuildingInventory`), phased construction in `StreetLayout.phases` and
+`DevelopmentPlan`, town founding through growth (`TownFounding`), and the road
+tool with its guidelines.
+
+## 3. The growth model
+
+### 3.1 Land value field
+
+One value per cell of a ~50 m raster per town, recomputed when roads, stops or
+policies change, and cached like `DevelopmentAreas`:
+
+- **access:** travel time to the town centre and to jobs (from the accessibility
+  calculation), distance to an arterial, distance to a transit stop weighted by
+  service frequency;
+- **setting:** slope (flat is cheap), water and coast views, parks nearby,
+  noise next to highways and industry;
+- **momentum:** built neighbours (growth sticks to growth), and the age of the
+  surroundings.
+
+Each land use reads the field through its own weights:
+
+- **shops** want junctions, arterials and footfall at stops;
+- **offices** want stops and the centre;
+- **industry** wants highways and the harbour, and pays little for views;
+- **housing** wants quiet streets near access, and views.
+
+Policies (§4) change these weights and caps locally.
+
+### 3.2 Growth fronts: streets grow, districts don't
+
+- **Fronts:** a front is an edge of built streets that faces open, enclosed
+  land. Each day a town spends its growth budget (from demand, as
+  `NeighborhoodDynamics` computes today) on its best fronts.
+- **One step:** a step extends one or two streets by a block, or closes a loop,
+  using the town grid or the local pattern (§3.3). Lots along the new street
+  open for building.
+- **Sequence:**
+  1. A new arterial first gains lots along its frontage. This is ribbon
+     development, also along roads between towns.
+  2. Side streets then push inward from it.
+  3. Those streets link up into blocks.
+- **Pace:** an enclosed area fills over weeks of game time, from its
+  best-connected corner.
+- **Previews:** steps are planned a few ahead, so the map can show the next
+  streets as faint dashes (§5).
+- **Unenclosed land:** fronts never cross open land that isn't enclosed, so the
+  player's roads still decide where a town may spread. Ribbons along roads
+  between towns are the exception, and they stay one lot deep.
+
+### 3.3 Street patterns from terrain and era
+
+A front picks its pattern locally:
+
+| Condition | Pattern |
+|---|---|
+| Founding core, or slope above ~6% | Organic: streets follow contours and old paths, short blocks, slight bends. |
+| Flat land along a straight arterial | Grid aligned to the arterial (today's grid families). |
+| Town past a size threshold ("later era"), edge of town, hills | Loops and cul-de-sacs, larger lots. |
+| Next to industry, harbour or highway | Large blocks, wide streets. |
+| A policy area (§4) | The policy's pattern (for example, a fine grid for a financial district). |
+
+Where two patterns meet, they meet at a collector or along a block edge, never
+mid-block. Over time a town shows its history: an organic core, a gridded
+middle and looping suburbs.
+
+### 3.4 Lots and buildings densify in place
+
+- **Lots:** every lot has a use (from the land value field and policies) and a
+  building level.
+- **Levels:**
+
+  | Use | 0 | 1 | 2 | 3 | 4 |
+  |---|---|---|---|---|---|
+  | Housing | house | terraced row | small apartments | mid-rise | tower |
+  | Shops | kiosk | shop row | shopping street | — | — |
+  | Offices | — | small office | office block | office tower | — |
+
+- **Upgrades:** a lot upgrades when demand for its use is high, its land value
+  passes the level's threshold, the policy cap allows it, and the building has
+  stood long enough. Upgrades are rare per lot but steady across a town, so old
+  cores densify visibly.
+- **Change of use:** lots can change use slowly, for example housing to shops
+  along a busy arterial, or industry to housing once a harbour district goes
+  quiet. This gives redevelopment without manual rezoning.
+- **What it replaces:** today's `template(zone, density, character)` becomes
+  `template(use, level, pattern)`. Capacity, residents and jobs come from the
+  sum over lots, as they do today from buildings.
+
+### 3.5 Districts follow the streets
+
+- **How they're drawn:** after growth, districts are drawn around the streets,
+  like census tracts. A district closes when it reaches a target population or
+  area, and is split along arterials when it grows past twice that.
+- **What they're for:**
+  - Districts stay the unit of the traffic and trip simulation and of
+    statistics, so `TripFlowCalculator` and `MultiScaleTraffic` keep working.
+  - The player can still name districts, inspect them and set policies on them.
+- **Migration:** existing districts become the first tracts. Their lots and
+  buildings carry over and start densifying.
+
+## 4. Policies
+
+Policies are areas the player draws or picks, attached to a district, a radius
+around a stop, a corridor along a road, or a drawn shape. Each policy:
+
+- changes the land value weights, the allowed uses and the level caps in its
+  area;
+- has a cost or revenue effect, and a lag (it acts on future growth and
+  upgrades, not instantly);
+- has a visible trade-off in the inspector, the policy cards of Phase 9.
+
+| Policy | Area | Effect | Trade-off |
+|---|---|---|---|
+| **Height limit (max N floors)** | Any | Caps the building level; keeps an old town low. | Less housing; rents rise under demand. |
+| **High-rise allowed (up to N floors)** | Any | Raises the cap to towers where land value is high enough. | Traffic, shade; needs transit to work. |
+| **Transit-oriented development** | Radius around a stop (400–800 m) | Housing and offices upgrade faster; mixed use at ground level; parking minimums waived; fine-grain pattern. | Only pays off with frequent service; car traffic for residents is limited. |
+| **Financial district** | District or drawn area | Offices weighted strongly; office towers allowed; fine grid; professional jobs. | Empty at night; peak-hour transit load; high tax base. |
+| **Office park / business lots** | Near highways | Offices on large lots with parking; quick to fill. | Car-dependent; low density; long commutes. |
+| **Industrial zone** | Near highway, harbour, rail | Industry allowed and protected from other uses; large blocks. | Noise lowers nearby housing value; freight traffic. |
+| **Main street** | Corridor along a road | Shops at ground level along it; narrower lanes; slower traffic. | Less road capacity. |
+| **Historic preservation** | Old core | No demolition or upgrades beyond the current level; character kept; tourism. | Housing shortage; rents rise. |
+| **Low-density residential** | Any | Housing only, levels 0–1, large lots. | Sprawl; more roads per resident; poor transit economics. |
+| **Green belt / protected land** | Drawn area | No growth at all; parks or farmland. | Pushes growth elsewhere; land value rises inside the belt. |
+| **Parking cap / no parking minimums** | Any | Fewer parking lots, denser blocks, more people taking transit. | Unpopular with drivers until transit is good. |
+| **Affordable housing requirement** | Any | Some lots stay at lower rents. | Slows upgrades; lower property-tax take. |
+
+**Rules**
+- **Overlaps:** policies stack where they overlap. The stricter cap wins, and
+  weights multiply.
+- **Defaults:** with no policy, a town uses default weights and caps set by its
+  size, so it grows sensibly without any player input.
+- **Unlocks:** policies unlock through the milestones of Phase 8, starting with
+  height limit, transit-oriented development and green belt.
+
+## 5. Roads, tools and feedback
+
+- **Player-drawn roads:** arterials and highways, with the current guidelines
+  and snapping, plus collectors when the player wants to steer an area's
+  layout. Local streets are always automatic.
+- **Widen when busy:** a congested road shows a badge with a one-click "widen"
+  upgrade (a road project, as today).
+- **Junctions:** designed automatically from the classes of the roads that meet
+  (stop sign, signals, roundabout). Players can override them later.
+- **Growth pressure overlay:** a soft heatmap of land value and demand. Fronts
+  that are about to grow pulse gently.
+- **Next-street previews:** faint dashes for the next 2–3 steps of each active
+  front. They replace the "Starts in N days" countdowns.
+- **Enclosed-land highlight while drawing:** kept, but it shows the growth
+  front that the new road would open, not grid lines.
+- **"Why here?" tooltip:** shows a lot's land value broken into access,
+  setting, momentum and policy.
+
+## 6. Phases
+
+Each phase is playable on its own and ends with its tests and a screenshot tool.
+
+**G1. Street growth fronts (the prototype).**
+- Growth fronts inside enclosed land in one town. Each step extends streets by
+  a block using the existing grid families; districts are still assigned as
+  today.
+- The countdown and approval for new districts are removed; growth is driven by
+  the town's demand budget.
+- **Done when:** a drawn arterial loop fills over weeks from its best-connected
+  edge, the map shows the front advancing, and a screenshot sequence looks
+  gradual rather than stamped.
+
+**G2. Land value and growth feedback.**
+- The land value raster (§3.1), with per-use weights; fronts and lot uses read
+  it.
+- The growth-pressure overlay, next-street previews and the "Why here?" tooltip.
+- **Done when:** moving a tram stop visibly shifts where the next growth goes,
+  and the overlay explains it.
+
+**G3. Lots that densify.**
+- Building levels and upgrades in place, and slow change of use (§3.4).
+- `zone_density` and the per-district density controls are removed.
+- **Done when:** an old core goes from houses to rows to apartments over a game
+  year without player input, and capacity and simulation figures follow.
+
+**G4. Districts follow streets.**
+- Districts drawn from grown streets, as tracts (§3.5); old saves and worlds
+  migrate.
+- `AreaGrowthPlanner` proposals, `InfillDirector` and the district approval UI
+  are deleted.
+- **Done when:** traffic and trips run on tracts with no change in performance,
+  and no gameplay path mentions proposals or approvals.
+
+**G5. Policies.**
+- The policy area tool (district, stop radius, corridor, drawn shape) and the
+  first five policies: height limit, high-rise allowed, transit-oriented
+  development, financial district, green belt. Then the rest of §4.
+- **Done when:** each policy shows its effect within a game month, and the
+  inspector shows its trade-off.
+
+**G6. Patterns by terrain and era, and ribbons.**
+- Local pattern choice (§3.3) and seams between patterns.
+- Ribbon growth along roads between towns.
+- Automatic junction types.
+- **Done when:** a grown town shows an organic core, a gridded middle and looping
+  suburbs, and a road between two towns slowly gains a row of houses.
+
+**Order and dependencies:** G1 comes first, because it carries most of the
+visual payoff. G2 and G3 can follow in either order. G4 needs G1 and G3. G5
+needs G2 (policies act on the field) and is best after G4, so policies attach
+to tracts. G6 is polish on top of any of these.
+
+## 7. Risks and open questions
+
+- **Speed:** growth steps are small and frequent. Updates must touch only the
+  front that's growing: a local street extension, the lots along it, and a
+  partial land value update, never a whole area. The raster and layout code in
+  `DevelopmentAreas` and `StreetLayout` needs incremental entry points.
+- **Simulation units:** tracts must stay stable enough that trip matrices don't
+  churn. They split only at thresholds and never merge.
+- **Readability versus realism:** organic patterns must still read clearly at
+  map zoom. Keep the main grid dominant and the bends gentle.
+- **Country roads:** ribbon growth makes roads between towns valuable. Decide
+  whether the game still builds them automatically on discovery (open from
+  Phase 7).
+- **Balance:** growth speed, upgrade thresholds and policy strength need a
+  tuning pass with a sweep over seeds, as for world generation.
+- **Saves:** the save format has a version. G3 and G4 change the world model, so
+  they bump it, and older saves are refused rather than migrated, unless saves
+  matter by then.

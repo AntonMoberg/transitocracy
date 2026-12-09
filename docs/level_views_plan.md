@@ -437,7 +437,7 @@ Phases 5 and 6 do not depend on each other. Phase 6 changes how the game feels t
 - `infill_director.gd` gives each new suggestion a 3-day countdown, then starts it in the daily step when the city has demand (< 12% empty homes or jobs), funds and fewer than 2 districts under construction. Zoning lists suggestions with their status and offers Start now, Pause/Resume, Reject and Pause all growth.
 - Finding: in a generated world most towns sit inside their own arterial frame, and the regional roads around them enclose large open areas, so about a third of towns have suggestions at the start and the rest grow once the player draws a frame.
 
-**Still to do in Phase 6:** zoning policy paint (replacing per-district land-use settings as the main lever), transit accessibility raising demand and default density, and showing paused, rejected and counting-down suggestions differently on the map.
+**Still to do in Phase 6:** zoning policy paint (replacing per-district land-use settings as the main lever; superseded by policies in `organic_growth_plan.md`), transit accessibility raising demand and default density, and showing paused, rejected and counting-down suggestions differently on the map.
 
 ### Phase 7: Province world and a one-city start
 - Continentalness field, provinces on a jittered grid, the frontier ring, border constraints, river obligations (§8.1).
