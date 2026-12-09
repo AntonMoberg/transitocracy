@@ -54,6 +54,9 @@ func _run() -> void:
 			state = result.traffic_state
 			day += 1
 		main.map_view.region = region
+		if OS.get_cmdline_user_args().has("growth"):
+			main.set_info_view("Growth")
+			main.refresh_info_view()
 		main.map_view.refresh_static()
 		main.map_view.refresh_dynamic()
 		main.map_view.focus_bounds(frame.grow(0.25), false)
@@ -73,7 +76,7 @@ func _run() -> void:
 			for i in range(5):
 				await process_frame
 			await RenderingServer.frame_post_draw
-		var path := "user://growth_day_%d.png" % target
+		var path := "user://growth_%sday_%d.png" % ["view_" if OS.get_cmdline_user_args().has("growth") else "", target]
 		root.get_texture().get_image().save_png(path)
 		print("SHOT %s" % ProjectSettings.globalize_path(path))
 	quit(0)

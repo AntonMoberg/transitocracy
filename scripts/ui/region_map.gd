@@ -1112,6 +1112,7 @@ func _draw_dynamic_content(pen) -> void:
 	last_draw_stages_us["labels"] = Time.get_ticks_usec() - draw_started
 	_draw_jurisdiction_key(pen)
 	if map_mode == "Roads":
+		_draw_growth_previews(pen)
 		_draw_growth_plots(pen)
 		if road_tool != "Inspect":
 			_draw_road_nodes(pen)
@@ -1950,6 +1951,36 @@ func _draw_road_nodes(pen) -> void:
 			pen.draw_arc(position_on_screen, radius + 4.0, 0.0, TAU, 24, Color("f2d786", 0.8), 1.0, true)
 
 
+## Next-street previews (docs/organic_growth_plan.md G2): faint dashes for
+## the next two steps of each growing district, so the front's direction shows
+## before it is built.
+func _draw_growth_previews(pen) -> void:
+	var pixels_per_km: float = _map_scale() * view_zoom
+	if pixels_per_km < 60.0:
+		return
+	var screen := Rect2(Vector2.ZERO, size).grow(40.0)
+	for neighborhood in region.neighborhoods:
+		var layout = neighborhood.street_layout
+		var plan = neighborhood.development_plan
+		if layout == null or plan == null or neighborhood.initially_developed or plan.completed_phase >= layout.phase_count():
+			continue
+		var corners: PackedVector2Array = _screen_polyline(PackedVector2Array([layout.bounds.position, Vector2(layout.bounds.end.x, layout.bounds.position.y), layout.bounds.end, Vector2(layout.bounds.position.x, layout.bounds.end.y)]))
+		var box := Rect2(corners[0], Vector2.ZERO)
+		for corner in corners:
+			box = box.expand(corner)
+		if not box.intersects(screen):
+			continue
+		var next: int = plan.completed_phase + 1
+		for edge_id in range(layout.edges.size()):
+			var phase: int = layout.phases[edge_id]
+			if phase < next or phase > next + 1 or layout.closed_edges.has(edge_id):
+				continue
+			var edge: Vector2 = layout.edges[edge_id]
+			var points: PackedVector2Array = layout.edge_paths.get(edge_id, PackedVector2Array([layout.nodes[int(edge.x)], layout.nodes[int(edge.y)]]))
+			var alpha: float = 0.55 if phase <= next else 0.28
+			_draw_dashed_polyline(pen, _screen_polyline(points), Color("8c6d2c", alpha), 1.5)
+
+
 ## Where the town will grow next, in the Roads view: land enclosed by roads
 ## still under construction ("when the road opens"), and enclosed land whose
 ## district starts after a countdown. Closes the loop from drawing a road to a
@@ -2291,6 +2322,9 @@ func _paint_level_borders(pen: Node2D) -> void:
 func _paint_info_fills(pen: Node2D) -> void:
 	if info_overlay.is_empty():
 		return
+	# Growth view: the town's land value heatmap, in world units.
+	if info_overlay.has("raster"):
+		pen.draw_texture_rect(info_overlay.raster.texture, info_overlay.raster.rect, false)
 	var canvas: RID = pen.get_canvas_item()
 	for fill in info_overlay.fills:
 		var id: int = int(fill.area_id)

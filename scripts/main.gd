@@ -3196,6 +3196,14 @@ func _on_minimap_point(world_point: Vector2) -> void:
 
 func _on_area_hovered(area_id: int, screen_position: Vector2) -> void:
 	var drawing: bool = road_tool_selector.selected > 0 or not map_view.park_mode.is_empty()
+	# Growth view: "Why here?" for the land under the cursor.
+	if info_view == InfoViews.GROWTH and region != null and not drawing:
+		var city_id: int = int(map_view.info_overlay.get("city_id", -1))
+		var lines: Array = InfoViews.why_here(region, city_id, map_view._screen_to_world(screen_position)) if city_id >= 0 else []
+		if not lines.is_empty():
+			hover_card_area_id = -1
+			hover_card.show_at(screen_position, lines[0], lines[1], lines[2], lines[3])
+			return
 	if region == null or area_id < 0 or area_id == levels.area_id or drawing:
 		hover_card.hide()
 		hover_card_area_id = -1

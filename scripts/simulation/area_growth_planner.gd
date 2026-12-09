@@ -258,7 +258,7 @@ static func make_layout(region, city_id: int, piece: Dictionary, variant: int = 
 	UrbanGraph._connect_access_to_collectors(layout, int(access["near_id"]))
 	_join_collector_fragments(layout, int(access["near_id"]))
 	# Built a few blocks at a time, from the frontage inward (G1).
-	GrowthSteps.assign(layout)
+	GrowthSteps.assign(layout, func(block): return GrowthSteps.block_bonus(region, city_id, block))
 	StreetLayoutOps._build_core_paths(layout)
 	StreetLayoutOps._mark_canonical_edges(layout)
 	BorderSeams.plan(region, layout)

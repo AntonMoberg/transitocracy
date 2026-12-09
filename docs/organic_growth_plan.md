@@ -217,6 +217,20 @@ Each phase is playable on its own and ends with its tests and a screenshot tool.
 - The growth-pressure overlay, next-street previews and the "Why here?" tooltip.
 - **Done when:** moving a tram stop visibly shifts where the next growth goes,
   and the overlay explains it.
+- **Result (done):** `LandValue` keeps a 60 m raster per town, made from
+  distance transforms of arterials, highways, stops (by mode), water, parks,
+  built blocks and industry, plus distance to the centre and slope. Terrain
+  parts are cached separately, so a rebuild after a change takes about 55 ms.
+  It is used in three places: layouts rank their blocks by land value,
+  `GrowthSteps.rerank` re-orders a district's unopened steps before each one
+  opens (keeping open steps and their collector links), and towns start the
+  best-valued suggestion first. In `land_value_smoke` a tram stop raises
+  homes value from 20 to 38, and the unopened blocks near it move from
+  step 5.4 to 4.5 on average. A new info view, Growth (key 8), shows a
+  heatmap of the best value over all uses (also in the 3D city view).
+  Hovering it gives "Why here?": the value split into access, setting,
+  momentum and policy, and the best use. The Roads view draws the next two
+  steps of each growing district as dashes. Fronts don't pulse yet.
 
 **G3. Lots that densify.**
 - Building levels and upgrades in place, and slow change of use (§3.4).

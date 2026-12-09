@@ -215,6 +215,10 @@ static func advance_day(region, day_key: int, changed_city_ids: Array[int] = [])
 		elif plan.completed_phase > 0 and float(neighborhood.households + neighborhood.jobs) < capacity * 0.60:
 			plan.status = "Awaiting demand"
 			continue
+		# The front turns towards today's best land (G2).
+		# (Only unopened steps change: no road changes yet.)
+		if neighborhood.building_model_version > 0:
+			preload("res://scripts/simulation/growth_steps.gd").rerank(region, neighborhood)
 		var next_phase: int = plan.completed_phase + 1
 		var cost: int = phase_cost(neighborhood, next_phase)
 		if not region.dev_mode and plan.reserved < cost:

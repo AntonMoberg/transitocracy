@@ -1048,6 +1048,33 @@ func _build_info(overlay: Dictionary) -> Node3D:
 		color.a = 0.7
 		_ribbon(batch, circle, 6.0, INFO_LIFT + 0.05, color)
 	_add_mesh(node, batch, "info")
+	# Growth view: the land value heatmap as one textured quad.
+	if overlay.has("raster"):
+		var rect: Rect2 = overlay.raster.rect
+		var corners := [rect.position, Vector2(rect.end.x, rect.position.y), rect.end, Vector2(rect.position.x, rect.end.y)]
+		var uvs := [Vector2(0, 0), Vector2(1, 0), Vector2(1, 1), Vector2(0, 1)]
+		var vertices := PackedVector3Array()
+		var coords := PackedVector2Array()
+		for index in [0, 1, 2, 0, 2, 3]:
+			vertices.append(_v3(corners[index], INFO_LIFT))
+			coords.append(uvs[index])
+		var arrays: Array = []
+		arrays.resize(Mesh.ARRAY_MAX)
+		arrays[Mesh.ARRAY_VERTEX] = vertices
+		arrays[Mesh.ARRAY_TEX_UV] = coords
+		var mesh := ArrayMesh.new()
+		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+		var material := StandardMaterial3D.new()
+		material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		material.cull_mode = BaseMaterial3D.CULL_DISABLED
+		material.albedo_texture = overlay.raster.texture
+		material.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR
+		var quad := MeshInstance3D.new()
+		quad.mesh = mesh
+		quad.material_override = material
+		quad.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		node.add_child(quad)
 	return node
 
 

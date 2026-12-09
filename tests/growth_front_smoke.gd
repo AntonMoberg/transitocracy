@@ -81,19 +81,20 @@ func _run() -> void:
 		errors.append("The first step opened %d of %d blocks; a district must not appear at once" % [openings[0][2], layout.blocks.size()])
 	# Blocks open from the frontage inward.
 	var distance: Dictionary = GrowthSteps.node_distances(layout)
-	var first_mean: float = _mean_distance(layout, distance, 1)
-	var last_mean: float = _mean_distance(layout, distance, layout.phase_count())
-	print("Mean street distance from the frontage: first step %.2f km, last step %.2f km" % [first_mean, last_mean])
+	var third: int = maxi(1, layout.phase_count() / 3)
+	var first_mean: float = _mean_distance(layout, distance, 1, third)
+	var last_mean: float = _mean_distance(layout, distance, layout.phase_count() - third + 1, layout.phase_count())
+	print("Mean street distance from the frontage: first third of steps %.2f km, last third %.2f km" % [first_mean, last_mean])
 	if first_mean >= last_mean:
 		errors.append("Growth must start at the frontage: first step %.2f km, last %.2f km" % [first_mean, last_mean])
 	_finish(errors)
 
 
-static func _mean_distance(layout, distance: Dictionary, phase: int) -> float:
+static func _mean_distance(layout, distance: Dictionary, from_phase: int, to_phase: int) -> float:
 	var total := 0.0
 	var count := 0
 	for block in layout.blocks:
-		if int(block.phase) != phase:
+		if int(block.phase) < from_phase or int(block.phase) > to_phase:
 			continue
 		var nearest := INF
 		for node_id in block.nodes:

@@ -383,3 +383,32 @@ static func committed_share(n) -> float:
 		total+=1
 		if b.state!="Planned": committed+=1
 	return 1.0 if total==0 else float(committed)/float(total)
+
+## After a district's unopened steps are re-ranked (GrowthSteps.rerank):
+## planned buildings take the step of their block and the street they face.
+static func refresh_planned_phases(n) -> void:
+	var layout=n.street_layout
+	if layout==null: return
+	var frontage_edges:Array=[]
+	var edge_bounds:Array[Rect2]=[]
+	for edge_id in range(layout.edges.size()):
+		if layout.closed_edges.has(edge_id) or layout.grade_separated_edges.has(edge_id): continue
+		var edge:Vector2=layout.edges[edge_id]
+		var path:PackedVector2Array=layout.edge_paths.get(edge_id,PackedVector2Array([layout.nodes[int(edge.x)],layout.nodes[int(edge.y)]]))
+		frontage_edges.append({"points":path,"phase":layout.phases[edge_id]})
+		edge_bounds.append(Geography._bounds(path).grow(.05))
+	var edge_index:=BoundsIndex.new(edge_bounds)
+	for b in n.buildings:
+		if b.state!="Planned" or int(b.block_id)>=layout.blocks.size() or b.footprints.is_empty(): continue
+		var block:Dictionary=layout.blocks[b.block_id]
+		var phase:int=int(block.phase)
+		var nearest:=INF
+		var center:=Geography._bounds(b.footprints[0]).get_center()
+		for edge_id in edge_index.query(Rect2(center,Vector2.ZERO).grow(.001)):
+			var edge:Dictionary=frontage_edges[edge_id]
+			for i in range(1,edge.points.size()):
+				var distance:float=center.distance_squared_to(Geometry2D.get_closest_point_to_segment(center,edge.points[i-1],edge.points[i]))
+				if distance<nearest:
+					nearest=distance
+					phase=maxi(int(block.phase),edge.phase)
+		b.phase=phase

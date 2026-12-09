@@ -6,6 +6,8 @@ extends RefCounted
 ## for the streets, and not too many districts still under construction.
 
 
+const LandValue = preload("res://scripts/simulation/land_value.gd")
+
 const COUNTDOWN_DAYS = 0
 const MAX_ACTIVE_PER_CITY = 2
 ## A city has demand while fewer than this share of homes or jobs are empty.
@@ -107,9 +109,13 @@ static func advance_day(region, day_key: int, changed_city_ids: Array[int]) -> b
 		if _active_projects(region, city_id) >= MAX_ACTIVE_PER_CITY or not _has_demand(region, city_id):
 			continue
 		var due: Array = by_city[city_id]
+		# The best land goes first (G2): priority plus land value.
+		var worth: Dictionary = {}
+		for candidate in due:
+			worth[candidate["key"]] = float(candidate.get("priority", 0.0)) + LandValue.value_at(region, city_id, candidate["center_km"]) / 100.0
 		due.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
-			if not is_equal_approx(float(a.get("priority", 0.0)), float(b.get("priority", 0.0))):
-				return float(a.get("priority", 0.0)) > float(b.get("priority", 0.0))
+			if not is_equal_approx(float(worth[a["key"]]), float(worth[b["key"]])):
+				return float(worth[a["key"]]) > float(worth[b["key"]])
 			return String(a["key"]) < String(b["key"]))
 		for candidate in due:
 			var id: int = int(region.development_candidate_keys.get(candidate["key"], -1))
