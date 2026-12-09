@@ -504,3 +504,4 @@ The player now places predefined districts; towns no longer start districts on l
 
 - **Bulb-outs join at the corner:** each reaches back to the crossing street's lanes (`StreetDetailGeometry._bulb_back`), so the two streets' bulbs meet as one corner, rounded 1.5 m (`CORNER_M`). They cover the kerb edge to join the sidewalk, and the kerb edge (`MapStyle.KERB`) runs around their road sides.
 - **Main roads find their town across map cells:** block areas, grown 35 m, are filed under every cell they reach; and a run of a main road through town keeps its bulbs where it meets a junction despite rounding in the run's ends.
+- **Rounder, slimmer corners:** bulb-outs stand 0.7 m short of the lanes (`BULB_INSET_M`) and both streets' bulbs are cut by one 4.5 m circle at the corner (`_corner_cut`), so they meet in a single curve; the kerb edge is the grown shape less the bulb.

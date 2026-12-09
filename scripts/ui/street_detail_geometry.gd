@@ -34,8 +34,11 @@ const PAINT_M:=.12
 const PAINT_COLOR:=Color(.96,.96,.94)
 const SIDEWALK_COLOR:=preload("res://scripts/ui/map_style.gd").SIDEWALK
 const KERB_COLOR:=preload("res://scripts/ui/map_style.gd").KERB
-## A bulb-out's corner by the junction is rounded this much, in metres.
-const CORNER_M:=1.5
+## A bulb-out's corner by the junction is rounded this much, in metres
+## (with the crossing street's bulb: one curve round the street corner).
+const CORNER_M:=4.5
+## A bulb-out stands this far short of the travel lanes, in metres.
+const BULB_INSET_M:=0.7
 ## The kerb edge drawn along a street outside its kerb, in metres.
 const KERB_EDGE_M:=0.8
 
@@ -75,31 +78,28 @@ static func _markings(additions:Array,f:Dictionary,path:PackedVector2Array,ident
 			if end==0: ends=[ends[0],minf(ends[1],length_m*.5),minf(ends[2],length_m*.5+BULB_TAPER_M)]
 			else: ends=[ends[0],maxf(ends[1],length_m*.5),maxf(ends[2],length_m*.5-BULB_TAPER_M)]
 			var e:float=KERB_EDGE_M
-			# The taper's slope: how far along the kerb edge reaches past it.
-			var past:float=e*(sqrt(BULB_TAPER_M*BULB_TAPER_M+parking_m*parking_m)-BULB_TAPER_M)/parking_m
-			var tail:float=past+e*BULB_TAPER_M/parking_m
-			# The outline (along, across in m) from the sidewalk at the corner,
-			# round the rounded corner, along the lanes, down the taper.
-			var bulb:Array=[[ends[0],outer_m]]
-			bulb.append_array(_rounded(ends[0],edge_m,inward,CORNER_M))
-			bulb.append_array([[ends[1],edge_m],[ends[2],kerb_m],[ends[2],outer_m]])
-			# The kerb edge around it on the road side: out along the grown
-			# outline, back along the bulb's own.
-			var rim:Array=[[ends[0]-inward*e,outer_m]]
-			rim.append_array(_rounded(ends[0]-inward*e,edge_m-e,inward,CORNER_M+e))
-			rim.append_array([[ends[1]+inward*past,edge_m-e],[ends[2]+inward*tail,kerb_m],[ends[2],kerb_m],[ends[1],edge_m]])
-			var inner:Array=_rounded(ends[0],edge_m,inward,CORNER_M)
-			inner.reverse()
-			rim.append_array(inner)
-			rim.append([ends[0],outer_m])
-			for shape in [[rim,"kerb",KERB_COLOR,false],[bulb,"bulb",SIDEWALK_COLOR,true]]:
+			# The bulb stands BULB_INSET_M short of the lanes; its taper's slope
+			# sets how far along the kerb edge around it reaches past it.
+			var face_m:float=edge_m+BULB_INSET_M
+			var depth_m:float=kerb_m-face_m
+			var past:float=e*(sqrt(BULB_TAPER_M*BULB_TAPER_M+depth_m*depth_m)-BULB_TAPER_M)/depth_m
+			var tail:float=past+e*BULB_TAPER_M/depth_m
+			var world:=func(points:Array)->PackedVector2Array:
 				var polygon:=PackedVector2Array()
-				for corner in shape[0]:
-					polygon.append(_station_point(path,corner[0]*.001,side*corner[1]*.001))
-				if side<0.0: polygon.reverse()
-				var feature:={"identity":identity+":%s:%s:%d" % [shape[1],side,end],"kind":"block","layer":"junctions","points":polygon,"color":shape[2],"min_ppk":1000.0}
-				if shape[3]: feature["raised"]=true
-				additions.append(feature)
+				for corner in points: polygon.append(_station_point(path,corner[0]*.001,side*corner[1]*.001))
+				return polygon
+			# Square-cornered, then cut round at the corner by a circle that
+			# the crossing street's bulb is cut by too, so the two meet in one
+			# curve. The kerb edge: the same grown by its width, less the bulb.
+			var bulb:Array=_round_corner(world.call([[ends[0],outer_m],[ends[0],face_m],[ends[1],face_m],[ends[2],kerb_m],[ends[2],outer_m]]),world.call(_corner_cut(ends[0],face_m,inward,CORNER_M)))
+			var grown:Array=_round_corner(world.call([[ends[0]-inward*e,outer_m],[ends[0]-inward*e,face_m-e],[ends[1]+inward*past,face_m-e],[ends[2]+inward*tail,kerb_m],[ends[2]+inward*tail,outer_m]]),world.call(_corner_cut(ends[0],face_m,inward,CORNER_M,e)))
+			if bulb.is_empty() or grown.is_empty(): continue
+			var piece:=0
+			for rim in Geometry2D.clip_polygons(grown[0],bulb[0]):
+				if Geometry2D.is_polygon_clockwise(rim)!=Geometry2D.is_polygon_clockwise(grown[0]): continue # a hole
+				additions.append({"identity":identity+":kerb:%s:%d:%d" % [side,end,piece],"kind":"block","layer":"junctions","points":rim,"color":KERB_COLOR,"min_ppk":1000.0})
+				piece+=1
+			additions.append({"identity":identity+":bulb:%s:%d" % [side,end],"kind":"block","layer":"junctions","points":bulb[0],"color":SIDEWALK_COLOR,"raised":true,"min_ppk":1000.0})
 		if length_m<2.0*(BULB_M+BULB_TAPER_M)+STALL_M: continue
 		# Stalls between the bulbs: a T where two meet (bar along the lane
 		# edge, stem toward the kerb); the first and last stall end at the
@@ -122,28 +122,51 @@ static func _station_point(path:PackedVector2Array,station:float,offset:float) -
 	return sample.point+direction*beyond+direction.orthogonal()*offset
 
 
-## A rounded corner, as [along, across] points in metres: the corner at
-## (along, across) between a side running across the street (toward the
-## sidewalk) and one running along it (`inward`, away from the junction),
-## cut to a quarter circle of `radius`.
-static func _rounded(along:float,across:float,inward:float,radius:float) -> Array:
-	var points:Array=[]
-	for step in range(7):
-		var angle:float=PI*.5*step/6.0
-		points.append([along+inward*(radius-radius*cos(angle)),across+radius-radius*sin(angle)])
+## What a bulb-out loses at its corner (along, across in metres): the
+## corner at (along, across) between its side facing the junction and its
+## face toward the lanes (`inward`: along the street, away from the
+## junction), outside a circle of `radius` touching both; `grow` widens it
+## for the kerb edge around the bulb (the corner moved out, the circle kept).
+static func _corner_cut(along:float,across:float,inward:float,radius:float,grow:float=0.0) -> Array:
+	var a:float=along-inward*grow
+	var c:float=across-grow
+	var r:float=radius+grow
+	var far:=20.0
+	var points:Array=[[a-inward*far,c-far],[a+inward*r,c-far]]
+	for step in range(13):
+		var angle:float=PI*.5*(12-step)/12.0
+		points.append([a+inward*(r-r*cos(angle)),c+r-r*sin(angle)])
+	points.append([a-inward*far,c+r])
 	return points
 
 
+## A polygon less a corner cut (_corner_cut), as clip results (the largest
+## first).
+static func _round_corner(polygon:PackedVector2Array,cut:PackedVector2Array) -> Array:
+	var pieces:Array=Geometry2D.clip_polygons(polygon,cut)
+	pieces.sort_custom(func(x,y):return absf(_area(x))>absf(_area(y)))
+	return pieces
+
+
+static func _area(polygon:PackedVector2Array) -> float:
+	var twice:=0.0
+	for index in range(polygon.size()):
+		var p:Vector2=polygon[index]-polygon[0]
+		var q:Vector2=polygon[(index+1)%polygon.size()]-polygon[0]
+		twice+=p.x*q.y-q.x*p.y
+	return twice*.5
+
+
 ## How far back from a stretch's end at `node` its bulb-out reaches, in
-## metres: to the lanes of the street crossing it there, so both streets'
-## bulbs meet at the corner. -1 at a dead end or a bend.
+## metres: to the face of the crossing street's bulbs (BULB_INSET_M off its
+## lanes), so both streets' bulbs meet at the corner. -1 at a dead end or a bend.
 static func _bulb_back(node:Dictionary,direction:Vector2) -> float:
 	if node.get("arms",[]).size()<3: return -1.0
 	var crossing:=INF
 	for arm in node.arms:
 		if absf(Vector2(arm.direction).dot(direction))<.7: crossing=minf(crossing,arm.get("inner",arm.half))
 	if crossing==INF: return BULB_BACK_M
-	return maxf(0.0,(node.clearance-crossing)*1000.0)
+	return maxf(0.0,(node.clearance-crossing)*1000.0-BULB_INSET_M)
 
 
 ## A road feature's class: local streets are "Local", region roads carry
