@@ -8,7 +8,7 @@ const RoadDrawTool = preload("res://scripts/simulation/road_draw_tool.gd")
 const InfillSmoke = preload("res://tests/infill_growth_smoke.gd")
 const RoadProject = preload("res://scripts/simulation/road_project_data.gd")
 const Areas = preload("res://scripts/simulation/development_areas.gd")
-const Infill = preload("res://scripts/simulation/infill_director.gd")
+const Growth = preload("res://scripts/simulation/growth_director.gd")
 
 
 func _initialize() -> void:
@@ -91,8 +91,8 @@ func _initialize() -> void:
 	if not marked:
 		_fail("Land enclosed by roads under construction is not marked: %s" % [plots])
 		return
-	# Opened: the plot gives way to growth suggestions (no countdown since G1:
-	# streets grow as soon as the town has demand).
+	# Opened: the plot gives way to growth sites (the town grows into them
+	# as soon as it has demand).
 	region.road_projects.clear()
 	InfillSmoke._draw_loop(region, frame)
 	load("res://scripts/simulation/development_planner.gd").refresh_candidates(region)
@@ -101,7 +101,7 @@ func _initialize() -> void:
 		return
 	var suggested := 0
 	for candidate in region.development_candidates:
-		if candidate.has("area_piece") and frame.grow(0.1).has_point(candidate["center_km"]) and not Infill.describe(region, candidate).is_empty():
+		if candidate.has("area_piece") and frame.grow(0.1).has_point(candidate["center_km"]) and not Growth.describe(region, candidate).is_empty():
 			suggested += 1
 	if suggested == 0:
 		_fail("The opened loop offers no growth suggestion.")

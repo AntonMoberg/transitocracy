@@ -24,7 +24,6 @@ static func publish_suggestions(region, result: Dictionary) -> bool:
 	for field in result.payload: region.set(field, result.payload[field])
 	# Countdowns live on the main region, so the player's latest pause or
 	# reject decisions are kept; only new suggestions get a countdown.
-	preload("res://scripts/simulation/infill_director.gd").register_candidates(region)
 	return true
 
 func run() -> Dictionary:
@@ -38,10 +37,6 @@ func run() -> Dictionary:
 	var stamp := Planner.planning_stamp(region)
 	if request.kind == "parks_preview":
 		return {"kind":"parks_preview","serial":request.serial,"packet":load("res://scripts/simulation/municipal_parks.gd").preview(region,request.selection,request.remove)}
-	if request.kind == "prepare":
-		var id: int = int(region.development_candidate_keys.get(request.key, -1))
-		var packet := Planner.prepare_approval(region, id, request.shares, request.density)
-		return {"kind": "prepare", "key": request.key, "packet": packet}
 	var cities: Array[int] = []
 	cities.assign(request.cities)
 	Planner.refresh_candidates(region, cities)

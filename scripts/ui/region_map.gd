@@ -1907,10 +1907,6 @@ func get_road_traffic_metrics(link_index: int, link) -> Dictionary:
 const GUIDE_COLORS := {"angle": Color("85d4ff"), "extend": Color("9be7c4"), "square": Color("c7b3ff"), "grid": Color("f2d786")}
 const NODE_HINT_PX := 140.0
 const DevelopmentAreasScript = preload("res://scripts/simulation/development_areas.gd")
-const InfillDirectorScript = preload("res://scripts/simulation/infill_director.gd")
-var _growth_labels: Dictionary = {}
-var _growth_labels_day := -1
-var _growth_labels_count := -1
 const GUIDE_REACH_PX := 420.0
 
 
@@ -1982,28 +1978,13 @@ func _draw_growth_previews(pen) -> void:
 
 
 ## Where the town will grow next, in the Roads view: land enclosed by roads
-## still under construction ("when the road opens"), and enclosed land whose
-## district starts after a countdown. Closes the loop from drawing a road to a
-## new district.
+## still under construction ("when the road opens"). Once open, the next
+## streets show as previews (_draw_growth_previews).
 func _draw_growth_plots(pen) -> void:
 	var font := get_theme_default_font()
 	for plot in DevelopmentAreasScript.pending_road_plots(region, false):
 		var days: int = maxi(0, int(plot.open_day_key) - region.current_day_key)
 		_draw_plot(pen, font, plot.polygon, "Road opens in %d day%s" % [days, "" if days == 1 else "s"] if days > 0 else "Road opening", Color("f2d786"), true)
-	var labels_key: int = hash([region.development_candidates.size(), region.infill_state, region.growth_paused])
-	if _growth_labels_day != region.current_day_key or _growth_labels_count != labels_key:
-		_growth_labels_day = region.current_day_key
-		_growth_labels_count = labels_key
-		_growth_labels.clear()
-	for candidate in region.development_candidates:
-		if int(candidate["neighborhood_id"]) >= 0 or not candidate.has("area_piece") or int(candidate["frontage_link_id"]) < 0:
-			continue
-		if not _growth_labels.has(candidate["key"]):
-			_growth_labels[candidate["key"]] = InfillDirectorScript.describe(region, candidate)
-		var label: String = _growth_labels[candidate["key"]]
-		if label.is_empty() or label == "Rejected":
-			continue
-		_draw_plot(pen, font, candidate["polygon"], label, Color("e4bd70"), false)
 
 
 func _draw_plot(pen, font, polygon_km: PackedVector2Array, label: String, tint: Color, dashed: bool) -> void:
@@ -2188,8 +2169,8 @@ func _draw_zoning_legend(pen) -> void:
 	var base := Vector2(18.0, size.y - 16.0)
 	pen.draw_rect(Rect2(base - Vector2(9, 60), Vector2(440, 81)), (Color(0.04, 0.09, 0.16, 0.90) if embedded_controls_enabled else Color("f7f8f3",.97)))
 	pen.draw_string(font, base + Vector2(0, -42), "ZONING · SUGGESTED DISTRICTS", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, (Color("d7e7f1") if embedded_controls_enabled else Color("344957")))
-	pen.draw_string(font, base + Vector2(0, -17), "Amber dots or outlines = suggested · Green = approved", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, (Color("aebfd0") if embedded_controls_enabled else Color("526d75")))
-	pen.draw_string(font, base + Vector2(0, 4), "Zoom toward a city, then click a suggestion to approve", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, (Color("aebfd0") if embedded_controls_enabled else Color("526d75")))
+	pen.draw_string(font, base + Vector2(0, -17), "Amber = land the town will grow into · Green = growing", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, (Color("aebfd0") if embedded_controls_enabled else Color("526d75")))
+	pen.draw_string(font, base + Vector2(0, 4), "Zoom toward a town, then click a growth site to see why it grows", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, (Color("aebfd0") if embedded_controls_enabled else Color("526d75")))
 
 
 func _draw_zoning_candidates(pen) -> void:

@@ -106,11 +106,6 @@ func _run() -> void:
 		main._on_candidate_selected(candidate_id)
 		await Fixture.settle_map(self,map)
 		await _capture("hud_zoning")
-		main.development_controls.zoning_popup.popup_centered(Vector2i(380,0))
-		await process_frame
-		await _capture("hud_development")
-		main._dismiss_hud()
-		_check(not main.development_controls.zoning_popup.visible and hud.inspector_panel.visible,"Escape did not dismiss the zoning popup before its inspector")
 		hud.select_section("Roads")
 		await _capture("hud_roads")
 	if not failures.is_empty(): push_error("; ".join(failures))

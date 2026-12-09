@@ -41,7 +41,7 @@ func _run() -> void:
 			quit(1)
 			return
 		start = Time.get_ticks_usec()
-		var approved: Dictionary = DevelopmentPlanner.set_approval(region, candidate_id, true)
+		var approved: Dictionary = DevelopmentPlanner.start_growth(region, candidate_id)
 		var approval_ms: float = float(Time.get_ticks_usec() - start) / 1000.0
 		print("Approval breakdown: %s"%approved.get("stages_us",{}))
 		if not approved.get("ok", false):

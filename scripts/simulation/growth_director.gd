@@ -1,14 +1,13 @@
 extends RefCounted
-## Opt-out infill. Every suggestion gets a countdown when it first appears;
-## when it runs out, the city starts building it by itself unless the player
-## paused or rejected it, or paused growth altogether. A city starts a new
-## district only while it has demand (few empty homes or workplaces), money
-## for the streets, and not too many districts still under construction.
-
+## Growth director (docs/organic_growth_plan.md G4). Land enclosed by roads
+## is split into growth sites. A town with demand (few empty homes or
+## workplaces) starts growing on its best-valued site by itself, as long as
+## it has money for the streets and not too many districts still growing.
+## There is nothing to approve, pause or reject: the player steers growth
+## with roads, transit and (G5) policies.
 
 const LandValue = preload("res://scripts/simulation/land_value.gd")
 
-const COUNTDOWN_DAYS = 0
 const MAX_ACTIVE_PER_CITY = 2
 ## A city has demand while fewer than this share of homes or jobs are empty.
 const VACANCY_TRIGGER = 0.12
@@ -21,84 +20,31 @@ const NEUTRAL_DESIRABILITY = 58.0
 const DAILY_GROWTH_SHARE = 0.006
 const MIN_DAILY_GROWTH = 4.0
 
-const WAITING = "waiting"
-const PAUSED = "paused"
-const REJECTED = "rejected"
 
 
-## Give new suggestions a countdown and forget waiting ones that are gone.
-## Paused and rejected decisions are kept, so a suggestion that disappears
-## and comes back (after a road edit) keeps the player's choice.
-static func register_candidates(region) -> void:
-	var present: Dictionary = {}
-	for candidate in region.development_candidates:
-		if int(candidate["neighborhood_id"]) >= 0 or not candidate.has("area_piece"):
-			continue
-		present[candidate["key"]] = true
-		if not region.infill_state.has(candidate["key"]):
-			region.infill_state[candidate["key"]] = {"due_day": region.current_day_key + COUNTDOWN_DAYS, "status": WAITING}
-	for key in region.infill_state.keys():
-		if not present.has(key) and region.infill_state[key]["status"] == WAITING:
-			region.infill_state.erase(key)
-
-
-static func status(region, key: String) -> Dictionary:
-	return region.infill_state.get(key, {})
-
-
-static func set_status(region, key: String, value: String) -> bool:
-	if not region.infill_state.has(key) or value not in [WAITING, PAUSED, REJECTED]:
-		return false
-	var entry: Dictionary = region.infill_state[key]
-	entry["status"] = value
-	if value == WAITING:
-		entry["due_day"] = maxi(int(entry["due_day"]), region.current_day_key + 1)
-	return true
-
-
-## Start a suggestion at the next day instead of waiting out its countdown.
-static func start_soon(region, key: String) -> bool:
-	if not region.infill_state.has(key):
-		return false
-	region.infill_state[key] = {"due_day": region.current_day_key, "status": WAITING}
-	return true
-
-
-## Why a suggestion has not started yet, for the UI.
+## What a growth site is waiting for, for the UI.
 static func describe(region, candidate: Dictionary) -> String:
-	var entry: Dictionary = status(region, candidate["key"])
-	if entry.is_empty():
-		return ""
-	if entry["status"] == PAUSED:
-		return "Paused"
-	if entry["status"] == REJECTED:
-		return "Rejected"
-	if region.growth_paused:
-		return "Growth paused"
-	var days: int = int(entry["due_day"]) - region.current_day_key
-	if days > 0:
-		return "Starts in %d day%s" % [days, "" if days == 1 else "s"]
 	var city_id: int = int(candidate["city_id"])
+	if int(candidate["neighborhood_id"]) >= 0:
+		var neighborhood = region.neighborhoods[int(candidate["neighborhood_id"])]
+		return neighborhood.development_plan.status if neighborhood.development_plan != null else "Growing"
+	if int(candidate["frontage_link_id"]) < 0:
+		return "Needs a road to grow"
 	if _active_projects(region, city_id) >= MAX_ACTIVE_PER_CITY:
-		return "Queued behind districts under construction"
+		return "Grows after the districts now growing"
 	if not _has_demand(region, city_id):
 		return "Waiting for demand"
 	if not region.dev_mode and region.jurisdictions[region.city_jurisdiction_ids[city_id]].treasury < candidate["layout"].total_cost():
 		return "Waiting for funds"
-	return "Starting"
+	return "Grows next"
 
 
-## Start due suggestions. Returns true when a district was started; its city
-## is added to changed_city_ids.
-static func advance_day(region, day_key: int, changed_city_ids: Array[int]) -> bool:
-	if region.growth_paused:
-		return false
+## Start growing on the best site of each town with demand. Returns true
+## when a district was started; its city is added to changed_city_ids.
+static func advance_day(region, _day_key: int, changed_city_ids: Array[int]) -> bool:
 	var by_city: Dictionary = {}
 	for candidate in region.development_candidates:
-		if int(candidate["neighborhood_id"]) >= 0 or not candidate.has("area_piece"):
-			continue
-		var entry: Dictionary = status(region, candidate["key"])
-		if entry.is_empty() or entry["status"] != WAITING or int(entry["due_day"]) > day_key:
+		if int(candidate["neighborhood_id"]) >= 0 or not candidate.has("area_piece") or int(candidate["frontage_link_id"]) < 0:
 			continue
 		var city_id: int = int(candidate["city_id"])
 		if not by_city.has(city_id):
@@ -121,7 +67,7 @@ static func advance_day(region, day_key: int, changed_city_ids: Array[int]) -> b
 			var id: int = int(region.development_candidate_keys.get(candidate["key"], -1))
 			if id < 0:
 				continue
-			var outcome: Dictionary = load("res://scripts/simulation/development_planner.gd").set_approval(region, id, true)
+			var outcome: Dictionary = load("res://scripts/simulation/development_planner.gd").start_growth(region, id)
 			if outcome.get("ok", false):
 				started = true
 				if not changed_city_ids.has(city_id):
@@ -143,7 +89,7 @@ static func growth_budgets(region) -> Dictionary:
 		weighted[neighborhood.city_id] = float(weighted.get(neighborhood.city_id, 0.0)) + neighborhood.desirability * float(neighborhood.households)
 	var budgets: Dictionary = {}
 	for city_id in households:
-		if region.growth_paused or not _has_demand(region, city_id):
+		if not _has_demand(region, city_id):
 			continue
 		var count: int = int(households[city_id])
 		var pull: float = maxf(0.0, (float(weighted[city_id]) / maxf(1.0, float(count)) - NEUTRAL_DESIRABILITY) / NEUTRAL_DESIRABILITY)

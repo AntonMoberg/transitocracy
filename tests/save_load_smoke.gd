@@ -61,14 +61,6 @@ func _run() -> void:
 	_same("road links", region.road_links.map(func(link): return link.id), after.road_links.map(func(link): return link.id))
 	_same("road nodes", region.road_nodes.size(), after.road_nodes.size())
 	_same("next road link id", region.next_road_link_id, after.next_road_link_id)
-	_same("infill state", region.infill_state, after.infill_state)
-	if region.infill_state != after.infill_state:
-		for key in region.infill_state:
-			if region.infill_state[key] != after.infill_state.get(key):
-				print("  infill %s: %s vs %s" % [key, region.infill_state[key], after.infill_state.get(key)])
-		for key in after.infill_state:
-			if not region.infill_state.has(key):
-				print("  infill %s only after: %s" % [key, after.infill_state[key]])
 	_same("day", region.current_day_key, after.current_day_key)
 	_same("clock", built.clock.unix_seconds, loaded.clock.unix_seconds)
 	for index in range(mini(region.neighborhoods.size(), after.neighborhoods.size())):

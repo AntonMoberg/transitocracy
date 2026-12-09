@@ -53,7 +53,7 @@ func _run() -> void:
 		var candidate: Dictionary = main.region.development_candidates[candidate_id]
 		var city = main.region.jurisdictions[main.region.city_jurisdiction_ids[candidate["city_id"]]]
 		city.treasury = -200.0
-		var approval: Dictionary = DevelopmentPlanner.set_approval(main.region, candidate_id, true)
+		var approval: Dictionary = DevelopmentPlanner.start_growth(main.region, candidate_id)
 		_check(approval.get("ok", false), "Dev Mode must approve development with an empty city treasury.")
 		if approval.get("ok", false):
 			var neighborhood = main.region.neighborhoods[candidate["neighborhood_id"]]

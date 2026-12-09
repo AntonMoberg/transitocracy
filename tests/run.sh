@@ -25,7 +25,7 @@ tests=()
 if [ $# -gt 0 ]; then
 	for name in "$@"; do tests+=("${name%.gd}.gd"); done
 else
-	for path in "$ROOT"/tests/*_smoke.gd "$ROOT"/tests/*_regression.gd; do tests+=("$(basename "$path")"); done
+	for path in "$ROOT"/tests/*_smoke.gd "$ROOT"/tests/*_regression.gd; do [ -e "$path" ] && tests+=("$(basename "$path")"); done
 fi
 
 stop_test() {

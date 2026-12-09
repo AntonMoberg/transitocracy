@@ -172,7 +172,11 @@ static func _decode(value, objects: Dictionary):
 
 
 ## Typed containers keep their declared type: assign into them.
+## Fields a newer version removed (e.g. the growth approval state, G4) are
+## skipped, so older saves still load.
 static func _assign(object, property: String, value) -> void:
+	if not property in object:
+		return
 	var current = object.get(property)
 	if current is Array and value is Array and current.is_typed():
 		current.assign(value)

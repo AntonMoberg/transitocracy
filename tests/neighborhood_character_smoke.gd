@@ -46,7 +46,7 @@ func _run() -> void:
 		if region.development_candidate_keys.has(key):
 			candidate_id = region.development_candidate_keys[key]
 			_check(region.development_candidates[candidate_id]["character_profile"] == Character.COURTYARD, "character override must survive candidate refresh")
-			var approval: Dictionary = Planner.set_approval(region, candidate_id, true)
+			var approval: Dictionary = Planner.start_growth(region, candidate_id)
 			_check(approval.get("ok", false), "character district should approve")
 			if approval.get("ok", false):
 				var neighborhood_id: int = region.development_candidates[candidate_id]["neighborhood_id"]

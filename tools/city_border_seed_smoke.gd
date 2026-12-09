@@ -44,7 +44,7 @@ func _run() -> void:
 		return
 	var seam_key: String = seam["key"]
 	region.dev_mode = true
-	if not DevelopmentPlanner.set_approval(region, first_id, true).get("ok", false):
+	if not DevelopmentPlanner.start_growth(region, first_id).get("ok", false):
 		_fail("The first border district could not be approved.")
 		return
 	var first_neighborhood_id: int = region.development_candidates[first_id]["neighborhood_id"]

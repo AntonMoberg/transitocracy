@@ -260,6 +260,26 @@ Each phase is playable on its own and ends with its tests and a screenshot tool.
   are deleted.
 - **Done when:** traffic and trips run on tracts with no change in performance,
   and no gameplay path mentions proposals or approvals.
+- **Result (done, except tract splitting):** `InfillDirector` is now
+  `GrowthDirector`. It has no countdowns or statuses: a town with demand grows
+  into its best-valued site through `DevelopmentPlanner.start_growth`.
+  Removed:
+  - the approval UI (district controls, approve/withdraw, start now, pause,
+    reject, pause all growth);
+  - the preparation job behind it and the "approval" edit kinds;
+  - budget allocation, zoning queues, `infill_state` and `growth_paused`.
+
+  The Zoning view is now read-only. It lists growth sites with what each is
+  waiting for. Selecting one shows its land value and the reason it grows,
+  and the Roads view shows next-street previews instead of labels. Old saves
+  still load: fields that no longer exist are skipped. A district's area
+  already follows its opened blocks (G1), and growth sites are split along
+  arterials by `DevelopmentAreas`. **Not done:** splitting a grown district
+  into new tracts once it passes twice a target population. That changes
+  the number of districts, which every traffic array depends on, so it is
+  left for a separate change. Tests that only exercised approval
+  (`zoning_ui_smoke`, `zoning_camera_smoke`, `zoning_approval_regression`)
+  were deleted.
 
 **G5. Policies.**
 - The policy area tool (district, stop radius, corridor, drawn shape) and the

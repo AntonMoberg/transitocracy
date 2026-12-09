@@ -1,11 +1,11 @@
 extends SceneTree
 ## Draw an arterial loop beside a town: the enclosed land becomes a
-## development area, its pieces are suggested with a countdown, and the city
-## starts building one by itself once the countdown runs out (unless paused).
+## development area split into growth sites, and the town starts growing on
+## one by itself the next day it has demand (GrowthDirector, G4).
 
 const Setup = preload("res://scripts/simulation/region_setup.gd")
 const Planner = preload("res://scripts/simulation/development_planner.gd")
-const Infill = preload("res://scripts/simulation/infill_director.gd")
+const Growth = preload("res://scripts/simulation/growth_director.gd")
 const Areas = preload("res://scripts/simulation/development_areas.gd")
 const RoadPlanner = preload("res://scripts/simulation/road_planner.gd")
 const RoadNode = preload("res://scripts/simulation/road_node_data.gd")
@@ -51,65 +51,43 @@ func _run() -> void:
 			inside.append(candidate)
 	if inside.is_empty():
 		return _fail("No district was suggested inside the new frame")
-	var key: String = inside[0]["key"]
-	var entry: Dictionary = Infill.status(region, key)
-	if entry.get("status", "") != Infill.WAITING or int(entry["due_day"]) != region.current_day_key + Infill.COUNTDOWN_DAYS:
-		return _fail("A new suggestion must wait %d days: %s" % [Infill.COUNTDOWN_DAYS, entry])
-	print("Suggested inside the frame: %d piece(s); first: %s" % [inside.size(), Infill.describe(region, inside[0])])
-	# Make room for demand and money, so only the countdown decides.
+	print("Growth sites inside the frame: %d; first: %s" % [inside.size(), Growth.describe(region, inside[0])])
+	# Make room for demand and money.
 	_fill_city(region, city)
 	var world = region
 	region = Snapshot.copy_region(world)
 	region.dev_mode = true
 	var today: int = region.current_day_key
 	var before: int = region.neighborhoods.size()
-	# Paused growth starts nothing, even when due.
-	region.growth_paused = true
-	if Infill.advance_day(region, today + Infill.COUNTDOWN_DAYS, []):
-		return _fail("Growth started while paused")
-	region.growth_paused = false
-	if Infill.advance_day(region, today + Infill.COUNTDOWN_DAYS - 1, []):
-		return _fail("A district started before its countdown ran out")
-	# A paused suggestion is skipped; the others may start.
-	Infill.set_status(region, key, Infill.PAUSED)
 	var changed: Array[int] = []
-	Infill.advance_day(region, today + Infill.COUNTDOWN_DAYS, changed)
-	for neighborhood in region.neighborhoods.slice(before):
-		if region.jurisdictions[neighborhood.jurisdiction_id].polygon_km == inside[0]["polygon"]:
-			return _fail("A paused suggestion was built")
-	Infill.set_status(region, key, Infill.WAITING)
-	Infill.start_soon(region, key)
-	region.current_day_key = today + Infill.COUNTDOWN_DAYS
-	var started := false
-	for day in range(1, 8):
+	if not Growth.advance_day(region, today + 1, changed) or region.neighborhoods.size() <= before:
+		return _fail("No district started the next day with demand")
+	Planner.refresh_candidates(region, changed)
+	for day in range(2, 8):
 		changed.clear()
-		if Infill.advance_day(region, today + Infill.COUNTDOWN_DAYS + day, changed):
-			started = true
+		if Growth.advance_day(region, today + day, changed):
 			Planner.refresh_candidates(region, changed)
-	if not started or region.neighborhoods.size() <= before:
-		return _fail("No district started after its countdown")
 	# Other suggestions in town may start too; one must be the framed land.
 	var district = null
 	for candidate in region.neighborhoods.slice(before):
 		if frame.grow(0.1).has_point(candidate.position_km):
 			district = candidate
-	if district == null or not district.development_approved or district.development_plan == null:
-		return _fail("The started district is not an approved project inside the frame")
-	if Infill._active_projects(region, city) > Infill.MAX_ACTIVE_PER_CITY:
+	if district == null or district.development_plan == null:
+		return _fail("The started district is not a growing district inside the frame")
+	if Growth._active_projects(region, city) > Growth.MAX_ACTIVE_PER_CITY:
 		return _fail("More districts under construction than allowed")
 	print("Started %d district(s) inside the frame" % (region.neighborhoods.size() - before))
-	# The daily simulation step starts due districts by itself.
-	Infill.start_soon(world, key)
+	# The daily simulation step starts growth by itself.
 	world.dev_mode = true
 	var count: int = world.neighborhoods.size()
 	var day_result: Dictionary = DayCalculator.advance_day(world, world.current_day_key + 1, built["flow"], built["traffic_state"])
 	world = day_result.get("region", world)
 	if world.neighborhoods.size() <= count:
-		return _fail("The daily step did not start the due district")
+		return _fail("The daily step did not start growing")
 	if not world.validation_errors().is_empty():
 		return _fail("The region is invalid after a simulated day: %s" % world.validation_errors())
 	print("The daily step started %d district(s)" % (world.neighborhoods.size() - count))
-	print("Enclosed land is suggested, counts down, and is built unless paused.")
+	print("Enclosed land becomes growth sites, and the town grows into them by itself.")
 	quit(0)
 
 

@@ -57,9 +57,6 @@ var development_candidate_city_ids: Dictionary = {}
 # Terrain masks for development-area analysis, keyed by city and window.
 # Entries are never mutated after they are stored, so copies share them.
 var development_area_cache: Dictionary = {}
-# Opt-out infill: per suggestion key, {"due_day", "status"} where status is
-# "waiting", "paused" or "rejected". growth_paused stops all infill.
-var infill_state: Dictionary = {}
 ## Per city: "Joined" (the player's), "Discovered" (visible and simulated,
 ## locked) or "Hidden" (a site only). See scripts/world/city_unlocks.gd.
 var city_status: Array = []
@@ -71,7 +68,6 @@ var revealed_bounds := Rect2()
 ## Province world (scripts/world/province_world.gd): generated provinces,
 ## Vector2i grid -> {"county_id", "region_id"} (indices, -1 for sea).
 var provinces: Dictionary = {}
-var growth_paused: bool = false
 var urban_route_cache: Dictionary = {}
 var urban_route_revision: int = -1
 var street_spatial_cache: Dictionary = {}

@@ -20,7 +20,7 @@ func _run() -> void:
 		if int(candidate["neighborhood_id"]) < 0 and int(candidate["frontage_link_id"]) >= 0:
 			candidate_id = int(candidate["id"])
 			break
-	if candidate_id < 0 or not DevelopmentPlanner.set_approval(region, candidate_id, true).get("ok", false):
+	if candidate_id < 0 or not DevelopmentPlanner.start_growth(region, candidate_id).get("ok", false):
 		_fail("Fixture district could not be approved.")
 		return
 	var city_id: int = int(region.development_candidates[candidate_id]["city_id"])

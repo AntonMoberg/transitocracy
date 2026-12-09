@@ -24,9 +24,9 @@ const CompactHourPrecompute = preload("res://scripts/simulation/compact_hour_pre
 const RegionSetup = preload("res://scripts/simulation/region_setup.gd")
 const RoadRebuild = preload("res://scripts/simulation/road_rebuild.gd")
 const DevelopmentPlanner = preload("res://scripts/simulation/development_planner.gd")
-const InfillDirector = preload("res://scripts/simulation/infill_director.gd")
+const GrowthDirector = preload("res://scripts/simulation/growth_director.gd")
+const LandValue = preload("res://scripts/simulation/land_value.gd")
 const DevelopmentBudget = preload("res://scripts/simulation/development_budget.gd")
-const DevelopmentControls = preload("res://scripts/ui/development_controls.gd")
 const RoadTrafficSummary = preload("res://scripts/simulation/road_traffic_summary.gd")
 const RoadRouteBuilder = preload("res://scripts/simulation/road_route_builder.gd")
 const RoadDrawTool = preload("res://scripts/simulation/road_draw_tool.gd")
@@ -154,10 +154,6 @@ var park_preview_serial:=0
 var park_status:Label
 var park_apply:Button
 var park_tool_selector:OptionButton
-var development_prepared: Dictionary = {}
-var development_preparation_request: Dictionary = {}
-var development_waiting_approval: Dictionary = {}
-var approving_keys: Dictionary = {}
 var last_road_rebuild_publish_us:int=0
 var last_road_rebuild_stages_us:Dictionary={}
 var discard_road_rebuild: bool = false
@@ -191,10 +187,6 @@ var suppress_urban_policy_input: bool = false
 var review_queue: ItemList
 var review_queue_label: Label
 var review_queue_keys: Array[String] = []
-var review_approve_button: Button
-var review_pause_button: Button
-var review_reject_button: Button
-var growth_pause_toggle: CheckButton
 var road_tool_selector: OptionButton
 var road_draw_selector: OptionButton
 var road_snap_toggle: CheckBox
@@ -207,7 +199,7 @@ var inspector_notice := ""
 var save_path: String = SaveGame.DEFAULT_PATH
 var road_build_button: Button
 var road_cancel_button: Button
-var zoning_tool_message: String = "Amber dots mark suggested districts. Zoom in and click one to review and approve it."
+var zoning_tool_message: String = "Land enclosed by roads grows by itself, best land first. Click a growth site to see why."
 var toll_forward_input: SpinBox
 var toll_reverse_input: SpinBox
 var toll_label: Label
@@ -219,9 +211,7 @@ var selected_road_link_id: int = -1
 var selected_candidate_id: int = -1
 var selected_candidate_key: String = ""
 var zoning_controls: VBoxContainer
-var zoning_button: Button
 var zoning_status_label: Label
-var development_controls
 var last_process_us: int = 0
 var last_handoff_us: int = 0
 var last_advance_us: int = 0
@@ -743,37 +733,17 @@ func _build_interface() -> void:
 	zoning_controls = VBoxContainer.new()
 	zoning_controls.visible = false
 	inspector_controls.add_child(zoning_controls)
-	zoning_button = Button.new()
-	zoning_button.pressed.connect(_on_zoning_pressed)
-	zoning_controls.add_child(zoning_button)
 	zoning_status_label = Label.new()
 	zoning_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	zoning_status_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	zoning_controls.add_child(zoning_status_label)
-	development_controls = DevelopmentControls.new()
-	development_controls.visible = false
-	development_controls.allocation_requested.connect(_on_development_allocation)
-	development_controls.zoning_requested.connect(_on_development_zoning)
-	development_controls.design_requested.connect(_on_development_design)
-	development_controls.character_requested.connect(_on_development_character)
-	development_controls.preparation_requested.connect(func() -> void:
-		if region != null and selected_candidate_id >= 0:
-			_request_development_preparation(region.development_candidates[selected_candidate_id]))
-	inspector_controls.add_child(development_controls)
-	zoning_controls.visibility_changed.connect(func() -> void: development_controls.visible = zoning_controls.visible)
 	_build_park_controls()
 	review_queue_label = Label.new()
 	review_queue_label.text = "GROWTH · land enclosed by roads fills in by itself"
 	review_queue_label.visible = false
 	hud.slots.Zoning.add_child(review_queue_label)
 	review_queue_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	growth_pause_toggle = CheckButton.new()
-	growth_pause_toggle.text = "Pause all growth"
-	growth_pause_toggle.visible = false
-	growth_pause_toggle.toggled.connect(_on_growth_pause_toggled)
-	hud.slots.Zoning.add_child(growth_pause_toggle)
 	review_queue = ItemList.new()
-	review_queue.select_mode = ItemList.SELECT_MULTI
 	review_queue.custom_minimum_size.y = 112
 	review_queue.visible = false
 	review_queue.item_activated.connect(func(index: int) -> void:
@@ -781,28 +751,7 @@ func _build_interface() -> void:
 			var candidate_id: int = int(region.development_candidate_keys.get(review_queue_keys[index], -1))
 			if candidate_id >= 0:
 				_on_candidate_selected(candidate_id))
-	review_queue.multi_selected.connect(func(_index: int, _selected: bool) -> void: _update_review_buttons())
 	hud.slots.Zoning.add_child(review_queue)
-	var review_buttons := HBoxContainer.new()
-	hud.slots.Zoning.add_child(review_buttons)
-	review_approve_button = Button.new()
-	review_approve_button.text = "Start now"
-	review_approve_button.tooltip_text = "Start building the selected districts today instead of waiting for their countdown."
-	review_approve_button.visible = false
-	review_approve_button.pressed.connect(_approve_review_selection)
-	review_buttons.add_child(review_approve_button)
-	review_pause_button = Button.new()
-	review_pause_button.text = "Pause"
-	review_pause_button.tooltip_text = "Keep the selected districts from starting until you resume them."
-	review_pause_button.visible = false
-	review_pause_button.pressed.connect(func() -> void: _set_review_status(InfillDirector.PAUSED))
-	review_buttons.add_child(review_pause_button)
-	review_reject_button = Button.new()
-	review_reject_button.text = "Reject"
-	review_reject_button.tooltip_text = "Never build the selected districts. Select a rejected one and press Resume to undo."
-	review_reject_button.visible = false
-	review_reject_button.pressed.connect(func() -> void: _set_review_status(InfillDirector.REJECTED))
-	review_buttons.add_child(review_reject_button)
 	growth_policy_controls = VBoxContainer.new()
 	growth_policy_controls.visible = false
 	inspector_controls.add_child(growth_policy_controls)
@@ -914,7 +863,7 @@ func _build_hud_map_controls() -> void:
 	hud.slots.Statistics.add_child(hud.trips_toggle)
 	hud.slots.Statistics.move_child(hud.trips_toggle,2)
 	var zoning_hint := Label.new()
-	zoning_hint.text = "Amber: proposed · Green: approved. Select a district to review its plan."
+	zoning_hint.text = "Amber: land the town will grow into · Green: growing. Select one to see why."
 	zoning_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	hud.slots.Zoning.add_child(zoning_hint)
 	hud.slots.Zoning.move_child(zoning_hint,0)
@@ -955,9 +904,7 @@ func _dismiss_hud() -> void:
 			park_tool_selector.select(0)
 			_set_park_tool(0)
 		return
-	if development_controls.zoning_popup.visible:
-		development_controls.zoning_popup.hide()
-	elif road_draw.active:
+	if road_draw.active:
 		road_draw.back()
 		road_draw_notice = ""
 		map_view.refresh_dynamic()
@@ -1418,8 +1365,6 @@ func _generate_region(seed_value: int, load_path: String = "") -> void:
 	discard_road_rebuild = road_rebuild_thread != null
 	if development_job != null: development_job.cancel()
 	development_dirty_cities.clear()
-	development_prepared.clear()
-	development_preparation_request.clear()
 	park_preparation_request.clear()
 	park_preview.clear()
 	park_preview_serial+=1
@@ -1427,8 +1372,6 @@ func _generate_region(seed_value: int, load_path: String = "") -> void:
 	if park_tool_selector!=null:
 		park_tool_selector.select(0)
 		_set_park_tool(0)
-	development_waiting_approval.clear()
-	approving_keys.clear()
 	if load_path.is_empty(): seed_input.set_value_no_signal(seed_value)
 	main_menu.set_busy(true)
 	main_menu.hide()
@@ -1633,7 +1576,6 @@ func _retire_simulation_data(payload: Dictionary) -> void:
 
 
 func _ensure_compact_hour_worker() -> void:
-	if not development_waiting_approval.is_empty(): return
 	if simulation_mode != MultiScaleTraffic.HOUR or region == null or not region.is_large_scale or traffic_state == null:
 		return
 	if traffic_state.unix_seconds >= (traffic_state.day_key + 1) * 86400:
@@ -1697,7 +1639,6 @@ func _reap_finished_data_threads() -> void:
 
 
 func _ensure_week_worker() -> void:
-	if not development_waiting_approval.is_empty(): return
 	if week_thread != null and not week_thread.is_alive():
 		week_thread.wait_to_finish()
 		week_thread = null
@@ -1761,7 +1702,6 @@ func _effective_day_rate(target_rate: float) -> float:
 
 
 func _queue_next_day(current_day_key: int) -> void:
-	if not development_waiting_approval.is_empty(): return
 	if traffic_state == null or traffic_state.unix_seconds < (current_day_key + 1) * 86400:
 		return
 	if simulation_mode == MultiScaleTraffic.DAY:
@@ -2130,7 +2070,6 @@ func _show_candidate_inspector(reset_scroll: bool = true) -> void:
 	var candidate: Dictionary = region.development_candidates[selected_candidate_id]
 	growth_policy_controls.visible = false
 	var neighborhood_id: int = candidate["neighborhood_id"]
-	var approved: bool = neighborhood_id >= 0 and region.neighborhoods[neighborhood_id].development_approved
 	var city_id: int = candidate["city_id"]
 	var center: Vector2 = candidate["center_km"]
 	var distance: float = center.distance_to(region.cities[city_id]["center_km"])
@@ -2138,22 +2077,13 @@ func _show_candidate_inspector(reset_scroll: bool = true) -> void:
 	zoning_controls.visible = true
 	state_tax_controls.visible = false
 	jurisdiction_policy_controls.visible = false
-	zoning_button.text = "Withdraw approval" if approved else "Approve development"
-	zoning_button.disabled = not approved and neighborhood_id < 0 and int(candidate["frontage_link_id"]) < 0
-	zoning_status_label.text = "Road access lost" if int(candidate["frontage_link_id"]) < 0 else "Funding and zoning update daily"
-	development_controls.show_plan(region, candidate, reset_scroll)
-	if approving_keys.has(candidate.key):
-		zoning_button.disabled = true
-		zoning_status_label.text = "Approving…"
-	_request_development_preparation(candidate)
+	zoning_status_label.text = GrowthDirector.describe(region, candidate)
 	var lines := PackedStringArray()
-	lines.append("[font_size=22][b]Connected growth proposal[/b][/font_size]")
+	lines.append("[font_size=22][b]%s[/b][/font_size]" % ("Growing district" if neighborhood_id >= 0 else "Land the town will grow into"))
 	lines.append("[color=#667d83]%s City  •  %.0f ha[/color]" % [region.get_city_name(city_id), hectares])
 	lines.append("Distance to city center: %.1f km" % distance)
-	lines.append("Zoning: %s" % ("Approved" if approved else "Awaiting approval"))
-	lines.append("Preview streets: %d segments  •  Full cost: $%d" % [candidate["layout"].edges.size(), candidate["layout"].total_cost()])
-	if candidate.has("design_variant") and not approved:
-		lines.append("Design %d of 3. Compare the street designs in the development panel before approval." % [int(candidate["design_variant"]) + 1])
+	lines.append("Land value for homes: %d / 100" % roundi(LandValue.polygon_value(region, city_id, candidate["polygon"])))
+	lines.append("Streets: %d segments  •  Full cost: $%d" % [candidate["layout"].edges.size(), candidate["layout"].total_cost()])
 	lines.append("Character: %s%s" % [candidate["character_profile"], " (Auto)" if neighborhood_id < 0 and candidate.get("character_override", "Auto") == "Auto" else ""])
 	if neighborhood_id >= 0:
 		var neighborhood = region.neighborhoods[neighborhood_id]
@@ -2179,110 +2109,13 @@ func _show_candidate_inspector(reset_scroll: bool = true) -> void:
 		for zone in RegionData.ZONE_TYPES:
 			lines.append("%s: %d%%" % [zone, defaults["shares"][zone]])
 	lines.append("")
-	lines.append("Dev Mode funds construction automatically. Paid construction finishes and existing buildings remain." if region.dev_mode else "Approval reserves city funds. Infrastructure opens in phases before residents arrive. Cancellation returns unspent funds; paid construction finishes and existing buildings remain.")
+	lines.append("The town grows here by itself when it has demand, best land first. Streets open a few blocks at a time; buildings grow taller as land gains value.")
 	var previous_scroll: float = inspector.get_v_scroll_bar().value
 	inspector.text = "\n".join(lines)
 	if reset_scroll:
 		inspector.scroll_to_line(0)
 	else:
 		inspector.get_v_scroll_bar().value = previous_scroll
-
-
-func _on_zoning_pressed() -> void:
-	if region == null or selected_candidate_id < 0:
-		return
-	var candidate: Dictionary = region.development_candidates[selected_candidate_id]
-	var neighborhood_id: int = candidate["neighborhood_id"]
-	var approved: bool = neighborhood_id >= 0 and region.neighborhoods[neighborhood_id].development_approved
-	_apply_candidate_approval(selected_candidate_id, not approved, roundi(development_controls.allocation_input.value), development_controls.shares(), development_controls.densities())
-
-
-func _on_development_design(candidate_id: int, variant: int) -> void:
-	if region == null or candidate_id != selected_candidate_id:
-		return
-	if _region_snapshot_busy():
-		deferred_region_edits.append(Callable(self, "_on_development_design").bind(candidate_id, variant))
-		return
-	if not DevelopmentPlanner.set_candidate_design(region, candidate_id, variant):
-		zoning_status_label.text = "That street design cannot connect to the existing network."
-		return
-	development_controls.show_plan(region, region.development_candidates[candidate_id], false)
-	_show_candidate_inspector(false)
-	map_view.queue_redraw()
-
-
-func _on_development_character(candidate_id: int, profile: String) -> void:
-	if region == null or candidate_id != selected_candidate_id:
-		return
-	if _region_snapshot_busy():
-		deferred_region_edits.append(Callable(self, "_on_development_character").bind(candidate_id, profile))
-		return
-	if DevelopmentPlanner.set_candidate_character(region, candidate_id, profile):
-		development_controls.show_plan(region, region.development_candidates[candidate_id], false)
-		_show_candidate_inspector(false)
-		map_view.queue_redraw()
-
-
-func _apply_candidate_approval(candidate_id: int, approved: bool, allocation: int, shares: Dictionary, density: Dictionary) -> void:
-	if region == null or candidate_id < 0 or candidate_id >= region.development_candidates.size():
-		return
-	var key: String = region.development_candidates[candidate_id].key
-	if approving_keys.has(key): return
-	if _region_snapshot_busy() or not development_waiting_approval.is_empty():
-		# Candidate indices are rebuilt after every approval. Preserve the
-		# selected district's stable key while another transaction is running.
-		zoning_button.disabled = true
-		zoning_status_label.text = "Approving…" if approved else "Withdrawing approval…"
-		deferred_region_edits.append(Callable(self, "_apply_candidate_approval_key").bind(String(region.development_candidates[candidate_id].key), approved, allocation, shares.duplicate(), density.duplicate()))
-		return
-	var candidate: Dictionary = region.development_candidates[candidate_id]
-	var neighborhood_id: int = candidate["neighborhood_id"]
-	var current: bool = neighborhood_id >= 0 and region.neighborhoods[neighborhood_id].development_approved
-	if current == approved:
-		return
-	approving_keys[key] = true
-	zoning_button.disabled = true
-	zoning_status_label.text = "Approving…" if approved else "Withdrawing approval…"
-	_discard_pending_day()
-	var request := {"kind":"approval","candidate_id":candidate_id,"key":key,"approved":approved,"allocation":allocation,"shares":shares.duplicate(),"density":density.duplicate()}
-	if approved and development_thread != null and development_job.request.kind == "prepare" and development_job.request.key == key:
-		development_waiting_approval = request
-		return
-	request["prepared"] = development_prepared
-	if development_job != null: development_job.cancel()
-	_start_region_edit(request)
-
-
-func _apply_candidate_approval_key(key:String,approved:bool,allocation:int,shares:Dictionary,density:Dictionary) -> void:
-	_apply_candidate_approval(int(region.development_candidate_keys.get(key,-1)),approved,allocation,shares,density)
-
-
-func _on_development_allocation(neighborhood_id: int, amount: int) -> void:
-	if _region_snapshot_busy():
-		deferred_region_edits.append(Callable(self, "_on_development_allocation").bind(neighborhood_id, amount))
-		return
-	var result: Dictionary = DevelopmentBudget.allocate(region, neighborhood_id, amount)
-	if not result["ok"]:
-		zoning_status_label.text = result["reason"]
-		development_controls.editor_status_label.text = result["reason"]
-		return
-	_discard_pending_day()
-	_refresh_region_summary()
-	_queue_next_day(last_dynamics_day_key)
-	_show_candidate_inspector(false)
-
-
-func _on_development_zoning(neighborhood_id: int, shares: Dictionary, density: Dictionary) -> void:
-	if _region_snapshot_busy():
-		deferred_region_edits.append(Callable(self, "_on_development_zoning").bind(neighborhood_id, shares.duplicate(), density.duplicate()))
-		return
-	var result: Dictionary = DevelopmentBudget.queue_zoning(region, neighborhood_id, shares, density, _current_day_key())
-	if not result["ok"]:
-		zoning_status_label.text = result["reason"]
-		return
-	_discard_pending_day()
-	_queue_next_day(last_dynamics_day_key)
-	zoning_status_label.text = "Zoning applies next day"
 
 
 func _on_map_mode_selected(index: int) -> void:
@@ -2314,7 +2147,7 @@ func _on_map_mode_selected(index: int) -> void:
 		zoning_controls.visible = false
 		map_view.set_selected_candidate(-1)
 	if index == 2:
-		zoning_tool_message = "Amber dots mark suggested districts. Zoom in and click one to review and approve it."
+		zoning_tool_message = "Land enclosed by roads grows by itself, best land first. Click a growth site to see why."
 	_refresh_inspector(false)
 	_update_road_status()
 
@@ -2504,7 +2337,7 @@ func _on_road_draw_clicked(world_position: Vector2, tolerance_km: float = -1.0) 
 func _pump_road_draws() -> void:
 	if road_draw.pending.is_empty() or road_rebuild_thread != null or region == null:
 		return
-	if _region_snapshot_busy() or not development_waiting_approval.is_empty():
+	if _region_snapshot_busy():
 		return
 	_start_region_edit({"kind": "road_segments", "segments": road_draw.take_pending(), "day_key": _current_day_key()})
 
@@ -2513,7 +2346,7 @@ func _pump_road_draws() -> void:
 
 
 func _on_road_build_pressed() -> void:
-	if _region_snapshot_busy() or not development_waiting_approval.is_empty():
+	if _region_snapshot_busy():
 		deferred_region_edits.append(Callable(self, "_on_road_build_pressed"))
 		return
 	_start_region_edit({"kind":"road","preview":pending_road_preview.duplicate(true),"day_key":_current_day_key()})
@@ -2524,15 +2357,12 @@ func _start_region_edit(request:Dictionary) -> void:
 	var task:=Callable(RoadRebuild,"edit").bind(region,traffic_state,calendar_clock.unix_seconds,flow_profile,request)
 	if worker.start(task,Thread.PRIORITY_NORMAL)!=OK:
 		road_status_label.text="Could not start construction planning. Please retry."
-		approving_keys.clear()
-		zoning_button.disabled = false
 		return
 	road_rebuild_thread=worker
 	road_build_button.disabled=true
 	discard_road_rebuild=false
 	_discard_pending_day()
 	road_status_label.text="Preparing construction and road access…"
-	if request.kind in ["approval","approvals"]: zoning_status_label.text="Preparing development…"
 
 
 func _cancel_road_preview() -> void:
@@ -2639,16 +2469,13 @@ func _poll_road_rebuild() -> void:
 		discard_road_rebuild = false
 		road_draw.finish_sent()
 		return
-	approving_keys.clear()
 	if result.get("edit_kind","")=="road_segments":
 		road_draw.finish_sent()
 		var failures: Array = result.get("edit_outcome",{}).get("failures",[])
 		road_draw_notice = "" if failures.is_empty() else "%d segment%s not built: %s" % [failures.size(), "s" if failures.size() != 1 else "", failures[0].reason]
 	if result.get("edit_failed",false):
-		zoning_button.disabled = false
 		_update_road_status()
 		road_status_label.text=result.reason
-		if result.edit_kind in ["approval","approvals"]: zoning_status_label.text=result.reason
 		if result.edit_kind=="join_city" and selected_jurisdiction_id >= 0:
 			_refresh_join_button(region.jurisdictions[selected_jurisdiction_id])
 			join_city_button.text = result.reason
@@ -2658,15 +2485,12 @@ func _poll_road_rebuild() -> void:
 		return
 	if result.is_empty() or not result["errors"].is_empty():
 		push_error("Road recalculation failed.")
-		zoning_button.disabled = false
-		zoning_status_label.text = "Could not apply development. Please retry."
 		return
 	var publish_started:=Time.get_ticks_usec()
 	last_road_rebuild_stages_us=result.get("stages_us",{})
 	var old_data: Dictionary = {"region": region, "flow": flow_profile, "traffic_state": traffic_state, "traffic_profile": traffic_profile}
 	region = result["region"]
 	region.dev_mode = dev_mode_enabled
-	development_prepared.clear()
 	for city_id in result.get("refresh_cities", []):
 		if not development_dirty_cities.has(int(city_id)): development_dirty_cities.append(int(city_id))
 	flow_profile = result["flow"]
@@ -2685,7 +2509,7 @@ func _poll_road_rebuild() -> void:
 			selected_road_link_id=-1
 			map_view.set_selected_road_link(-1)
 	var edit_kind: String = result.get("edit_kind","")
-	if edit_kind in ["road", "road_segments", "parks", "approval", "approvals", "join_city"]:
+	if edit_kind in ["road", "road_segments", "parks", "join_city"]:
 		undo_stack.push_region(_edit_label(result), old_data["region"], traffic_state.day_key)
 	if levels.area_id >= region.jurisdictions.size() or not levels.can_enter(levels.area_id) and levels.area_id != levels.home_area():
 		levels.reset()
@@ -2697,10 +2521,6 @@ func _poll_road_rebuild() -> void:
 		var found: Array = result.edit_outcome.get("discovered", [])
 		var names: Array = found.map(func(id): return region.cities[id].name)
 		inspector_notice = "Explored around %s. Discovered: %s." % [region.cities[result.edit_outcome.explored].name, ", ".join(names) if not names.is_empty() else "no new towns"]
-	if result.get("edit_kind","")=="approval": zoning_status_label.text="Development updated."
-	if result.get("edit_kind","")=="approvals":
-		zoning_tool_message="%d projects approved. %s"%[result.edit_outcome.approved,result.edit_outcome.reason]
-		zoning_status_label.text=zoning_tool_message
 	map_view.set_hour_carry_summary({})
 	map_view.set_flow_profile(flow_profile)
 	map_view.set_traffic_profile(traffic_profile)
@@ -2753,13 +2573,8 @@ func _refresh_review_queue() -> void:
 	var showing: bool = region != null and map_view.map_mode == "Zoning" and map_view.park_mode.is_empty()
 	review_queue_label.visible = showing
 	review_queue.visible = showing
-	review_approve_button.visible = showing
-	review_pause_button.visible = showing
-	review_reject_button.visible = showing
-	growth_pause_toggle.visible = showing
 	if not showing:
 		return
-	growth_pause_toggle.set_pressed_no_signal(region.growth_paused)
 	var selected_keys: Dictionary = {}
 	for index in review_queue.get_selected_items():
 		if index < review_queue_keys.size():
@@ -2777,86 +2592,10 @@ func _refresh_review_queue() -> void:
 			break
 		var key: String = candidate["key"]
 		var city_name: String = region.cities[int(candidate["city_id"])]["name"]
-		review_queue.add_item("%s · %.0f ha · $%s · %s" % [city_name, StateGeography.polygon_area(candidate["polygon"]) * 100.0, _format_count(candidate["layout"].total_cost()), InfillDirector.describe(region, candidate)])
+		review_queue.add_item("%s · %.0f ha · $%s · %s" % [city_name, StateGeography.polygon_area(candidate["polygon"]) * 100.0, _format_count(candidate["layout"].total_cost()), GrowthDirector.describe(region, candidate)])
 		review_queue_keys.append(key)
 		if selected_keys.has(key):
 			review_queue.select(review_queue_keys.size() - 1, false)
-	_update_review_buttons()
-
-
-func _selected_review_keys() -> Array[String]:
-	var keys: Array[String] = []
-	for index in review_queue.get_selected_items():
-		if index < review_queue_keys.size():
-			keys.append(review_queue_keys[index])
-	return keys
-
-
-func _update_review_buttons() -> void:
-	var keys: Array[String] = _selected_review_keys()
-	review_approve_button.disabled = keys.is_empty()
-	review_reject_button.disabled = keys.is_empty()
-	review_pause_button.disabled = keys.is_empty()
-	# Pause turns into Resume when everything selected is paused or rejected.
-	var all_stopped: bool = not keys.is_empty()
-	for key in keys:
-		if InfillDirector.status(region, key).get("status", InfillDirector.WAITING) == InfillDirector.WAITING:
-			all_stopped = false
-	review_pause_button.text = "Resume" if all_stopped else "Pause"
-
-
-## Pause, resume or reject the selected suggestions. Like a policy change,
-## this restarts the next-day calculation so it cannot overwrite the choice.
-func _set_review_status(value: String) -> void:
-	if region == null:
-		return
-	var keys: Array[String] = _selected_review_keys()
-	if keys.is_empty():
-		return
-	if value == InfillDirector.PAUSED and review_pause_button.text == "Resume":
-		value = InfillDirector.WAITING
-	if _region_snapshot_busy():
-		deferred_region_edits.append(Callable(self, "_apply_review_status").bind(keys, value))
-		return
-	_apply_review_status(keys, value)
-
-
-func _apply_review_status(keys: Array[String], value: String) -> void:
-	_discard_pending_day()
-	for key in keys:
-		InfillDirector.set_status(region, key, value)
-	_refresh_review_queue()
-	map_view.queue_redraw()
-
-
-func _on_growth_pause_toggled(paused: bool) -> void:
-	if region == null or region.growth_paused == paused:
-		return
-	if _region_snapshot_busy():
-		deferred_region_edits.append(Callable(self, "_on_growth_pause_toggled").bind(paused))
-		return
-	_discard_pending_day()
-	region.growth_paused = paused
-	_refresh_review_queue()
-
-
-func _approve_review_selection() -> void:
-	if region == null:
-		return
-	var keys: Array[String] = _selected_review_keys()
-	if keys.is_empty():
-		return
-	if _region_snapshot_busy():
-		deferred_region_edits.append(Callable(self, "_approve_review_keys").bind(keys))
-		return
-	_approve_review_keys(keys)
-
-
-func _approve_review_keys(keys: Array[String]) -> void:
-	if _region_snapshot_busy() or not development_waiting_approval.is_empty():
-		deferred_region_edits.append(Callable(self, "_approve_review_keys").bind(keys))
-		return
-	_start_region_edit({"kind":"approvals","keys":keys.duplicate()})
 
 
 func _refresh_toll_controls() -> void:
@@ -2955,35 +2694,14 @@ func _format_count(value: int) -> String:
 	return digits + formatted
 
 
-func _request_development_preparation(candidate: Dictionary) -> void:
-	if int(candidate.neighborhood_id) >= 0:
-		development_preparation_request.clear()
-		return
-	var shares: Dictionary = development_controls.shares()
-	var density: Dictionary = development_controls.densities()
-	var stamp := DevelopmentPlanner.preparation_stamp(region, candidate, shares, density)
-	if development_prepared.get("stamp", -1) == stamp: return
-	if development_job != null and development_job.request.kind == "prepare" and development_job.request.get("stamp", -1) == stamp: return
-	development_preparation_request = {"kind":"prepare", "key":candidate.key, "shares":shares, "density":density, "stamp":stamp}
-
-
 func _start_development_job() -> void:
 	if region == null or development_thread != null or road_rebuild_thread != null or _region_snapshot_busy(): return
 	if generation_start_pending or generation_thread != null or generation_render_pending: return
-	if not development_waiting_approval.is_empty():
-		var approval := development_waiting_approval
-		development_waiting_approval = {}
-		approval["prepared"] = development_prepared
-		_start_region_edit(approval)
-		return
 	if not deferred_region_edits.is_empty(): return
 	var request: Dictionary
 	if not park_preparation_request.is_empty():
 		request=park_preparation_request
 		park_preparation_request={}
-	elif not development_preparation_request.is_empty():
-		request = development_preparation_request
-		development_preparation_request = {}
 	elif not development_dirty_cities.is_empty():
 		request = {"kind":"suggestions", "cities":development_dirty_cities.duplicate()}
 	else: return
@@ -3011,17 +2729,10 @@ func _poll_development_job() -> void:
 		if result.serial==park_preview_serial:
 			park_preview=result.packet
 			_show_park_preview()
-	elif result.get("kind", "") == "prepare":
-		development_prepared = result.packet
 	elif region != null and preload("res://scripts/simulation/development_job.gd").publish_suggestions(region, result):
 		development_dirty_cities.clear()
 		_refresh_inspector(false)
 		map_view.queue_redraw()
-	if not development_waiting_approval.is_empty() and not _region_snapshot_busy():
-		var request := development_waiting_approval
-		development_waiting_approval = {}
-		request["prepared"] = development_prepared
-		_start_region_edit(request)
 
 
 func _build_park_controls() -> void:
@@ -3157,7 +2868,7 @@ func _refresh_join_button(area) -> void:
 ## is not an undo step: undoing the join undoes both.
 func _explore_next() -> void:
 	# The player's own queued roads go first.
-	if region == null or road_rebuild_thread != null or not development_waiting_approval.is_empty() or not road_draw.pending.is_empty():
+	if region == null or road_rebuild_thread != null or not road_draw.pending.is_empty():
 		return
 	var city_id: int = CityUnlocks.awaiting_exploration(region)
 	if city_id >= 0:
@@ -3169,7 +2880,7 @@ func _on_join_city_pressed() -> void:
 	var city_id: int = region.city_jurisdiction_ids.find(selected_jurisdiction_id)
 	if city_id < 0 or not CityUnlocks.join_requirement(region, city_id).ok:
 		return
-	if _region_snapshot_busy() or not development_waiting_approval.is_empty():
+	if _region_snapshot_busy():
 		deferred_region_edits.append(Callable(self, "_on_join_city_pressed"))
 		return
 	join_city_button.disabled = true
@@ -3253,8 +2964,6 @@ func _edit_label(result: Dictionary) -> String:
 			return "Build %d road segment%s" % [built, "s" if built != 1 else ""]
 		"parks":
 			return "Park changes"
-		"approvals":
-			return "Approve %d projects" % int(outcome.get("approved", 0))
 	return "Development change"
 
 
