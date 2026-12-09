@@ -2033,9 +2033,12 @@ func _on_neighborhood_selected(neighborhood_id: int, reset_scroll: bool = true) 
 	text_lines.append("[color=#667d83]Rent • wealth • vacancy • tax[/color]")
 	text_lines.append("[color=#667d83]Access • local amenities[/color]")
 	text_lines.append("")
-	text_lines.append("[color=#287b88][b]ZONING · SHARE / DENSITY[/b][/color]")
+	text_lines.append("[color=#287b88][b]LAND USE · SHARE[/b][/color]")
 	for zone in RegionData.ZONE_TYPES:
-		text_lines.append("%s: %d%% / %s" % [zone, neighborhood.zone_shares[zone], RegionData.DENSITY_NAMES[neighborhood.zone_density[zone]]])
+		text_lines.append("%s: %d%%" % [zone, neighborhood.zone_shares[zone]])
+	var mix: String = _building_mix(neighborhood)
+	if not mix.is_empty():
+		text_lines.append("Buildings: %s" % mix)
 	text_lines.append("")
 	text_lines.append("[color=#287b88][b]JOBS BY SKILL[/b][/color]")
 	for skill in ["Entry", "Skilled", "Professional"]:
@@ -2163,15 +2166,18 @@ func _show_candidate_inspector(reset_scroll: bool = true) -> void:
 			lines.append("Reserved $%d • Spent $%d" % [plan.reserved, plan.spent])
 			lines.append("Remaining construction $%d" % DevelopmentBudget.remaining_cost(neighborhood))
 		lines.append("")
-		lines.append("[color=#287b88][b]CURRENT LAND USE · SHARE / DENSITY[/b][/color]")
+		lines.append("[color=#287b88][b]CURRENT LAND USE · SHARE[/b][/color]")
 		for zone in RegionData.ZONE_TYPES:
-			lines.append("%s: %d%% / %s" % [zone, neighborhood.zone_shares[zone], RegionData.DENSITY_NAMES[neighborhood.zone_density[zone]]])
+			lines.append("%s: %d%%" % [zone, neighborhood.zone_shares[zone]])
+		var mix: String = _building_mix(neighborhood)
+		if not mix.is_empty():
+			lines.append("Buildings: %s" % mix)
 	else:
 		var defaults: Dictionary = RegionGenerator.zone_defaults(region, city_id, candidate["grid"])
 		lines.append("")
-		lines.append("[color=#287b88][b]DEFAULT LAND USE · SHARE / DENSITY[/b][/color]")
+		lines.append("[color=#287b88][b]DEFAULT LAND USE · SHARE[/b][/color]")
 		for zone in RegionData.ZONE_TYPES:
-			lines.append("%s: %d%% / %s" % [zone, defaults["shares"][zone], RegionData.DENSITY_NAMES[defaults["density"][zone]]])
+			lines.append("%s: %d%%" % [zone, defaults["shares"][zone]])
 	lines.append("")
 	lines.append("Dev Mode funds construction automatically. Paid construction finishes and existing buildings remain." if region.dev_mode else "Approval reserves city funds. Infrastructure opens in phases before residents arrive. Cancellation returns unspent funds; paid construction finishes and existing buildings remain.")
 	var previous_scroll: float = inspector.get_v_scroll_bar().value
@@ -3428,6 +3434,21 @@ func _refresh_line_trace() -> void:
 func clear_flow_trace() -> void:
 	map_view.set_flow_trace({})
 	transit_tool.refresh_lines()
+
+
+## The district's buildings by kind, most common first ("812 row houses,
+## 40 apartments, 3 mid-rises"); lots grow taller by themselves (G3).
+func _building_mix(neighborhood) -> String:
+	var counts: Dictionary = {}
+	for b in neighborhood.buildings:
+		if b.state == "Complete":
+			counts[b.type] = int(counts.get(b.type, 0)) + 1
+	var kinds: Array = counts.keys()
+	kinds.sort_custom(func(a, b): return counts[a] > counts[b])
+	var parts: Array = []
+	for kind in kinds.slice(0, 4):
+		parts.append("%d %s%s" % [counts[kind], String(kind).to_lower(), "" if counts[kind] == 1 else "s"])
+	return ", ".join(parts)
 
 
 # --- Info views ---------------------------------------------------------------

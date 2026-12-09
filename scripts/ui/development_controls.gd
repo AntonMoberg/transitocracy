@@ -21,7 +21,9 @@ var character_input: OptionButton
 var allocation_input: SpinBox
 var preview_label: Label
 var zone_inputs: Dictionary = {}
-var density_inputs: Dictionary = {}
+## Starting building levels of the district's lots: set by the town from land
+## value, not by the player (docs/organic_growth_plan.md G3).
+var start_levels: Dictionary = {}
 var zoning_grid: VBoxContainer
 var zoning_popup: PopupPanel
 var editor_status_label: Label
@@ -54,7 +56,7 @@ func _ready() -> void:
 		allocation_row.add_child(button)
 		allocation_buttons.append(button)
 	var expand := Button.new()
-	expand.text = "Budget, land use and density…"
+	expand.text = "Budget and land use…"
 	expand.pressed.connect(func() -> void: zoning_popup.popup_centered(Vector2i(360, 0)))
 	add_child(expand)
 	zoning_popup = PopupPanel.new()
@@ -75,7 +77,7 @@ func _ready() -> void:
 	zoning_grid = VBoxContainer.new()
 	margin.add_child(zoning_grid)
 	var heading := Label.new()
-	heading.text = "Land-use shares and density"
+	heading.text = "Land-use shares (buildings grow taller by themselves)"
 	zoning_grid.add_child(heading)
 	var style_row := HBoxContainer.new()
 	var style_label := Label.new()
@@ -104,7 +106,7 @@ func _ready() -> void:
 	zoning_grid.add_child(character_row)
 	zoning_grid.add_child(allocation_row)
 	var grid := GridContainer.new()
-	grid.columns = 3
+	grid.columns = 2
 	zoning_grid.add_child(grid)
 	for zone in ZoneTypes:
 		var zone_label := Label.new()
@@ -117,12 +119,6 @@ func _ready() -> void:
 		percentage.value_changed.connect(func(_value: float) -> void: _preview())
 		zone_inputs[zone] = percentage
 		grid.add_child(percentage)
-		var density := OptionButton.new()
-		for level in ["Low", "Medium", "High"]:
-			density.add_item(level)
-		density.item_selected.connect(func(_index: int) -> void: _preview())
-		density_inputs[zone] = density
-		grid.add_child(density)
 	apply_button = Button.new()
 	apply_button.text = "Apply zoning next day"
 	apply_button.pressed.connect(func() -> void:
@@ -183,7 +179,7 @@ func show_plan(region, candidate: Dictionary, reset: bool = true) -> void:
 		custom_allocation = false
 		for zone in ZoneTypes:
 			zone_inputs[zone].value = defaults["shares"][zone]
-			density_inputs[zone].select(defaults["density"][zone])
+		start_levels = defaults["density"].duplicate()
 		allocation_input.value = 0 if dev_mode else maxi(0, Budget.remaining_cost(neighborhood) - neighborhood.development_plan.reserved)
 		suppress_preview = false
 	_preview()
@@ -200,10 +196,7 @@ func shares() -> Dictionary:
 
 
 func densities() -> Dictionary:
-	var values: Dictionary = {}
-	for zone in ZoneTypes:
-		values[zone] = density_inputs[zone].selected
-	return values
+	return start_levels.duplicate()
 
 
 func _preview() -> void:

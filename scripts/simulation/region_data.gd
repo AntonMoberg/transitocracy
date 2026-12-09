@@ -7,7 +7,6 @@ const UrbanRouting = preload("res://scripts/simulation/urban_routing.gd")
 const RoadLand = preload("res://scripts/simulation/road_land.gd")
 
 const ZONE_TYPES = ["Residential", "Commercial", "Office", "Mixed", "Industry"]
-const DENSITY_NAMES = ["Low", "Medium", "High"]
 
 var generation_seed: int = 0
 var terrain = null

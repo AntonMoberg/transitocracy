@@ -9,6 +9,9 @@ const Buildings = preload("res://scripts/simulation/building_inventory.gd")
 # local job mix; tax, housing costs, job access and amenities affect migration.
 const JOB_MONTHLY_INCOME = {"Entry": 3000.0, "Skilled": 4300.0, "Professional": 6500.0}
 const NEUTRAL_DESIRABILITY = 58.0
+## Share of a town's growth budget for densifying built-up districts while
+## new streets are also growing (G3).
+const DENSIFY_SHARE = 0.5
 const DAILY_MIGRATION_RATE = 0.006
 const RENT_RESPONSE = 0.04
 const DAILY_DEVELOPMENT_RATE = 0.01
@@ -92,9 +95,14 @@ static func advance_day(region) -> void:
 	refresh_desirability(region)
 	var budgets: Dictionary = preload("res://scripts/simulation/infill_director.gd").growth_budgets(region)
 	var growing: Dictionary = {}
+	var built_up: Dictionary = {}
 	for neighborhood in region.neighborhoods:
-		if neighborhood.building_model_version > 0 and neighborhood.development_state != "Dormant" and neighborhood.development_approved and Buildings.has_open_plans(neighborhood):
+		if neighborhood.building_model_version <= 0 or neighborhood.development_state == "Dormant":
+			continue
+		if neighborhood.development_approved and Buildings.has_open_plans(neighborhood):
 			growing[neighborhood.city_id] = int(growing.get(neighborhood.city_id, 0)) + 1
+		elif neighborhood.development_state == "Established":
+			built_up[neighborhood.city_id] = int(built_up.get(neighborhood.city_id, 0)) + 1
 	for neighborhood in region.neighborhoods:
 		var old_households: int = neighborhood.households
 		var old_population: int = neighborhood.population
@@ -113,6 +121,12 @@ static func advance_day(region) -> void:
 		if neighborhood.building_model_version>0:
 			var allowance: float = float(budgets.get(neighborhood.city_id, 0.0)) / maxf(1.0, float(growing.get(neighborhood.city_id, 1)))
 			Buildings.advance_day(region,neighborhood,connected,allowance)
+			# Built-up districts densify with the rest of the budget (G3): half
+			# of it while new streets are growing, all of it otherwise.
+			if connected and neighborhood.development_state == "Established":
+				var share: float = DENSIFY_SHARE if growing.has(neighborhood.city_id) else 1.0
+				var upgrades: float = float(budgets.get(neighborhood.city_id, 0.0)) * share * Buildings.DENSIFY_EVERY_DAYS / maxf(1.0, float(built_up.get(neighborhood.city_id, 1)))
+				Buildings.densify(region, neighborhood, upgrades)
 		var after_tax_income: float = FiscalCalculator.after_income_tax(region, neighborhood)
 		var monthly_surplus: float = after_tax_income - float(neighborhood.monthly_rent) - FiscalCalculator.property_cost_monthly(region, neighborhood) - 0.35 * float(neighborhood.average_monthly_income) - 500.0
 		neighborhood.average_household_wealth = clampf(neighborhood.average_household_wealth + monthly_surplus / 30.0 * 0.35, 0.0, float(neighborhood.average_monthly_income) * 12.0)

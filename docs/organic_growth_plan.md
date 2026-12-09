@@ -237,6 +237,21 @@ Each phase is playable on its own and ends with its tests and a screenshot tool.
 - `zone_density` and the per-district density controls are removed.
 - **Done when:** an old core goes from houses to rows to apartments over a game
   year without player input, and capacity and simulation figures follow.
+- **Result (done):** buildings have a `level`, and `template(use, level,
+  character)` sets the type, floors and build time (house, row house,
+  apartment, mid-rise, tower; kiosk to shopping street; small office to
+  office tower). Every week a built-up district looks for lots that have
+  stood 60 days and whose land value for their use passes the next level's
+  threshold. It rebuilds the best ones in place, spending part of the town's
+  growth budget: half while new streets grow, all of it otherwise. From
+  house to flats, the building fills more of its lot. Homes on valuable
+  shopping streets turn into mixed use, and quiet industry turns into flats.
+  In `densify_smoke` the start town goes in 240 days from 847 detached
+  houses and 6,416 rows to 3,504 apartment lots and the first mid-rises;
+  homes rise from 7,924 to 10,774 and households follow. The player's
+  density controls and labels are gone. The inspector lists the building
+  mix instead. `zone_density` remains only as the level new lots start at,
+  set by the town.
 
 **G4. Districts follow streets.**
 - Districts drawn from grown streets, as tracts (§3.5); old saves and worlds
