@@ -27,6 +27,8 @@ const DEPTH_KM := 0.032
 const SETBACK_KM := 0.012
 const HOMES := 2
 const BUILD_DAYS := 45
+## Ribbon lots keep this far (km) from a district's outline.
+const DISTRICT_GAP_KM := 0.004
 
 
 static func advance_day(region, budgets: Dictionary) -> void:
@@ -73,9 +75,11 @@ static func _best_spot(region, city_id: int, districts: Array, houses: Array) ->
 	for n in districts:
 		edges.append(Geography._bounds(n.street_layout.polygon))
 	var claimed: Array[Rect2] = []
+	var outlines: Array = [] # [bounds, outline] of every district
 	for n in region.neighborhoods:
 		if n.street_layout != null:
 			claimed.append(Geography._bounds(n.street_layout.polygon))
+			outlines.append([claimed[-1], n.street_layout.polygon])
 	var best: Dictionary = {}
 	var best_score := INF
 	for link in region.road_links:
@@ -100,7 +104,7 @@ static func _best_spot(region, city_id: int, districts: Array, houses: Array) ->
 				var direction: Vector2 = (b - a).normalized()
 				for side in [1.0, -1.0]:
 					var lot: Dictionary = _lot(region, link, point, direction, side)
-					if lot.is_empty() or _blocked(region, lot.parcel, houses):
+					if lot.is_empty() or _blocked(region, lot.parcel, houses) or _on_district(lot.parcel, outlines):
 						continue
 					best = lot
 					best["link_id"] = link.id
@@ -164,5 +168,27 @@ static func _blocked(region, parcel: PackedVector2Array, houses: Array) -> bool:
 			if Geometry2D.segment_intersects_segment(a, b, parcel[1], parcel[3]) != null or Geometry2D.segment_intersects_segment(a, b, parcel[0], parcel[2]) != null:
 				return true
 			if inner.has_point(a) or inner.has_point(b):
+				return true
+	return false
+
+
+## A lot reaches into a district. Districts stop at the road between them, so
+## a road point can lie outside every district while a lot beside it lies
+## on one district's lots.
+static func _on_district(parcel: PackedVector2Array, outlines: Array) -> bool:
+	var box: Rect2 = Geography._bounds(parcel).grow(DISTRICT_GAP_KM)
+	var anchor: Vector2 = parcel[0]
+	var local := PackedVector2Array()
+	for point in parcel:
+		local.append(point - anchor)
+	var grown: Array[PackedVector2Array] = Geometry2D.offset_polygon(local, DISTRICT_GAP_KM)
+	for entry in outlines:
+		if not (entry[0] as Rect2).intersects(box):
+			continue
+		var outline := PackedVector2Array()
+		for point in entry[1]:
+			outline.append(point - anchor)
+		for part in grown:
+			if not Geometry2D.intersect_polygons(part, outline).is_empty():
 				return true
 	return false
