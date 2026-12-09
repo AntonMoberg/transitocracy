@@ -2067,7 +2067,7 @@ func _draw_road_preview(pen) -> void:
 ## length and estimated cost, and the junction or road it would join.
 func _draw_road_draft(pen) -> void:
 	var font := get_theme_default_font()
-	var lanes: int = 2 if road_draw.road_class == "Highway" else 1
+	var lanes: int = Roads.default_lanes(road_draw.road_class)
 	_draw_enclosed_land(pen, font)
 	for segment in road_draw.sent + road_draw.pending:
 		_draw_dashed_road(pen, _screen_polyline(segment.points), lanes, segment.road_class, Color("f0b85a"))

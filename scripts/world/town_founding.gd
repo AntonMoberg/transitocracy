@@ -305,7 +305,7 @@ static func _lay_frame(region, city_id: int, frame: Dictionary) -> void:
 		node.position_km = points[1]
 		node.city_id = city_id
 		region.road_nodes.append(node)
-		RoadPlanner._append_link(region, hub, node.id, Roads.ARTERIAL, 1, points, region.road_owner_for_points(points, Roads.ARTERIAL))
+		RoadPlanner._append_link(region, hub, node.id, Roads.ARTERIAL, Roads.default_lanes(Roads.ARTERIAL), points, region.road_owner_for_points(points, Roads.ARTERIAL))
 		bounds = bounds.expand(points[1])
 	region.cities[city_id]["frame_km"] = bounds
 

@@ -249,7 +249,7 @@ func hover(region, world: Vector2, tolerance_km: float) -> Dictionary:
 		return ghost
 	ghost.points = points
 	var length: float = _length(points)
-	var lanes: int = 2 if road_class == Roads.HIGHWAY else 1
+	var lanes: int = Roads.default_lanes(road_class)
 	ghost["length_km"] = length
 	ghost["estimate"] = roundi(length * lanes * Roads.construction_cost(road_class))
 	ghost["end_node"] = end_node

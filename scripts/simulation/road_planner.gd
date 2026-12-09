@@ -68,7 +68,7 @@ static func _single_preview(region, from_id: int, to_id: int, road_class: String
 	var length := _length(points)
 	if length < 0.1:
 		return {"ok": false, "reason": "Road is too short."}
-	var lanes := 2 if road_class == RoadLinkData.HIGHWAY else 1
+	var lanes := RoadLinkData.default_lanes(road_class)
 	var terrain_impact: Dictionary = RoadTerrain.preview(region, points, road_class)
 	if not terrain_impact["ok"]:
 		return terrain_impact

@@ -186,7 +186,7 @@ static func _install_piece(region, first: int, last: int, road_class: String, al
 	link.from_node_id = first
 	link.to_node_id = last
 	link.road_class = road_class
-	link.lanes_per_direction = 2 if road_class == Roads.HIGHWAY else 1
+	link.lanes_per_direction = Roads.default_lanes(road_class)
 	link.points = alignment["points"]
 	link.elevation_profile_m = alignment["elevations_m"]
 	link.terrain_spans.assign(alignment["terrain_spans"])

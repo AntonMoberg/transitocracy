@@ -219,7 +219,7 @@ func _capture_snapshot(deadline: int) -> void:
 				var limits: Vector2 = Style.road_range(style, link.map_major)
 				var slot: int = snapshot.slots.get(link.id, snapshot.slots.size())
 				snapshot.slots[link.id] = slot
-				snapshot.features.append({"identity": "road:%d" % link.id, "kind": "line", "layer": "roads", "points": link.points.duplicate(), "lanes": link.lanes_per_direction, "highway": link.road_class == "Highway", "slot": slot, "min_ppk": limits.x, "fade": limits, "style": style, "junctions": link.junctions.duplicate(true), "crossings": link.crossings.duplicate(true), "terrain_spans": link.terrain_spans.duplicate(true)})
+				snapshot.features.append({"identity": "road:%d" % link.id, "kind": "line", "layer": "roads", "points": link.points.duplicate(), "lanes": link.lanes_per_direction, "highway": link.road_class == "Highway", "road_class": link.road_class, "slot": slot, "min_ppk": limits.x, "fade": limits, "style": style, "junctions": link.junctions.duplicate(true), "crossings": link.crossings.duplicate(true), "terrain_spans": link.terrain_spans.duplicate(true)})
 				var feature:Dictionary=snapshot.features[-1]
 				feature["from_node"]=link.from_node_id
 				feature["to_node"]=link.to_node_id

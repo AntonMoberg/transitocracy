@@ -22,6 +22,23 @@ static func separated_at(feature:Dictionary,point:Vector2) -> bool:
 			if point.distance_to(Geometry2D.get_closest_point_to_segment(point,path[i-1],path[i]))<.001: return true
 	return false
 
+## A street stretch's markings: a centre line on collectors and arterials
+## (none on local streets), lane lines between lanes going the same way,
+## and on every street a solid line between the travel lanes and the kerbside
+## parking.
+static func _markings(additions:Array,f:Dictionary,path:PackedVector2Array,identity:String) -> void:
+	var local:bool=f.get("local",false) or f.get("road_class","")=="Local"
+	var lanes:int=f.get("lanes",1)
+	if not local:
+		additions.append({"identity":identity+":center","kind":"line","layer":"street_details","points":path,"meters":.12,"slot":-6,"min_ppk":2000.0})
+	for side in [-1.0,1.0]:
+		for lane in range(1,lanes):
+			var lane_path:=offset_path(path,side*(lane*Section.LANE_M+.35)*.001)
+			additions.append({"identity":identity+":lane:%s:%d" % [side,lane],"kind":"line","layer":"street_details","points":lane_path,"meters":.12,"slot":-7,"min_ppk":2000.0})
+		var parking_path:=offset_path(path,side*Section.travelway("Local",lanes)*.0005)
+		additions.append({"identity":identity+":parking:%s" % side,"kind":"line","layer":"street_details","points":parking_path,"meters":.12,"slot":-7,"min_ppk":2000.0})
+
+
 static func prepare(source:Dictionary) -> void:
 	var roads:Array=[]
 	var nodes:Dictionary={}
@@ -117,7 +134,7 @@ static func prepare(source:Dictionary) -> void:
 					if interval.y-interval.x<.001: continue
 					var path:=Topology.slice(f.points,interval.x,interval.y)
 					var identity:String=f.identity+":urban:%s:%s"%[station,interval.x]
-					additions.append({"identity":identity+":center","kind":"line","layer":"street_details","points":path,"meters":.12,"slot":-6,"min_ppk":2000.0})
+					_markings(additions,f,path,identity)
 					additions.append({"identity":identity+":walk","kind":"line","layer":"sidewalks","points":path,"meters":node.half*2000+4,"slot":-8,"min_ppk":500.0})
 			continue
 		var points:PackedVector2Array=f.points
@@ -141,11 +158,7 @@ static func prepare(source:Dictionary) -> void:
 		for gap in gaps:
 			if gap.x>low:
 				var path:=Topology.slice(points,low,minf(high,gap.x))
-				additions.append({"identity":f.identity+":center:%s" % low,"kind":"line","layer":"street_details","points":path,"meters":.12,"slot":-6,"min_ppk":2000.0})
-				for side in [-1.0,1.0]:
-					for lane in range(1,f.get("lanes",1)):
-						var lane_path:=offset_path(path,side*(lane*3.25+.35)*.001)
-						additions.append({"identity":f.identity+":lane:%s:%s:%d" % [low,side,lane],"kind":"line","layer":"street_details","points":lane_path,"meters":.12,"slot":-7,"min_ppk":2000.0})
+				_markings(additions,f,path,f.identity+":%s" % low)
 			low=maxf(low,gap.y)
 	for key in nodes:
 		var node:Dictionary=nodes[key]

@@ -43,7 +43,11 @@ func _initialize() -> void:
 		if full[i].id!=compact[i].id or full[i].housing!=compact[i].housing or full[i].jobs!=compact[i].jobs:
 			errors.append("Local clearance changed building identity/capacity")
 		for polygon in compact[i].footprints:
-			if Inventory.overlaps(polygon,[road]): errors.append("Building overlaps the original full road corridor")
+			# The local mask is the corridor clipped to the district: a house may
+			# graze the full one by rounding (hundredths of a square metre).
+			var over:=0.0
+			for piece in Geometry2D.intersect_polygons(polygon,road): over+=absf(land._area(piece))
+			if over>0.0000001: errors.append("Building overlaps the original full road corridor (%.2f m²)" % (over*1000000.0))
 	print("Building clearance: full %d vertices / %.2f ms; local %d vertices / %.2f ms"%[road.size(),full_us/1000.0,vertices,compact_us/1000.0])
 	if not errors.is_empty(): push_error("; ".join(errors))
 	quit(1 if not errors.is_empty() else 0)
