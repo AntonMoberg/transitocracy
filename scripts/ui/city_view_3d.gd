@@ -550,7 +550,11 @@ func _build_neighborhood(neighborhood_id: int) -> void:
 	var count := 0
 	if neighborhood.street_layout != null and neighborhood.development_plan != null:
 		var ground := Batch.new()
+		var open_step: int = neighborhood.development_plan.completed_phase
 		for block in neighborhood.street_layout.blocks:
+			# Planned blocks stay open country until their growth step opens.
+			if int(block.get("phase", 1)) > open_step or block.get("demolished", false):
+				continue
 			var polygon: PackedVector2Array = block["polygon"]
 			_flat_polygon(ground, polygon, 0.05, MapStyle.PARK if block.get("park", false) else MapStyle.URBAN)
 		_add_mesh(node, ground, "static")

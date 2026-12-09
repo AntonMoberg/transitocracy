@@ -6,6 +6,9 @@ const RoadPlanner = preload("res://scripts/simulation/road_planner.gd")
 const Roads = preload("res://scripts/simulation/road_link_data.gd")
 const StreetNetwork = preload("res://scripts/simulation/street_network.gd")
 const Spatial = preload("res://scripts/simulation/street_spatial_index.gd")
+## A district opens its next growth step once this share of the buildings on
+## its open streets is started or done.
+const STEP_COMMITTED_SHARE = 0.75
 
 
 static func cancel(region, neighborhood_id: int) -> Dictionary:
@@ -48,7 +51,7 @@ static func remaining_cost(neighborhood) -> int:
 	if plan == null:
 		return 0
 	var cost := 0
-	for phase in range(maxi(plan.completed_phase, plan.constructing_phase), 3):
+	for phase in range(maxi(plan.completed_phase, plan.constructing_phase), neighborhood.street_layout.phase_count()):
 		cost += phase_cost(neighborhood, phase + 1)
 	return cost + upgrade_cost(neighborhood)
 
@@ -120,12 +123,12 @@ static func zoning_estimate(neighborhood, shares: Dictionary, density: Dictionar
 	var new_demand: float = float(housing) * 2.0 + float(jobs)
 	var multiplier: float = clampf(new_demand / (base_demand * 1.25), 1.0, 3.0)
 	var remaining := 0
-	for phase in range(maxi(neighborhood.development_plan.completed_phase, neighborhood.development_plan.constructing_phase), 3):
+	for phase in range(maxi(neighborhood.development_plan.completed_phase, neighborhood.development_plan.constructing_phase), neighborhood.street_layout.phase_count()):
 		remaining += roundi(neighborhood.street_layout.phase_costs[phase] * multiplier)
 	var next_cost: int = upgrade_cost(neighborhood, multiplier)
 	remaining += next_cost
 	var next_phase: int = maxi(neighborhood.development_plan.completed_phase, neighborhood.development_plan.constructing_phase) + 1
-	if next_cost == 0 and next_phase <= 3:
+	if next_cost == 0 and next_phase <= neighborhood.street_layout.phase_count():
 		next_cost = roundi(neighborhood.street_layout.phase_costs[next_phase - 1] * multiplier)
 	return {"housing": housing, "jobs": jobs, "multiplier": multiplier, "remaining": remaining, "next_cost": next_cost, "top_up": maxi(0, remaining - neighborhood.development_plan.reserved)}
 
@@ -176,14 +179,14 @@ static func advance_day(region, day_key: int, changed_city_ids: Array[int] = [])
 		if plan.upgrade_open_day >= 0:
 			plan.status = "Upgrading streets"
 			continue
-		if plan.completed_phase == 3:
+		if plan.completed_phase >= neighborhood.street_layout.phase_count():
 			plan.status = "Completed"
 			if plan.reserved > 0:
 				region.jurisdictions[region.city_jurisdiction_ids[neighborhood.city_id]].treasury += plan.reserved
 				plan.reserved = 0
 			continue
 		if plan.constructing_phase > 0:
-			plan.status = "Constructing phase %d" % plan.constructing_phase
+			plan.status = "Building step %d of %d" % [plan.constructing_phase, neighborhood.street_layout.phase_count()]
 			continue
 		var connected := false
 		if plan.completed_phase == 0:
@@ -203,11 +206,13 @@ static func advance_day(region, day_key: int, changed_city_ids: Array[int] = [])
 		if not connected:
 			plan.status = "Awaiting road access"
 			continue
-		var capacity: float = float(plan.target_housing + plan.target_jobs) * plan.serviced_fraction()
+		var capacity: float = float(plan.target_housing + plan.target_jobs) * plan.serviced_fraction(neighborhood.street_layout.phase_count())
 		if neighborhood.building_model_version>0:
-			var serviced:Vector2i=preload("res://scripts/simulation/building_inventory.gd").serviced_capacity(neighborhood)
-			capacity=serviced.x+serviced.y
-		if plan.completed_phase > 0 and float(neighborhood.households + neighborhood.jobs) < capacity * 0.60:
+			# The front advances once most of the open lots are being built on.
+			if plan.completed_phase > 0 and preload("res://scripts/simulation/building_inventory.gd").committed_share(neighborhood) < STEP_COMMITTED_SHARE:
+				plan.status = "Building"
+				continue
+		elif plan.completed_phase > 0 and float(neighborhood.households + neighborhood.jobs) < capacity * 0.60:
 			plan.status = "Awaiting demand"
 			continue
 		var next_phase: int = plan.completed_phase + 1
@@ -221,7 +226,7 @@ static func advance_day(region, day_key: int, changed_city_ids: Array[int] = [])
 		plan.constructing_phase = next_phase
 		plan.constructing_multiplier = plan.capacity_multiplier
 		plan.open_day = day_key + 2
-		plan.status = "Constructing phase %d" % next_phase
+		plan.status = "Building step %d of %d" % [next_phase, neighborhood.street_layout.phase_count()]
 	if changed:
 		RoadPlanner.refresh_upkeep(region)
 	return changed

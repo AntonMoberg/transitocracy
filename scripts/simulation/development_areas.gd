@@ -147,7 +147,7 @@ static func _stamp(region, window: Rect2) -> int:
 		var link = region.road_links[index]
 		parts.append_array([link.id, link.road_class, link.points.size(), link.points[0], link.points[-1]])
 	for neighborhood in region.neighborhoods:
-		if neighborhood.street_layout != null and region.jurisdictions[neighborhood.jurisdiction_id].bounds_km.intersects(window):
+		if neighborhood.street_layout != null and neighborhood.street_layout.bounds.intersects(window):
 			parts.append(neighborhood.id)
 	return hash(parts)
 
@@ -272,10 +272,11 @@ static func _rasterize(region, city_id: int, window: Rect2, extra_roads: Array =
 	for neighborhood in region.neighborhoods:
 		if neighborhood.street_layout == null:
 			continue
-		var jurisdiction = region.jurisdictions[neighborhood.jurisdiction_id]
-		if not jurisdiction.bounds_km.intersects(window):
+		# A growing district claims its whole planned layout, not just the
+		# blocks built so far (its jurisdiction follows the built streets).
+		if not neighborhood.street_layout.bounds.intersects(window):
 			continue
-		_fill_polygon(kinds, w, h, window, jurisdiction.polygon_km, BUILT, -1)
+		_fill_polygon(kinds, w, h, window, neighborhood.street_layout.polygon, BUILT, -1)
 	var natural: PackedByteArray = _natural_mask(region, city_id, window, w, h)
 	for index in range(w * h):
 		if natural[index] == 1 and kinds[index] == OPEN:
@@ -537,9 +538,8 @@ static func _outline(region, city_id: int, grid: Dictionary, labels: PackedInt32
 	for neighborhood in region.neighborhoods:
 		if neighborhood.street_layout == null:
 			continue
-		var jurisdiction = region.jurisdictions[neighborhood.jurisdiction_id]
-		if jurisdiction.bounds_km.intersects(box):
-			cutters.append(jurisdiction.polygon_km)
+		if neighborhood.street_layout.bounds.intersects(box):
+			cutters.append(neighborhood.street_layout.polygon)
 	for cutter in cutters:
 		var next: Array[PackedVector2Array] = []
 		for piece in pieces:

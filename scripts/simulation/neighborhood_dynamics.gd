@@ -13,6 +13,9 @@ const DAILY_MIGRATION_RATE = 0.006
 const RENT_RESPONSE = 0.04
 const DAILY_DEVELOPMENT_RATE = 0.01
 const DAILY_DECLINE_RATE = 0.02
+## Share of a developing district's empty new homes (and workplaces) filled
+## per day.
+const NEW_HOME_FILL_RATE = 0.12
 
 
 static func initialize(region) -> void:
@@ -60,6 +63,8 @@ static func refresh_desirability(region) -> void:
 			neighborhood.development_state = "Dormant"
 		elif not connected:
 			neighborhood.development_state = "Disconnected" if neighborhood.households > 0 or neighborhood.jobs > 0 else "Dormant"
+		elif _still_growing(neighborhood):
+			neighborhood.development_state = "Developing"
 		elif neighborhood.development_state != "Established" or neighborhood.households == 0:
 			var occupancy: float = float(neighborhood.households) / maxf(1.0, float(neighborhood.housing_capacity))
 			neighborhood.development_state = "Established" if occupancy >= 0.6 else "Developing"
@@ -85,6 +90,11 @@ static func advance_day(region) -> void:
 	if int(date["day"]) == 1:
 		FiscalCalculator.assess_homes(region)
 	refresh_desirability(region)
+	var budgets: Dictionary = preload("res://scripts/simulation/infill_director.gd").growth_budgets(region)
+	var growing: Dictionary = {}
+	for neighborhood in region.neighborhoods:
+		if neighborhood.building_model_version > 0 and neighborhood.development_state != "Dormant" and neighborhood.development_approved and Buildings.has_open_plans(neighborhood):
+			growing[neighborhood.city_id] = int(growing.get(neighborhood.city_id, 0)) + 1
 	for neighborhood in region.neighborhoods:
 		var old_households: int = neighborhood.households
 		var old_population: int = neighborhood.population
@@ -101,7 +111,8 @@ static func advance_day(region) -> void:
 			if neighborhood.people_per_household <= 0.0:
 				neighborhood.people_per_household = 2.25
 		if neighborhood.building_model_version>0:
-			Buildings.advance_day(region,neighborhood,connected)
+			var allowance: float = float(budgets.get(neighborhood.city_id, 0.0)) / maxf(1.0, float(growing.get(neighborhood.city_id, 1)))
+			Buildings.advance_day(region,neighborhood,connected,allowance)
 		var after_tax_income: float = FiscalCalculator.after_income_tax(region, neighborhood)
 		var monthly_surplus: float = after_tax_income - float(neighborhood.monthly_rent) - FiscalCalculator.property_cost_monthly(region, neighborhood) - 0.35 * float(neighborhood.average_monthly_income) - 500.0
 		neighborhood.average_household_wealth = clampf(neighborhood.average_household_wealth + monthly_surplus / 30.0 * 0.35, 0.0, float(neighborhood.average_monthly_income) * 12.0)
@@ -111,16 +122,16 @@ static func advance_day(region) -> void:
 		if not connected:
 			daily_change = -float(old_households) * DAILY_DECLINE_RATE
 		elif neighborhood.development_state == "Developing":
-			var city_distance: float = neighborhood.position_km.distance_to(region.cities[neighborhood.city_id]["center_km"])
-			var location_factor: float = 0.02 + 0.98 * exp(-city_distance / 12.0)
-			daily_change = float(neighborhood.housing_capacity) * DAILY_DEVELOPMENT_RATE * clampf(neighborhood.desirability / NEUTRAL_DESIRABILITY, 0.3, 1.0) * location_factor
+			# New homes are built for people who want to move in: they fill
+			# within a couple of weeks.
+			daily_change = float(neighborhood.housing_capacity - old_households) * NEW_HOME_FILL_RATE * clampf(neighborhood.desirability / NEUTRAL_DESIRABILITY, 0.3, 1.0)
 		if not neighborhood.development_approved:
 			daily_change = minf(daily_change, 0.0)
 		var exact_change: float = daily_change + neighborhood.migration_remainder
 		var requested_change: int = roundi(exact_change)
 		var housing_limit: int = neighborhood.housing_capacity
 		if neighborhood.development_plan != null and neighborhood.building_model_version==0:
-			housing_limit = maxi(old_households, roundi(neighborhood.development_plan.target_housing * neighborhood.development_plan.serviced_fraction()))
+			housing_limit = maxi(old_households, roundi(neighborhood.development_plan.target_housing * neighborhood.development_plan.serviced_fraction(neighborhood.street_layout.phase_count() if neighborhood.street_layout != null else 3)))
 		var next_households: int = clampi(old_households + requested_change, 0, mini(neighborhood.housing_capacity, housing_limit))
 		neighborhood.last_household_change = next_households - old_households
 		neighborhood.migration_remainder = exact_change - float(requested_change) if next_households == old_households + requested_change else 0.0
@@ -134,11 +145,13 @@ static func advance_day(region) -> void:
 			var city_distance: float = neighborhood.position_km.distance_to(region.cities[neighborhood.city_id]["center_km"])
 			var location_factor: float = 0.02 + 0.98 * exp(-city_distance / 12.0)
 			daily_jobs = float(neighborhood.job_capacity) * DAILY_DEVELOPMENT_RATE * location_factor if neighborhood.development_approved and neighborhood.jobs < roundi(float(neighborhood.job_capacity) * 0.7) else 0.0
+			if neighborhood.development_state == "Developing" and neighborhood.development_approved:
+				daily_jobs = maxf(daily_jobs, float(roundi(float(neighborhood.job_capacity) * 0.85) - neighborhood.jobs) * NEW_HOME_FILL_RATE)
 		var exact_jobs: float = daily_jobs + neighborhood.job_growth_remainder
 		var job_change: int = roundi(exact_jobs)
 		var job_limit: int = neighborhood.job_capacity
 		if neighborhood.development_plan != null and neighborhood.building_model_version==0:
-			job_limit = maxi(neighborhood.jobs, roundi(neighborhood.development_plan.target_jobs * neighborhood.development_plan.serviced_fraction()))
+			job_limit = maxi(neighborhood.jobs, roundi(neighborhood.development_plan.target_jobs * neighborhood.development_plan.serviced_fraction(neighborhood.street_layout.phase_count() if neighborhood.street_layout != null else 3)))
 		var next_jobs: int = clampi(neighborhood.jobs + job_change, 0, mini(neighborhood.job_capacity, job_limit))
 		neighborhood.job_growth_remainder = exact_jobs - float(job_change) if next_jobs == neighborhood.jobs + job_change else 0.0
 		_set_jobs(neighborhood, next_jobs)
@@ -157,6 +170,20 @@ static func advance_day(region) -> void:
 			neighborhood.assessed_home_value = 0.0
 	AccessibilityCalculator.recalculate_jobs(region)
 	refresh_desirability(region)
+
+
+## A new district keeps filling its new homes while its streets or buildings
+## are still going up.
+static func _still_growing(neighborhood) -> bool:
+	var plan = neighborhood.development_plan
+	if plan == null or neighborhood.initially_developed or neighborhood.street_layout == null or not neighborhood.development_approved:
+		return false
+	if plan.completed_phase < neighborhood.street_layout.phase_count():
+		return true
+	for building in neighborhood.buildings:
+		if building.state != "Complete":
+			return true
+	return float(neighborhood.households) < float(neighborhood.housing_capacity) * 0.85
 
 
 static func _development_connected(region, neighborhood) -> bool:

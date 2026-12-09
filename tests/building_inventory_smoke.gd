@@ -27,10 +27,12 @@ func _initialize() -> void:
 			var box:=Inventory.Geography._bounds(polygon)
 			_check(box.size.y<=.0201 and box.size.y>=.0149,"row-house depth is 15–20 m")
 	Inventory.advance_day(region,n,true)
+	_check(not n.buildings.any(func(b):return b.state!="Planned"),"nothing starts without the town's growth allowance")
+	Inventory.advance_day(region,n,true,1000.0)
 	_check(n.buildings.any(func(b):return b.state=="Constructing"),"empty serviced districts can start construction")
 	_check(n.housing_capacity==0,"construction does not add capacity early")
 	region.current_day_key=7
-	Inventory.advance_day(region,n,true)
+	Inventory.advance_day(region,n,true,1000.0)
 	_check(n.housing_capacity>0,"completed buildings supply capacity")
 	n.households=mini(2,n.housing_capacity)
 	Inventory.allocate_occupancy(n)
@@ -62,9 +64,11 @@ func _initialize() -> void:
 	n.street_layout.edges=PackedVector2Array([Vector2(0,1),Vector2(2,3)])
 	n.street_layout.phases=PackedInt32Array([1,2])
 	n.street_layout.classes=PackedStringArray(["Local","Local"])
-	n.street_layout.blocks[0].phase=2
+	n.street_layout.blocks[0].phase=1
 	var frontage:=Inventory.generate(n)
-	_check(frontage.any(func(b):return b.phase==1) and frontage.any(func(b):return b.phase==2),"construction follows each building's frontage street rather than the entire block's last phase")
+	_check(frontage.any(func(b):return b.phase==1) and frontage.any(func(b):return b.phase==2),"construction follows each building's frontage street")
+	n.street_layout.blocks[0].phase=2
+	_check(Inventory.generate(n).all(func(b):return b.phase==2),"no building opens before its block's growth step")
 	# Independent inventories must retain identical seeded geometry/capacity.
 	var many=Snapshot.copy_region(region)
 	for i in range(4):

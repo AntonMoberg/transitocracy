@@ -197,7 +197,8 @@ static func generate(n,terrain=null,masks:Array=[],shares:Dictionary={},densitie
 					var distance:float=center.distance_squared_to(Geometry2D.get_closest_point_to_segment(center,edge.points[i-1],edge.points[i]))
 					if distance<nearest:
 						nearest=distance
-						phase=edge.phase
+						# Built when both its block and the street it faces are open.
+						phase=maxi(int(block.phase),edge.phase)
 			result.append({"id":identity,"block_id":block_id,"parcel":parcel.polygon,"footprints":pieces,"type":spec.type,"zone":zone,"floors":spec.floors,"housing":homes,"jobs":jobs,"occupied_homes":0,"occupied_jobs":0,"phase":phase,"days":spec.days,"state":"Planned","completion_day":-1})
 			frontage_us+=Time.get_ticks_usec()-part_started
 	timings["parcels"]=parcels_us
@@ -338,7 +339,17 @@ static func allocate_occupancy(n) -> void:
 		homes-=h; jobs-=j
 	if changed: n.building_occupancy_revision+=1
 
-static func advance_day(region,n,connected:bool) -> void:
+## Whether the district has planned buildings on streets that are open.
+static func has_open_plans(n) -> bool:
+	if n.development_plan==null: return false
+	for b in n.buildings:
+		if b.state=="Planned" and b.phase<=n.development_plan.completed_phase: return true
+	return false
+
+## Finishes buildings due today and starts planned ones on open streets, up
+## to the district's share of its town's growth budget (capacity units: a
+## home or two jobs; at least one building a day while there is budget).
+static func advance_day(region,n,connected:bool,allowance:float=0.0) -> void:
 	var changed:=false
 	for b in n.buildings:
 		if b.state=="Constructing" and b.completion_day<=region.current_day_key:
@@ -346,25 +357,29 @@ static func advance_day(region,n,connected:bool) -> void:
 	if changed:
 		n.building_geometry_revision+=1
 		refresh_capacity(n)
-	if not connected or not n.development_approved: return
-	var serviced_h:=0
-	var serviced_j:=0
-	var committed_h:=0
-	var committed_j:=0
-	for b in n.buildings:
-		if b.phase>n.development_plan.completed_phase: continue
-		serviced_h+=b.housing; serviced_j+=b.jobs
-		if b.state!="Planned": committed_h+=b.housing; committed_j+=b.jobs
-	var factor:float=(.02+.98*exp(-n.position_km.distance_to(region.cities[n.city_id].center_km)/12.0))*clampf(n.desirability/58.0,.3,1.0)
-	var desired_h:int=ceili((n.households+serviced_h*.01*factor*14)/.85)
-	var desired_j:int=ceili((n.jobs+serviced_j*.01*factor*14)/.80)
+	if not connected or not n.development_approved or allowance<=0.0: return
 	var funded:float=minf(1.0,n.development_plan.installed_multiplier/maxf(1.0,n.development_plan.capacity_multiplier))
-	desired_h=mini(desired_h,ceili(serviced_h*funded))
-	desired_j=mini(desired_j,ceili(serviced_j*funded))
+	if funded<1.0: allowance*=funded
+	# Earlier steps first: the front fills in behind itself.
+	var ready:Array=[]
 	for b in n.buildings:
-		if b.state!="Planned" or b.phase>n.development_plan.completed_phase: continue
-		if (b.housing==0 or committed_h>=desired_h) and (b.jobs==0 or committed_j>=desired_j): continue
+		if b.state=="Planned" and b.phase<=n.development_plan.completed_phase: ready.append(b)
+	ready.sort_custom(func(x,y): return int(x.phase)<int(y.phase))
+	var spent:=0.0
+	for b in ready:
+		if spent>=allowance: break
 		b.state="Constructing"
 		b.completion_day=region.current_day_key+b.days
-		committed_h+=b.housing; committed_j+=b.jobs
+		spent+=float(b.housing)+float(b.jobs)*0.5
 		n.building_geometry_revision+=1
+
+## Share of the buildings on open streets that are started or done: the next
+## growth step opens when most of the current ones are taken.
+static func committed_share(n) -> float:
+	var total:=0
+	var committed:=0
+	for b in n.buildings:
+		if b.phase>n.development_plan.completed_phase: continue
+		total+=1
+		if b.state!="Planned": committed+=1
+	return 1.0 if total==0 else float(committed)/float(total)

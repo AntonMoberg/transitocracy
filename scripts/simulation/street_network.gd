@@ -11,6 +11,8 @@ const Paths = preload("res://scripts/simulation/street_paths.gd")
 const Character = preload("res://scripts/simulation/neighborhood_character.gd")
 const BorderSeams = preload("res://scripts/simulation/city_border_seams.gd")
 const RoadTerrain = preload("res://scripts/simulation/road_terrain.gd")
+## Blocks are grown by this much (half a street) to join across streets.
+const BUILT_REACH_KM := 0.012
 
 
 static func attach(region, neighborhood, layout, completed: bool = false, prepare_buildings: bool = true) -> void:
@@ -29,15 +31,67 @@ static func attach(region, neighborhood, layout, completed: bool = false, prepar
 	area.polygon_km = layout.polygon
 	Geography.update_bounds(area)
 	neighborhood.position_km = area.center_km
+	if not completed:
+		update_built_outline(region, neighborhood)
 	neighborhood.land_area_ha = Geography.polygon_area(layout.polygon) * 100.0
 	neighborhood.developable_area_ha = minf(neighborhood.developable_area_ha, neighborhood.land_area_ha)
 	if completed:
-		open_phase(region, neighborhood, 3)
+		open_phase(region, neighborhood, layout.phase_count())
 		plan.status = "Completed"
 		ParcelGeometry.update_buildings(neighborhood)
 	if region.building_model_version>0 and prepare_buildings:
 		preload("res://scripts/simulation/building_inventory.gd").rebuild(region,neighborhood)
 		plan.design_demand=maxf(1,plan.target_housing*2+plan.target_jobs)
+
+
+## A growing district's area follows its streets (docs/organic_growth_plan.md
+## G1/G4): the opened blocks, joined across the streets between them. Before
+## the first step opens it is the first step's land. The whole planned layout
+## stays claimed for growth (DevelopmentAreas reads the layout's polygon).
+static func update_built_outline(region, neighborhood) -> void:
+	var layout = neighborhood.street_layout
+	var plan = neighborhood.development_plan
+	if layout == null or plan == null or layout.blocks.is_empty():
+		return
+	var phase: int = maxi(1, plan.completed_phase)
+	if plan.completed_phase >= layout.phase_count():
+		_set_area(region, neighborhood, layout.polygon)
+		return
+	var merged: Array[PackedVector2Array] = []
+	for block in layout.blocks:
+		if int(block["phase"]) > phase or block.get("demolished", false):
+			continue
+		for grown in Geometry2D.offset_polygon(block["polygon"], BUILT_REACH_KM, Geometry2D.JOIN_MITER):
+			if Geometry2D.is_polygon_clockwise(grown):
+				continue
+			var piece: PackedVector2Array = grown
+			var rest: Array[PackedVector2Array] = []
+			for existing in merged:
+				var union: Array = Geometry2D.merge_polygons(piece, existing)
+				var outer: Array = union.filter(func(part): return not Geometry2D.is_polygon_clockwise(part))
+				if outer.size() == 1:
+					piece = outer[0]
+				else:
+					rest.append(existing)
+			rest.append(piece)
+			merged = rest
+	var best := PackedVector2Array()
+	var largest := 0.0
+	for part in merged:
+		var clipped: Array = Geometry2D.intersect_polygons(part, layout.polygon)
+		for piece in clipped:
+			var area: float = Geography.polygon_area(piece)
+			if area > largest and not Geometry2D.is_polygon_clockwise(piece):
+				largest = area
+				best = piece
+	if best.size() >= 3:
+		_set_area(region, neighborhood, best)
+
+
+static func _set_area(region, neighborhood, polygon: PackedVector2Array) -> void:
+	var area = region.jurisdictions[neighborhood.jurisdiction_id]
+	area.polygon_km = polygon
+	Geography.update_bounds(area)
 
 
 static func ensure_node(region, point: Vector2, city_id: int, preferred_id: int = -1) -> int:
@@ -197,6 +251,8 @@ static func open_phase(region, neighborhood, phase: int) -> bool:
 	plan.installed_multiplier = paid_multiplier
 	plan.completed_phase = phase
 	plan.constructing_phase = 0
+	if not neighborhood.initially_developed:
+		update_built_outline(region, neighborhood)
 	plan.open_day = -1
 	if not neighborhood.access_node_ids.is_empty():
 		region.neighborhood_gateway_node_ids[neighborhood.id] = neighborhood.access_node_ids[0]

@@ -1989,7 +1989,7 @@ func _on_neighborhood_selected(neighborhood_id: int, reset_scroll: bool = true) 
 	text_lines.append("[color=#667d83]Developable area: %.0f ha[/color]" % neighborhood.developable_area_ha)
 	if neighborhood.development_plan != null:
 		text_lines.append("[url=development:%d]Manage development budget and zoning[/url]" % neighborhood_id)
-		text_lines.append("Plan: %s • Phase %d/3 • Reserved $%d" % [neighborhood.development_plan.status, neighborhood.development_plan.completed_phase, neighborhood.development_plan.reserved])
+		text_lines.append("Plan: %s • Step %d/%d • Reserved $%d" % [neighborhood.development_plan.status, neighborhood.development_plan.completed_phase, neighborhood.street_layout.phase_count(), neighborhood.development_plan.reserved])
 	text_lines.append("")
 	text_lines.append("[color=#287b88][b]NEIGHBORHOOD[/b][/color]")
 	text_lines.append("Development: %s" % neighborhood.development_state)
@@ -2159,7 +2159,7 @@ func _show_candidate_inspector(reset_scroll: bool = true) -> void:
 		lines.append("Desirability: %.1f / 100" % neighborhood.desirability)
 		if neighborhood.development_plan != null:
 			var plan = neighborhood.development_plan
-			lines.append("Plan: %s • Phase %d / 3" % [plan.status, plan.completed_phase])
+			lines.append("Plan: %s • Step %d / %d" % [plan.status, plan.completed_phase, neighborhood.street_layout.phase_count() if neighborhood.street_layout != null else 3])
 			lines.append("Reserved $%d • Spent $%d" % [plan.reserved, plan.spent])
 			lines.append("Remaining construction $%d" % DevelopmentBudget.remaining_cost(neighborhood))
 		lines.append("")

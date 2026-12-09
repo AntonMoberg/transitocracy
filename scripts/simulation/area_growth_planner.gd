@@ -18,6 +18,7 @@ const BorderSeams = preload("res://scripts/simulation/city_border_seams.gd")
 const RoadGraph = preload("res://scripts/simulation/road_graph.gd")
 const Geography = preload("res://scripts/simulation/state_geography.gd")
 const Roads = preload("res://scripts/simulation/road_link_data.gd")
+const GrowthSteps = preload("res://scripts/simulation/growth_steps.gd")
 
 ## A piece spans this many chart columns and rows (collectors run every 4th).
 const PIECE_COLUMNS = 8
@@ -256,6 +257,8 @@ static func make_layout(region, city_id: int, piece: Dictionary, variant: int = 
 	UrbanGraph._prune_redundant_edges(region, layout)
 	UrbanGraph._connect_access_to_collectors(layout, int(access["near_id"]))
 	_join_collector_fragments(layout, int(access["near_id"]))
+	# Built a few blocks at a time, from the frontage inward (G1).
+	GrowthSteps.assign(layout)
 	StreetLayoutOps._build_core_paths(layout)
 	StreetLayoutOps._mark_canonical_edges(layout)
 	BorderSeams.plan(region, layout)

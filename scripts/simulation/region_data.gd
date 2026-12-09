@@ -350,7 +350,8 @@ func validation_errors() -> PackedStringArray:
 		var plan = neighborhood.development_plan
 		if plan != null:
 			var layout = neighborhood.street_layout
-			if plan.reserved < 0 or plan.spent < 0 or plan.completed_phase < 0 or plan.completed_phase > 3 or plan.constructing_phase < 0 or plan.constructing_phase > 3:
+			var steps: int = layout.phase_count() if layout != null else 3
+			if plan.reserved < 0 or plan.spent < 0 or plan.completed_phase < 0 or plan.completed_phase > steps or plan.constructing_phase < 0 or plan.constructing_phase > steps:
 				errors.append("Invalid development funding or phase in %s." % neighborhood.name)
 			if layout == null or layout.city_id != neighborhood.city_id or layout.edges.size() != layout.classes.size() or layout.edges.size() != layout.phases.size() or layout.edges.size() != layout.lengths.size():
 				errors.append("Invalid street layout in %s." % neighborhood.name)

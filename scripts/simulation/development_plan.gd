@@ -23,8 +23,9 @@ var upgrade_open_day: int = -1
 var upgrade_target: float = 1.0
 
 
-func serviced_fraction() -> float:
-	return [0.0, 0.35, 0.70, 1.0][completed_phase] * minf(1.0, installed_multiplier / capacity_multiplier)
+## Share of the district open for building, by growth steps opened.
+func serviced_fraction(phase_count: int = 3) -> float:
+	return clampf(float(completed_phase) / float(maxi(1, phase_count)), 0.0, 1.0) * minf(1.0, installed_multiplier / capacity_multiplier)
 
 
 func copy():

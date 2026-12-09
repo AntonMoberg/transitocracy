@@ -91,21 +91,22 @@ func _initialize() -> void:
 	if not marked:
 		_fail("Land enclosed by roads under construction is not marked: %s" % [plots])
 		return
-	# Opened: the plot gives way to suggestions with a countdown.
+	# Opened: the plot gives way to growth suggestions (no countdown since G1:
+	# streets grow as soon as the town has demand).
 	region.road_projects.clear()
 	InfillSmoke._draw_loop(region, frame)
 	load("res://scripts/simulation/development_planner.gd").refresh_candidates(region)
 	if not Areas.pending_road_plots(region).is_empty():
 		_fail("Plots of opened roads are still marked as waiting for them.")
 		return
-	var counting := 0
+	var suggested := 0
 	for candidate in region.development_candidates:
-		if candidate.has("area_piece") and frame.grow(0.1).has_point(candidate["center_km"]) and Infill.describe(region, candidate).begins_with("Starts in"):
-			counting += 1
-	if counting == 0:
-		_fail("No suggestion inside the opened loop counts down.")
+		if candidate.has("area_piece") and frame.grow(0.1).has_point(candidate["center_km"]) and not Infill.describe(region, candidate).is_empty():
+			suggested += 1
+	if suggested == 0:
+		_fail("The opened loop offers no growth suggestion.")
 		return
-	print("Under construction the land is marked; once open, %d suggestion(s) count down." % counting)
+	print("Under construction the land is marked; once open, %d suggestion(s) appear." % suggested)
 	quit(0)
 
 

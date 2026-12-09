@@ -199,6 +199,17 @@ Each phase is playable on its own and ends with its tests and a screenshot tool.
 - **Done when:** a drawn arterial loop fills over weeks from its best-connected
   edge, the map shows the front advancing, and a screenshot sequence looks
   gradual rather than stamped.
+- **Result (done):** `GrowthSteps.assign` orders a district's blocks along a
+  connected front from its arterial frontage (street distance, Dijkstra) and
+  splits them into about 12 steps of at least 3 blocks. A step opens when 75%
+  of the open buildings are started; buildings start within the town's daily
+  growth budget (`InfillDirector.growth_budgets`, scaled by households and
+  desirability). Districts start without a countdown. Their outline follows
+  the opened blocks, while the whole planned layout stays claimed. The map
+  and the 3D ground draw only opened blocks. In `growth_front_smoke` a
+  1.6 km loop grows 78 blocks in 11 steps, opening every 3–7 days, and is
+  complete by about day 51. `tools/growth_sequence_shot.gd` (rendered) and
+  `tools/growth_debug_image.gd` (plain raster) show the sequence.
 
 **G2. Land value and growth feedback.**
 - The land value raster (§3.1), with per-use weights; fronts and lot uses read

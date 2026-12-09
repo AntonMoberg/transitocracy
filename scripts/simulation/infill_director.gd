@@ -6,10 +6,18 @@ extends RefCounted
 ## for the streets, and not too many districts still under construction.
 
 
-const COUNTDOWN_DAYS = 3
+const COUNTDOWN_DAYS = 0
 const MAX_ACTIVE_PER_CITY = 2
 ## A city has demand while fewer than this share of homes or jobs are empty.
 const VACANCY_TRIGGER = 0.12
+## How much more empty housing a desirable town tolerates before it stops
+## growing (times its relative desirability above neutral).
+const DESIRABILITY_SLACK = 0.6
+const NEUTRAL_DESIRABILITY = 58.0
+## A town with demand builds about this share of its households in new
+## capacity per day (scaled by desirability), and at least MIN_DAILY_GROWTH.
+const DAILY_GROWTH_SHARE = 0.006
+const MIN_DAILY_GROWTH = 4.0
 
 const WAITING = "waiting"
 const PAUSED = "paused"
@@ -116,22 +124,47 @@ static func advance_day(region, day_key: int, changed_city_ids: Array[int]) -> b
 	return started
 
 
+## How much a town builds today, in capacity units (a home, or two jobs):
+## a share of its households, more for a desirable town, none without demand.
+## Districts with planned buildings in open steps share it.
+static func growth_budgets(region) -> Dictionary:
+	var households: Dictionary = {}
+	var weighted: Dictionary = {}
+	for neighborhood in region.neighborhoods:
+		if neighborhood.development_state == "Dormant":
+			continue
+		households[neighborhood.city_id] = int(households.get(neighborhood.city_id, 0)) + neighborhood.households
+		weighted[neighborhood.city_id] = float(weighted.get(neighborhood.city_id, 0.0)) + neighborhood.desirability * float(neighborhood.households)
+	var budgets: Dictionary = {}
+	for city_id in households:
+		if region.growth_paused or not _has_demand(region, city_id):
+			continue
+		var count: int = int(households[city_id])
+		var pull: float = maxf(0.0, (float(weighted[city_id]) / maxf(1.0, float(count)) - NEUTRAL_DESIRABILITY) / NEUTRAL_DESIRABILITY)
+		budgets[city_id] = maxf(MIN_DAILY_GROWTH, float(count) * DAILY_GROWTH_SHARE * (0.5 + 4.0 * pull))
+	return budgets
+
+
 static func _active_projects(region, city_id: int) -> int:
 	var count := 0
 	for neighborhood in region.neighborhoods:
 		if neighborhood.city_id != city_id or neighborhood.development_plan == null or neighborhood.initially_developed:
 			continue
 		var plan = neighborhood.development_plan
-		if plan.active and plan.completed_phase < 3:
+		if plan.active and plan.completed_phase < neighborhood.street_layout.phase_count():
 			count += 1
 	return count
 
 
+## A town grows while few of its homes or workplaces are empty. A desirable
+## town (people want to move in) grows before it is full: the empty share it
+## tolerates rises with its desirability above neutral.
 static func _has_demand(region, city_id: int) -> bool:
 	var homes := 0
 	var households := 0
 	var workplaces := 0
 	var jobs := 0
+	var desirability := 0.0
 	for neighborhood in region.neighborhoods:
 		if neighborhood.city_id != city_id or neighborhood.development_state == "Dormant":
 			continue
@@ -139,8 +172,11 @@ static func _has_demand(region, city_id: int) -> bool:
 		households += neighborhood.households
 		workplaces += neighborhood.job_capacity
 		jobs += neighborhood.jobs
+		desirability += neighborhood.desirability * float(neighborhood.households)
 	if homes == 0 and workplaces == 0:
 		return true
+	var pull: float = maxf(0.0, (desirability / maxf(1.0, float(households)) - NEUTRAL_DESIRABILITY) / NEUTRAL_DESIRABILITY)
+	var trigger: float = VACANCY_TRIGGER + DESIRABILITY_SLACK * pull
 	var empty_homes: float = float(homes - households) / maxf(1.0, float(homes))
 	var empty_jobs: float = float(workplaces - jobs) / maxf(1.0, float(workplaces))
-	return empty_homes < VACANCY_TRIGGER or empty_jobs < VACANCY_TRIGGER
+	return empty_homes < trigger or empty_jobs < VACANCY_TRIGGER
