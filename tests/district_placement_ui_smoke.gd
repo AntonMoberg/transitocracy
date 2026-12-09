@@ -31,6 +31,17 @@ func _run() -> void:
 	main.district_settings.depth.value = 5
 	if main.map_view.district_placing != "rect:3x3:3x5":
 		errors.append("The block and size settings did not change the district (%s)" % main.map_view.district_placing)
+	# A T-shape takes the arm: its stem and bar thickness.
+	main.district_buttons["t"].emit_signal("pressed")
+	main.district_settings.width.value = 7
+	main.district_settings.arm.value = 3
+	var t_shape: Dictionary = Templates.by_id(main.map_view.district_placing)
+	if main.map_view.district_placing != "t:3x3:7x5x3" or t_shape.cells.size() != 8:
+		errors.append("The T-shape's arm did not change it (%s)" % main.map_view.district_placing)
+	main.district_settings.width.value = 3
+	main.district_buttons["rect"].emit_signal("pressed")
+	if main.district_settings.arm.editable:
+		errors.append("A rectangle has no arm to set")
 	if main.info_view != "Growth":
 		errors.append("Placing must show where the town wants to grow (the Growth view)")
 	if main.hud.demand_meter.values.is_empty():

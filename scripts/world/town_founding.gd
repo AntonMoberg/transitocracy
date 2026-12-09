@@ -150,7 +150,14 @@ static func _district_on(region, city_id: int, axis: Vector2, square: Vector2i, 
 			if turn % 2 == 1:
 				lattice_w = footprint[1]
 				lattice_h = footprint[0]
-			var template_id: String = Templates.make_id(kind[0], block, [along * MODULE_CELLS / int(block[0]), across * MODULE_CELLS / int(block[1])])
+			var size_blocks: Array = [along * MODULE_CELLS / int(block[0]), across * MODULE_CELLS / int(block[1])]
+			# An L of three squares: legs one square thick, which one arm
+			# size gives only with square blocks.
+			if kind[0] == "l":
+				if int(block[0]) != int(block[1]):
+					break
+				size_blocks.append(MODULE_CELLS / int(block[0]))
+			var template_id: String = Templates.make_id(kind[0], block, size_blocks)
 			for dy in range(lattice_h):
 				for dx in range(lattice_w):
 					var low := Vector2i(square.x - dx, square.y - dy)

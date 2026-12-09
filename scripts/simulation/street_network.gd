@@ -9,6 +9,7 @@ const Planner = preload("res://scripts/simulation/road_planner.gd")
 const Geography = preload("res://scripts/simulation/state_geography.gd")
 const Spatial = preload("res://scripts/simulation/street_spatial_index.gd")
 const RoadGraph = preload("res://scripts/simulation/road_graph.gd")
+const RoadLandWidths = preload("res://scripts/simulation/road_land.gd")
 const Paths = preload("res://scripts/simulation/street_paths.gd")
 const Character = preload("res://scripts/simulation/neighborhood_character.gd")
 const BorderSeams = preload("res://scripts/simulation/city_border_seams.gd")
@@ -57,7 +58,12 @@ static func mark_fronts(region, layout) -> void:
 		if link.points.size() < 2 or link.road_class == Roads.HIGHWAY:
 			continue
 		if Geography._bounds(link.points).intersects(box):
-			roads.append([link.points, ParcelGeometry.half_width_m(link.road_class, link.lanes_per_direction)])
+			var half: float = ParcelGeometry.half_width_m(link.road_class, link.lanes_per_direction)
+			# Lots beside an arterial start behind the land it keeps for
+			# widening (RoadLand's clearance), so no house stands in it.
+			if link.road_class == Roads.ARTERIAL:
+				half = maxf(half, (RoadLandWidths.width_for(link.road_class) * 0.5 + RoadLandWidths.CLEARANCE_KM) * 1000.0)
+			roads.append([link.points, half])
 	# Streets of neighbouring districts: a border street is built once and
 	# both districts' lots front it.
 	for street in AreaGrowth.district_streets(region, box, -1):

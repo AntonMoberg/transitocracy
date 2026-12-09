@@ -328,12 +328,13 @@ func set_shape_glyph(button: Button, outline: PackedVector2Array, streets: Array
 
 
 ## The district settings beside the shapes: block size and district size in
-## blocks. Returns {block: OptionButton, width: SpinBox, depth: SpinBox}.
+## blocks, and the arm of an L or T. Returns {block: OptionButton, width,
+## depth, arm: SpinBox}.
 func add_shape_settings(block_labels: Array, max_blocks: int) -> Dictionary:
 	var grid := GridContainer.new()
 	grid.columns = 2
 	grid.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	grid.add_theme_constant_override("v_separation", 4)
+	grid.add_theme_constant_override("v_separation", 1)
 	shape_row.add_child(grid)
 	var block_title := Label.new()
 	block_title.text = "Blocks"
@@ -369,7 +370,22 @@ func add_shape_settings(block_labels: Array, max_blocks: int) -> Dictionary:
 			var times := Label.new()
 			times.text = "×"
 			size_row.add_child(times)
-	return {"block": block, "width": spins[0], "depth": spins[1]}
+	# The arm on the size row: two rows fit the bar's height.
+	var arm_title := Label.new()
+	arm_title.text = "  Arm"
+	arm_title.add_theme_font_size_override("font_size", 11)
+	size_row.add_child(arm_title)
+	var arm := SpinBox.new()
+	arm.min_value = 1
+	arm.max_value = max_blocks - 1
+	arm.step = 1
+	arm.custom_minimum_size.x = 58
+	arm.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	arm.tooltip_text = "L and T: how many blocks thick the legs, stem and bar are."
+	arm.get_line_edit().add_theme_font_size_override("font_size", 11)
+	arm.get_line_edit().focus_mode = Control.FOCUS_CLICK
+	size_row.add_child(arm)
+	return {"block": block, "width": spins[0], "depth": spins[1], "arm": arm}
 
 
 func _build_drawer(title: String) -> void:

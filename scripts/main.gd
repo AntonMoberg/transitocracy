@@ -165,7 +165,7 @@ var district_buttons: Dictionary = {}
 ## The district settings: shape id → button, and the block and size controls.
 var district_settings: Dictionary = {}
 var district_block := [4, 2]
-var district_size := [4, 4]
+var district_size := [4, 4, 2]
 var district_status: Label
 var district_quarter := 0
 var district_cursor := Vector2.INF
@@ -2803,6 +2803,7 @@ func _build_district_controls() -> void:
 	district_settings.block.select(DistrictTemplates.BLOCK_SIZES.find(district_block))
 	district_settings.width.value = district_size[0]
 	district_settings.depth.value = district_size[1]
+	district_settings.arm.value = district_size[2]
 	district_settings.block.item_selected.connect(func(index: int) -> void:
 		district_block = DistrictTemplates.BLOCK_SIZES[index]
 		_district_settings_changed())
@@ -2811,6 +2812,9 @@ func _build_district_controls() -> void:
 		_district_settings_changed())
 	district_settings.depth.value_changed.connect(func(value: float) -> void:
 		district_size[1] = int(value)
+		_district_settings_changed())
+	district_settings.arm.value_changed.connect(func(value: float) -> void:
+		district_size[2] = int(value)
 		_district_settings_changed())
 	_refresh_shape_glyphs()
 	hud.shape_row.add_child(VSeparator.new())
@@ -2855,6 +2859,7 @@ func _refresh_shape_glyphs() -> void:
 func _district_settings_changed() -> void:
 	_refresh_shape_glyphs()
 	var shape: String = _placing_shape()
+	district_settings.arm.editable = shape != "rect"
 	if not shape.is_empty():
 		map_view.set_district_placing(_district_id(shape))
 		_update_district_ghost()
@@ -2863,6 +2868,9 @@ func _district_settings_changed() -> void:
 ## Starts placing a district shape, or stops with "".
 func _choose_district(template_id: String) -> void:
 	var pressed: String = template_id if template_id.begins_with("fill:") else template_id.get_slice(":", 0)
+	if not district_settings.is_empty():
+		# Rectangles have no arm.
+		district_settings.arm.editable = pressed != "rect"
 	for id in district_buttons:
 		district_buttons[id].set_pressed_no_signal(id == pressed and not template_id.is_empty())
 	if not template_id.is_empty() and park_tool_selector != null and park_tool_selector.selected != 0:

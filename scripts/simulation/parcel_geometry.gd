@@ -16,7 +16,12 @@ static func parcels(block: Dictionary, zone: String, density: int, character: St
 	var result: Array[Dictionary] = []
 	if block["park"]:
 		return result
-	var polygon: PackedVector2Array = block["polygon"]
+	var outline: PackedVector2Array = block["polygon"]
+	if outline.size() < 3:
+		return result
+	# Lots are cut from the land behind the kerbs: the block's outline runs
+	# along its streets' centre lines.
+	var polygon: PackedVector2Array = kerb_polygon(block)
 	if polygon.size() < 3:
 		return result
 	var axis: Vector2 = polygon[1] - polygon[0]
@@ -45,8 +50,7 @@ static func parcels(block: Dictionary, zone: String, density: int, character: St
 		var rect: Rect2 = lot_spec[0]
 		var facing: int = lot_spec[1]
 		var front: Vector2 = _lot_to_block(rect, facing, Vector2((rect.size.x if facing < 2 else rect.size.y) * 0.5, 0.0))
-		var street: float = _front_street_km(block, polygon, origin + axis * front.x + normal * front.y)
-		if street < 0.0:
+		if _front_street_km(block, outline, origin + axis * front.x + normal * front.y) < 0.0:
 			continue
 		var strip := PackedVector2Array([
 			origin + axis * rect.position.x + normal * rect.position.y,
@@ -66,8 +70,8 @@ static func parcels(block: Dictionary, zone: String, density: int, character: St
 		# Work in the lot's own frame: u along its street, v away from it.
 		var width: float = rect.size.x if facing < 2 else rect.size.y
 		var deep: float = rect.size.y if facing < 2 else rect.size.x
-		# Setbacks are from the kerb: the lot starts at the street's centre.
-		var footprint: Rect2 = _footprint(zone, profile, density, width, deep, margins + Vector3(street, 0.0, 0.0), rng)
+		# Setbacks are from the kerb, where the lot starts.
+		var footprint: Rect2 = _footprint(zone, profile, density, width, deep, margins, rng)
 		if facing >= 2 and zone not in ["Commercial", "Mixed"]:
 			# A house at the block's end: a wide lot, a house of ordinary
 			# width in its middle.
@@ -95,6 +99,42 @@ static func parcels(block: Dictionary, zone: String, density: int, character: St
 					if piece.size() >= 3 and Geography.polygon_area(piece) >= 0.000012 and (terrain == null or terrain.footprint_buildable(piece)):
 						footprints.append(piece)
 		result.append({"polygon": lot, "buildings": footprints})
+	return result
+
+
+## The block behind its kerbs: each side with a street (block["fronts"]) is
+## moved in by the street's half-width. Blocks without marks lose a local
+## street's half-width all round.
+static func kerb_polygon(block: Dictionary) -> PackedVector2Array:
+	var polygon: PackedVector2Array = block["polygon"]
+	var fronts: PackedByteArray = block.get("fronts", PackedByteArray())
+	var clockwise: bool = Geometry2D.is_polygon_clockwise(polygon)
+	var result: PackedVector2Array = polygon
+	for index in range(polygon.size()):
+		var half: float = (float(fronts[index]) if fronts.size() == polygon.size() else half_width_m("Local", 1)) * 0.001
+		if half <= 0.0:
+			continue
+		var a: Vector2 = polygon[index]
+		var b: Vector2 = polygon[(index + 1) % polygon.size()]
+		if a.distance_to(b) < 0.0005:
+			continue
+		var along: Vector2 = (b - a).normalized()
+		var inward: Vector2 = along.orthogonal()
+		if not Geometry2D.is_point_in_polygon((a + b) * 0.5 + inward * 0.0005, polygon):
+			inward = -inward
+		var strip := PackedVector2Array([a - along * half - inward * half, b + along * half - inward * half, b + along * half + inward * half, a - along * half + inward * half])
+		var best := PackedVector2Array()
+		var best_area := 0.0
+		for piece in Geometry2D.clip_polygons(result, strip):
+			if Geometry2D.is_polygon_clockwise(piece) != clockwise:
+				continue
+			var area: float = absf(Geography.polygon_area(piece))
+			if area > best_area:
+				best = piece
+				best_area = area
+		if best.size() < 3:
+			return PackedVector2Array()
+		result = best
 	return result
 
 
@@ -188,9 +228,6 @@ static func _front_street_km(block: Dictionary, polygon: PackedVector2Array, poi
 	return float(fronts[side]) * 0.001 if fronts[side] > 0 else -1.0
 
 
-## The deepest lot. Lots take half their block's depth, as in grid cities
-## (San Francisco's Sunset: 120 ft lots back to back), up to this.
-const MAX_LOT_DEPTH_KM := 0.06
 
 ## Lots of a block in its frame (x along its longest side, y across), as
 ## [Rect2, facing]: facing 0/1 front on the y-low/y-high street, 2/3 on the
@@ -204,9 +241,9 @@ static func lot_rects(bounds: Rect2, profile: String, lot_width: float = -1.0) -
 		lot_width = Character.frontage_km(profile)
 	var height: float = bounds.size.y
 	var rows: int = 2 if height >= (0.09 if profile == Character.LARGE_PLOT else 0.045) else 1
+	# Lots take half their block's depth, back to back, as in grid cities
+	# (San Francisco's Sunset: 120 ft lots), so the block is filled.
 	var lot_depth: float = height / float(rows)
-	if profile != Character.LARGE_PLOT:
-		lot_depth = minf(lot_depth, MAX_LOT_DEPTH_KM)
 	var end_depth: float = minf(lot_depth, 4.0 * lot_width)
 	var ends: bool = rows == 2 and profile != Character.LARGE_PLOT and bounds.size.x >= 2.0 * end_depth + 4.0 * lot_width
 	var x0: float = bounds.position.x + (end_depth if ends else 0.0)

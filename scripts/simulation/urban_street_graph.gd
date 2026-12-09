@@ -134,13 +134,15 @@ static func _connect_local_arterials(region, layout, road_context: Dictionary) -
 			var direction: Vector2 = (point - layout.nodes[other_id]).normalized()
 			var best_point := Vector2.ZERO
 			var best_distance := 0.17
+			# Only a connector carrying the street on straight (within ~10°):
+			# one at an angle cuts diagonally across the block beside it.
 			for link_index in Spatial.near_links(region, point):
 				var link = region.road_links[link_index]
 				if link.road_class != Roads.ARTERIAL:
 					continue
 				var projected: Vector2 = RoadPlanner.closest_point(link.points, point)
 				var distance: float = point.distance_to(projected)
-				if distance >= best_distance or distance > 0.002 and (projected - point).normalized().dot(direction) < 0.7:
+				if distance >= best_distance or distance > 0.002 and (projected - point).normalized().dot(direction) < 0.985:
 					continue
 				best_point = projected
 				best_distance = distance

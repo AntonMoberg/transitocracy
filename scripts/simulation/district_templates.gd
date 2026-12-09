@@ -27,23 +27,29 @@ const OVERLAP_KM2 := 0.0004
 const ROAD_INSIDE_KM := 0.015
 
 ## The shapes. A template is a shape, a block size in cells and a district
-## size in blocks, named by its id "<shape>:<bw>x<bh>:<w>x<h>": "rect:4x2:4x4"
-## is a rectangle four blocks by four, each block 4 × 2 cells (160 × 80 m).
+## size in blocks, named by its id "<shape>:<bw>x<bh>:<w>x<h>[x<arm>]":
+## "rect:4x2:4x4" is a rectangle four blocks by four, each block 4 × 2 cells
+## (160 × 80 m). L- and T-shapes have a third size, the arm: an L's legs and
+## a T's stem and bar are that many blocks thick.
 const SHAPES := [
-	{"id": "rect", "name": "Rectangle", "min": [1, 1]},
-	{"id": "l", "name": "L-shape", "min": [2, 2]},
-	{"id": "t", "name": "T-shape", "min": [3, 2]},
+	{"id": "rect", "name": "Rectangle", "min": [1, 1], "arm": false},
+	{"id": "l", "name": "L-shape", "min": [2, 2], "arm": true},
+	{"id": "t", "name": "T-shape", "min": [3, 2], "arm": true},
 ]
 ## Block sizes offered, in cells [along, across].
 const BLOCK_SIZES := [[2, 2], [3, 2], [4, 2], [5, 2], [3, 3], [4, 4], [8, 4]]
 ## District sizes offered, in blocks.
 const MAX_BLOCKS := 10
 ## Templates the tests and tools try: one of each kind of district.
-const PRESETS := ["rect:5x2:2x5", "rect:5x2:4x5", "rect:3x3:4x4", "rect:2x2:4x4", "l:4x2:4x8", "t:3x2:6x8", "rect:8x4:2x3"]
+const PRESETS := ["rect:5x2:2x5", "rect:5x2:4x5", "rect:3x3:4x4", "rect:2x2:4x4", "l:4x2:4x8x2", "t:3x2:6x8x2", "rect:8x4:2x3"]
 
 
+## A template id; `blocks` is [width, depth] or [width, depth, arm].
 static func make_id(shape: String, block: Array, blocks: Array) -> String:
-	return "%s:%dx%d:%dx%d" % [shape, block[0], block[1], blocks[0], blocks[1]]
+	var id := "%s:%dx%d:%dx%d" % [shape, block[0], block[1], blocks[0], blocks[1]]
+	if blocks.size() > 2 and shape != "rect":
+		id += "x%d" % blocks[2]
+	return id
 
 
 ## The template an id names: {id, shape, short, name, cells (outline in
@@ -58,25 +64,26 @@ static func by_id(template_id: String) -> Dictionary:
 			shape = option
 	var block: PackedStringArray = parts[1].split("x")
 	var size: PackedStringArray = parts[2].split("x")
-	if shape.is_empty() or block.size() != 2 or size.size() != 2:
+	if shape.is_empty() or block.size() != 2 or size.size() < 2:
 		return {}
 	var bw: int = maxi(1, int(block[0]))
 	var bh: int = maxi(1, int(block[1]))
 	var w: int = clampi(int(size[0]), shape.min[0], MAX_BLOCKS)
 	var h: int = clampi(int(size[1]), shape.min[1], MAX_BLOCKS)
 	var outline: Array = []
+	var arm := 0
 	match shape.id:
 		"rect":
 			outline = [[0, 0], [w, 0], [w, h], [0, h]]
 		"l":
-			var half_w: int = maxi(1, w / 2)
-			var half_h: int = maxi(1, h / 2)
-			outline = [[0, 0], [w, 0], [w, half_h], [half_w, half_h], [half_w, h], [0, h]]
+			# Legs `arm` thick: along the bottom and up the left side.
+			arm = clampi(int(size[2]) if size.size() > 2 else maxi(1, mini(w, h) / 2), 1, mini(w, h) - 1)
+			outline = [[0, 0], [w, 0], [w, arm], [arm, arm], [arm, h], [0, h]]
 		"t":
-			var stem: int = maxi(1, roundi(float(w) / 3.0))
-			var left: int = (w - stem) / 2
-			var bar: int = clampi(roundi(float(h) * 0.4), 1, h - 1)
-			outline = [[0, 0], [w, 0], [w, bar], [left + stem, bar], [left + stem, h], [left, h], [left, bar], [0, bar]]
+			# A bar `arm` deep along the bottom; a stem `arm` wide from its middle.
+			arm = clampi(int(size[2]) if size.size() > 2 else maxi(1, roundi(float(w) / 3.0)), 1, mini(w - 2, h - 1))
+			var left: int = (w - arm) / 2
+			outline = [[0, 0], [w, 0], [w, arm], [left + arm, arm], [left + arm, h], [left, h], [left, arm], [0, arm]]
 	var cells: Array = []
 	for corner in outline:
 		cells.append([corner[0] * bw, corner[1] * bh])
@@ -86,8 +93,10 @@ static func by_id(template_id: String) -> Dictionary:
 		pattern = StreetPatterns.INDUSTRIAL
 	elif bw <= 2 and bh <= 2:
 		pattern = StreetPatterns.FINE_GRID
-	return {"id": make_id(shape.id, [bw, bh], [w, h]), "shape": shape.id, "short": shape.name, "cells": cells, "block": [bw, bh], "blocks": [w, h], "pattern": pattern,
-		"name": "%s · %d × %d blocks of %d × %d m" % [shape.name, w, h, bw * roundi(CELL_KM * 1000.0), bh * roundi(CELL_KM * 1000.0)]}
+	var blocks: Array = [w, h, arm] if shape.arm else [w, h]
+	var arm_text: String = " (arm %d)" % arm if shape.arm else ""
+	return {"id": make_id(shape.id, [bw, bh], blocks), "shape": shape.id, "short": shape.name, "cells": cells, "block": [bw, bh], "blocks": blocks, "pattern": pattern,
+		"name": "%s · %d × %d blocks%s of %d × %d m" % [shape.name, w, h, arm_text, bw * roundi(CELL_KM * 1000.0), bh * roundi(CELL_KM * 1000.0)]}
 
 
 ## The outline in km, unplaced: cell (0, 0) at the origin, x along +x.
