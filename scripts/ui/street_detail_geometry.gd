@@ -153,23 +153,46 @@ static func _remember(points:PackedVector2Array,marked:Dictionary) -> void:
 				marked[cell].append([points[index-1],points[index]])
 
 
-## Whether a street lies along streets already marked (within 3 m, parallel,
-## over its whole length).
-static func _covered(points:PackedVector2Array,marked:Dictionary) -> bool:
+## The stretches of a street (km along it, as Vector2(from, to)) not lying
+## along streets already marked (within 3 m and parallel); none if it is
+## covered over its whole length.
+const COVER_STEP_KM:=.004
+static func _free_runs(points:PackedVector2Array,marked:Dictionary) -> Array:
 	var length:=Topology.length(points)
-	if length<.005: return false
-	var samples:int=maxi(3,ceili(length/.02))
-	for index in range(samples):
-		var sample:=Topology.sample(points,length*(index+.5)/samples)
-		var point:Vector2=sample.point
-		var found:=false
-		for segment in marked.get(Vector2i((point/.05).floor()),[]):
-			var a:Vector2=segment[0]
-			var b:Vector2=segment[1]
-			if a.distance_to(b)<.0005 or absf(Vector2(sample.direction).dot((b-a).normalized()))<.98: continue
-			if point.distance_to(Geometry2D.get_closest_point_to_segment(point,a,b))<.003: found=true; break
-		if not found: return false
-	return true
+	if length<.005: return [Vector2(0.0,length)]
+	var samples:int=maxi(3,ceili(length/COVER_STEP_KM))
+	var runs:Array=[]
+	var run_start:=-1.0
+	for index in range(samples+1):
+		var free:=false
+		if index<samples:
+			var sample:=Topology.sample(points,length*(index+.5)/samples)
+			var point:Vector2=sample.point
+			free=true
+			for segment in marked.get(Vector2i((point/.05).floor()),[]):
+				var a:Vector2=segment[0]
+				var b:Vector2=segment[1]
+				if a.distance_to(b)<.0005 or absf(Vector2(sample.direction).dot((b-a).normalized()))<.98: continue
+				if point.distance_to(Geometry2D.get_closest_point_to_segment(point,a,b))<.003: free=false; break
+		var at:float=length*float(index)/samples
+		if free and run_start<0.0: run_start=at
+		elif not free and run_start>=0.0:
+			runs.append(Vector2(run_start,at))
+			run_start=-1.0
+	var result:Array=[]
+	for run in runs:
+		if run.y-run.x>=.006: result.append(run)
+	return result
+
+
+## The parts of `runs` between low and high.
+static func _clip_runs(runs:Array,low:float,high:float) -> Array:
+	var result:Array=[]
+	for run in runs:
+		var a:float=maxf(low,run.x)
+		var b:float=minf(high,run.y)
+		if b-a>.001: result.append(Vector2(a,b))
+	return result
 
 
 ## The stretches of [low, high] km along a main road that run through town
@@ -330,8 +353,13 @@ static func prepare(source:Dictionary) -> void:
 	for f in roads:
 		var town_street:bool=f.get("urban",false) or f.get("local",false)
 		var points:PackedVector2Array=f.points
-		if _covered(points,marked): continue
+		# Only the stretches no street marked before lies along: two
+		# streets on one line (a district's street on a main road, or along
+		# the seam of two districts) are marked once, even where they only
+		# overlap in part.
+		var free:Array=_free_runs(points,marked)
 		_remember(points,marked)
+		if free.is_empty(): continue
 		var length:=Topology.length(points)
 		var start:Dictionary=nodes.get(node_key(points[0]),{})
 		var end:Dictionary=nodes.get(node_key(points[-1]),{})
@@ -364,25 +392,30 @@ static func prepare(source:Dictionary) -> void:
 			var stop:float=minf(high,gap.x)
 			var high_kerb:Variant=high_back if index==gaps.size()-1 else gap_nodes.get(gap,-1.0) # (gaps are single-precision)
 			if stop>low:
-				if town_street:
-					_markings(additions,f,Topology.slice(points,low,stop),f.identity+":%s" % low,[low_back,high_kerb])
-				else:
+				for piece in _clip_runs(free,low,stop):
+					var piece_low:float=piece.x
+					var piece_stop:float=piece.y
+					var piece_back:Variant=low_back if piece_low<=low+.0005 else -1.0
+					var piece_kerb:Variant=high_kerb if piece_stop>=stop-.0005 else -1.0
+					if town_street:
+						_markings(additions,f,Topology.slice(points,piece_low,piece_stop),f.identity+":%s" % piece_low,[piece_back,piece_kerb])
+						continue
 					# A main road is marked and has sidewalks all the way, as
 					# in town, so it does not turn bare where it leaves town;
 					# it has parking stalls only in town.
-					var town:Array=_town_runs(points,low,stop,urban_grid)
-					var cursor:=low
+					var town:Array=_town_runs(points,piece_low,piece_stop,urban_grid)
+					var cursor:=piece_low
 					var runs:Array=[]
 					for run in town:
 						if run.x>cursor+.0005: runs.append([Vector2(cursor,run.x),false])
 						runs.append([run,true])
 						cursor=run.y
-					if stop>cursor+.0005: runs.append([Vector2(cursor,stop),false])
+					if piece_stop>cursor+.0005: runs.append([Vector2(cursor,piece_stop),false])
 					for entry in runs:
 						var run:Vector2=entry[0]
 						var path:=Topology.slice(points,run.x,run.y)
 						var identity:String=f.identity+":%s" % run.x
-						_markings(additions,f,path,identity,[low_back if run.x<=low+.0005 else -1.0,high_kerb if run.y>=stop-.0005 else -1.0],entry[1])
+						_markings(additions,f,path,identity,[piece_back if run.x<=piece_low+.0005 else -1.0,piece_kerb if run.y>=piece_stop-.0005 else -1.0],entry[1])
 						additions.append({"identity":identity+":walk","kind":"line","layer":"sidewalks","points":path,"meters":Section.carriageway(_road_class(f),f.get("lanes",1))+4.0,"slot":-8,"min_ppk":500.0})
 			low=maxf(low,gap.y)
 			low_back=gap_nodes.get(gap,-1.0)

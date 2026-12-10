@@ -145,6 +145,65 @@ func _run() -> void:
 			_check(TransitNetwork.reversals(turn_plan.line.path_points).size() >= 1, "the path turns back on itself at the terminus")
 			var laid: float = TransitNetwork.new_track_km(region, turn_plan.line.path_points, true)
 			_check(laid < span + 0.15, "coming back along the same street lays no second track (%.3f km for %.3f km of street)" % [laid, span])
+			# Each terminus: one track on the platform's side from the tip back
+			# past the stop, both ways; a crossover before it.
+			var closed: PackedVector2Array = turn_plan.line.path_points.duplicate()
+			closed.append(closed[0])
+			var layout: Dictionary = TransitNetwork.lane_layout(turn_plan.line, closed)
+			var dense: PackedVector2Array = layout.points
+			var lane: PackedVector2Array = TransitNetwork.lane_path(turn_plan.line, closed, 0.002)
+			_check(turn_plan.line.get("turnbacks", []).size() == TransitNetwork.reversals(dense).size(), "every turn back is recorded")
+			# Platforms on both sides at the far end: the double track runs past
+			# both and crosses over beyond them; one platform (going on past a
+			# stop to turn back): one track on its side from the tip back past
+			# it.
+			for tip in TransitNetwork.reversals(dense):
+				var twin := false
+				for turnback in turn_plan.line.turnbacks:
+					if Vector2(turnback.tip).distance_to(dense[tip]) < 0.003:
+						twin = int(turnback.single) == 0
+				var right_side := true
+				for index in range(dense.size()):
+					var gap: float = dense[index].distance_to(dense[tip])
+					var offset: Vector2 = lane[index] - dense[index]
+					var travel: Vector2 = TransitNetwork.travel_normal(dense, index)
+					if twin and gap > TransitStreets.REVERSE_STUB_KM + 0.001 and gap < 0.06:
+						right_side = right_side and offset.dot(travel) > 0.0
+				_check(not twin or right_side, "past twin platforms, each way keeps its own track (%s)" % dense[tip])
+			_check(turn_plan.line.turnbacks.any(func(t): return int(t.single) == 0), "the stop across the street is a twin-platform terminus")
+		# Without the stop across the street, the far stop has one platform: one
+		# track on its side from the tip back past it, a crossover before.
+		var single_ids: Array = [ids[0], ids[1], ids[3]]
+		var single_points: Array = []
+		for stop_id in single_ids:
+			single_points.append(TransitNetwork.find_stop(region, stop_id).point)
+		var single_plan: Dictionary = TransitNetwork.plan_line(region, TransitNetwork.BUS, single_points, true, 10.0, [], single_ids)
+		_check(single_plan.ok, "a loop can turn back at a one-sided stop (%s)" % single_plan.get("reason", ""))
+		if single_plan.ok:
+			var closed: PackedVector2Array = single_plan.line.path_points.duplicate()
+			closed.append(closed[0])
+			var dense: PackedVector2Array = TransitNetwork.lane_layout(single_plan.line, closed).points
+			var lane: PackedVector2Array = TransitNetwork.lane_path(single_plan.line, closed, 0.002)
+			var platform: Dictionary = TransitNetwork.find_stop(region, ids[1])
+			var kerb: Vector2 = TransitNetwork.stop_marker(platform) - platform.point
+			var tips: PackedInt32Array = TransitNetwork.reversals(dense)
+			var found := false
+			for tip in tips:
+				if dense[tip].distance_to(platform.point) > TransitStreets.REVERSE_STUB_KM + 0.002:
+					continue
+				found = true
+				var single := true
+				var both := false
+				for index in range(dense.size()):
+					var gap: float = dense[index].distance_to(dense[tip])
+					var side: float = (lane[index] - dense[index]).dot(kerb)
+					if gap < TransitNetwork.TERMINUS_SINGLE_KM - 0.002:
+						single = single and side > 0.0
+					elif gap > TransitNetwork.TERMINUS_SINGLE_KM + TransitNetwork.CROSSOVER_KM - 0.002 and gap < 0.1 and side < 0.0:
+						both = true
+				_check(single, "one track, on the platform's side, from the tip back past the stop")
+				_check(both, "double track before the crossover")
+			_check(found, "the line turns back past the one-sided stop")
 		# Corners are drawn round; turning back stays a sharp reversal.
 		var corner := PackedVector2Array([Vector2(0, 0), Vector2(0.1, 0), Vector2(0.1, 0.1), Vector2(0.1, 0.05)])
 		var rounded: PackedVector2Array = TransitNetwork.rounded_path(corner, TransitNetwork.TRAM)

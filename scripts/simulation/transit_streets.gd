@@ -20,7 +20,7 @@ const MAIN = "main"
 ## Turning back at a stop: how far past it the vehicle runs before reversing
 ## (a tram's stub track and crossover), and what the manoeuvre costs, in km of
 ## street, so a short way round a block still wins over it.
-const REVERSE_STUB_KM = 0.03
+const REVERSE_STUB_KM = 0.02
 const REVERSE_PENALTY_KM = 0.15
 
 
@@ -202,12 +202,18 @@ static func _reverse_at(street_graph: Dictionary, from_stop: Dictionary, to_stop
 	var after := PackedVector2Array()
 	var extra_length := 0.0
 	var extra_cost := 0.0
+	# Each turn back: its tip and the side of the single track running up to
+	# it (+1 right of the way the vehicle comes in, -1 left): the stop's side,
+	# where its platform is (TransitNetwork.lane_layout).
+	var turnbacks: Array = []
 	if at_start:
+		# Served on its own side, then on past the stop and back.
 		var stub: Array = _stub(street_graph, from_stop, int(from_stop.dir))
 		before = stub[0]
 		extra_length += stub[1]
 		extra_cost += stub[2] + REVERSE_PENALTY_KM
 		start.dir = -int(from_stop.dir)
+		turnbacks.append({"tip": stub[3], "single": 1})
 	if at_end:
 		# Run on past the stop the way it was approached, then back into it.
 		var stub: Array = _stub(street_graph, to_stop, -int(to_stop.dir))
@@ -216,10 +222,15 @@ static func _reverse_at(street_graph: Dictionary, from_stop: Dictionary, to_stop
 		extra_length += stub[1]
 		extra_cost += stub[2] + REVERSE_PENALTY_KM
 		finish.dir = -int(to_stop.dir)
+		turnbacks.append({"tip": stub[3], "single": -1})
 	var rest: Dictionary
 	if finish.edge == start.edge and absf(finish.offset - start.offset) < 0.0005 and int(finish.get("dir", 0)) == int(start.get("dir", 0)):
-		# Turned round, the stop is right there (across the street).
+		# Turned round, the stop is right there (across the street): one
+		# platform each side, so the vehicle reverses past both (0: no
+		# single track up to the tip).
 		rest = {"points": PackedVector2Array([start.point]), "length": 0.0, "cost": 0.0}
+		for turnback in turnbacks:
+			turnback.single = 0
 	else:
 		rest = _route(street_graph, start, finish)
 	if rest.is_empty():
@@ -228,18 +239,18 @@ static func _reverse_at(street_graph: Dictionary, from_stop: Dictionary, to_stop
 	_append(points, before)
 	_append(points, rest.points)
 	_append(points, after)
-	return {"points": points, "length": float(rest.length) + extra_length, "cost": float(rest.cost) + extra_cost, "reverses": true}
+	return {"points": points, "length": float(rest.length) + extra_length, "cost": float(rest.cost) + extra_cost, "turnbacks": turnbacks}
 
 
 ## From a stop on along its street (`direction` +1 along the edge, -1
-## against) up to REVERSE_STUB_KM and back to it: [points, length, cost].
+## against) up to REVERSE_STUB_KM and back to it: [points, length, cost, tip].
 static func _stub(street_graph: Dictionary, stop: Dictionary, direction: int) -> Array:
 	var edge: Dictionary = street_graph.edges[stop.edge]
 	var stub_end: float = clampf(stop.offset + float(direction) * REVERSE_STUB_KM, 0.0, edge.length)
 	var stub: float = absf(stub_end - stop.offset)
 	var points: PackedVector2Array = _slice(edge.path, stop.offset, stub_end)
 	_append(points, _slice(edge.path, stub_end, stop.offset))
-	return [points, 2.0 * stub, 2.0 * stub * edge.cost / edge.length]
+	return [points, 2.0 * stub, 2.0 * stub * edge.cost / edge.length, _point_at(edge.path, stub_end)]
 
 
 static func _route(street_graph: Dictionary, from_stop: Dictionary, to_stop: Dictionary) -> Dictionary:

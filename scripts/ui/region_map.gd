@@ -2509,22 +2509,35 @@ func _draw_transit_line(pen, line: Dictionary, color: Color, width: float, dashe
 	var path := PackedVector2Array()
 	var mode: String = String(line.get("mode", "Bus"))
 	var loop: bool = bool(line.get("loop", false))
-	for point in TransitNetwork.rounded_path(line.path_points, mode, loop):
+	var world: PackedVector2Array = TransitNetwork.rounded_path(line.path_points, mode, loop)
+	if loop and mode != "Metro" and world.size() > 1:
+		world.append(world[0])
+	for point in world:
 		path.append(_world_to_screen(point))
 	if path.size() < 2 or not Rect2(Vector2.ZERO, size).grow(200.0).intersects(_points_rect(path)):
 		return
-	if loop and mode != "Metro":
-		path.append(path[0])
 	if mode == "Metro":
 		width += 1.5
 	var kinds: Array = line.get("segments", [])
+	# Half a stroke plus a clear gap from the centreline, so the two
+	# directions read as separate lines.
+	var gap: float = width * 0.5 + 3.0
 	for direction in ([1] if loop else [1, -1]):
 		var points: PackedVector2Array = path.duplicate()
 		if direction < 0:
 			points.reverse()
-		# Half a stroke plus a clear gap from the centreline, so the two
-		# directions read as separate lines.
-		var lane: PackedVector2Array = _offset_polyline(points, -(width * 0.5 + 3.0))
+		var lane: PackedVector2Array
+		if loop and mode != "Metro":
+			# Laid out at its termini: one track past the platform.
+			var layout: Dictionary = TransitNetwork.lane_layout(line, world)
+			lane = PackedVector2Array()
+			var dense: PackedVector2Array = layout.points
+			for index in range(dense.size()):
+				var screen: Vector2 = _world_to_screen(dense[index])
+				var ahead: Vector2 = _world_to_screen(dense[index] + TransitNetwork.travel_normal(dense, index) * 0.001)
+				lane.append(screen + (ahead - screen).normalized() * gap * float(layout.place[index]))
+		else:
+			lane = _offset_polyline(points, -gap)
 		if mode == "Metro":
 			# Tunnels dashed, viaducts solid with a dark casing.
 			for leg in range(lane.size() - 1):

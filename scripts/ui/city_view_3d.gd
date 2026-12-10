@@ -117,7 +117,6 @@ const VIADUCT_M = 9.0
 const INFO_LIFT = 0.35
 const STOP_GREY = Color("8a979c")
 const LANE_OFFSET_M = 1.75 # centre of the right-hand lane
-const CROSSOVER_M = 18.0 # length of a tram crossover where a line turns back
 const BUS_BAY = Color("e7d27a")
 const TRACK_BED = Color("8f979e")
 const RAIL_COLOR = Color("4a5055")
@@ -889,11 +888,12 @@ func _add_line(node: Node3D, line: Dictionary, color: Color, lift: float) -> voi
 	var width_m: float = 1.2 if close else 4.5 * scale
 	var offset_m: float = LANE_OFFSET_M if close else 2.6 * scale
 	var height: float = 0.17 if close else lift * scale
-	for direction in ([1] if bool(line.get("loop", false)) else [1, -1]):
+	for direction in ([1] if loop else [1, -1]):
 		var points: PackedVector2Array = path.duplicate()
 		if direction < 0:
 			points.reverse()
-		var lane: PackedVector2Array = _offset_path(points, offset_m)
+		# A loop laid out at its termini: one track past the platform.
+		var lane: PackedVector2Array = TransitNetwork.lane_path(line, points, offset_m / 1000.0) if loop else _offset_path(points, offset_m)
 		_ribbon(ribbon, lane, width_m, height, color)
 		_lane_arrows(ribbon, lane, (40.0 if close else 70.0 * scale), width_m * (1.0 if close else 0.8), height + 0.03 * (1.0 if close else scale), Color.WHITE)
 	if not close and line.get("stop_ids", []).is_empty():
@@ -927,9 +927,9 @@ func _lane_arrows(batch: Batch, lane: PackedVector2Array, spacing_m: float, size
 
 ## Double tram track laid in the street: a paved bed and four rails, round
 ## corners on the tram's turning radius. Where the line turns back (a
-## terminus), the track runs on past the stop and a crossover joins the two
-## tracks: the tram comes in on its right-hand track, reverses over the
-## crossover and leaves on the other.
+## terminus, TransitNetwork.lane_layout), the double track ends in a crossover
+## before the platform and one track runs on past it to the tip, where the
+## tram reverses.
 func _add_rails(node: Node3D, line: Dictionary) -> void:
 	var loop: bool = bool(line.get("loop", false))
 	var path: PackedVector2Array = TransitNetwork.rounded_path(line.path_points, TransitNetwork.TRAM, loop)
@@ -937,30 +937,51 @@ func _add_rails(node: Node3D, line: Dictionary) -> void:
 		path = path.duplicate()
 		path.append(path[0])
 	var batch := Batch.new()
-	var tips: PackedInt32Array = TransitNetwork.reversals(path)
+	var layout: Dictionary = TransitNetwork.lane_layout(line, path)
+	var points: PackedVector2Array = layout.points
+	var near: PackedByteArray = layout.near
+	var tips: PackedInt32Array = TransitNetwork.reversals(points)
+	# Runs between reversals; each split into the double track and, by a
+	# terminus, the tram's own track only.
 	var start := 0
-	for end in Array(tips) + [path.size() - 1]:
-		var run: PackedVector2Array = path.slice(start, end + 1)
-		start = end
-		if run.size() < 2:
-			continue
-		_ribbon(batch, run, 6.4, 0.125, TRACK_BED)
-		for track in [-1.75, 1.75]:
+	for end in Array(tips) + [points.size() - 1]:
+		var index: int = start
+		while index < end:
+			var terminus: bool = near[index] == 1 or near[index + 1] == 1
+			var piece := PackedVector2Array([points[index]])
+			var places := PackedFloat32Array([layout.place[index]])
+			while index < end and (near[index] == 1 or near[index + 1] == 1) == terminus:
+				index += 1
+				piece.append(points[index])
+				places.append(layout.place[index])
+			if piece.size() < 2:
+				continue
+			if not terminus:
+				_ribbon(batch, piece, 6.4, 0.125, TRACK_BED)
+				for track in [-1.75, 1.75]:
+					for rail in [-0.72, 0.72]:
+						_ribbon(batch, _offset_path(piece, track + rail), 0.16, 0.135, RAIL_COLOR, PackedFloat32Array(), false)
+				continue
+			var normals: Array = []
+			for k in range(piece.size()):
+				normals.append(_piece_normal(piece, k))
+			var bed := PackedVector2Array()
+			for k in range(piece.size()):
+				bed.append(piece[k] + normals[k] * 1.75 * places[k] / 1000.0)
+			_ribbon(batch, bed, 3.2, 0.126, TRACK_BED)
 			for rail in [-0.72, 0.72]:
-				_ribbon(batch, _offset_path(run, track + rail), 0.16, 0.135, RAIL_COLOR, PackedFloat32Array(), false)
-	for tip in tips:
-		var incoming: Vector2 = (path[tip] - path[tip - 1]).normalized()
-		var right := Vector2(-incoming.y, incoming.x)
-		var room_m: float = path[tip].distance_to(path[tip - 1]) * 1000.0
-		var near_m: float = minf(3.0, room_m * 0.2)
-		var far_m: float = minf(near_m + CROSSOVER_M, room_m)
-		var from: Vector2 = path[tip] - incoming * near_m / 1000.0 + right * 1.75 / 1000.0
-		var to: Vector2 = path[tip] - incoming * far_m / 1000.0 - right * 1.75 / 1000.0
-		var across: Vector2 = (to - from).normalized()
-		var normal := Vector2(-across.y, across.x)
-		for rail in [-0.72, 0.72]:
-			_ribbon(batch, PackedVector2Array([from + normal * rail / 1000.0, to + normal * rail / 1000.0]), 0.16, 0.14, RAIL_COLOR, PackedFloat32Array(), false)
+				var rails := PackedVector2Array()
+				for k in range(piece.size()):
+					rails.append(piece[k] + normals[k] * (1.75 * places[k] + rail) / 1000.0)
+				_ribbon(batch, rails, 0.16, 0.135, RAIL_COLOR, PackedFloat32Array(), false)
+		start = end
 	_add_mesh(node, batch, "roads")
+
+
+## The right-hand normal of a run (no reversal inside it) at point k.
+func _piece_normal(piece: PackedVector2Array, k: int) -> Vector2:
+	var along: Vector2 = (piece[mini(piece.size() - 1, k + 1)] - piece[maxi(0, k - 1)]).normalized()
+	return Vector2(-along.y, along.x)
 
 
 ## A polyline moved sideways by offset_m (positive = right of travel).

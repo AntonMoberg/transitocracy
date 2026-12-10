@@ -11,8 +11,10 @@ func _initialize() -> void:
 
 func _run() -> void:
 	var seed_value := 1729
+	var one_sided := false
 	for argument in OS.get_cmdline_user_args():
 		if argument.begins_with("seed="): seed_value = int(argument.substr(5))
+		if argument == "one_sided": one_sided = true
 	root.size = Vector2i(1400, 950)
 	var main = await Fixture.attach(self, seed_value)
 	main.playing = false
@@ -51,6 +53,9 @@ func _run() -> void:
 		[far_a.lerp(corner, 0.25), -along_a], [corner.lerp(far_b, 0.75), along_b],
 		[corner.lerp(far_b, 0.75), -along_b], [far_a.lerp(corner, 0.25), along_a],
 	]
+	if one_sided:
+		# The far stop on one side only: the tram turns back past it.
+		wanted.remove_at(2)
 	var ids: Array = []
 	var points: Array = []
 	for entry in wanted:
