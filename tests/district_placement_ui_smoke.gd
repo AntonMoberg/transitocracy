@@ -25,18 +25,18 @@ func _run() -> void:
 	if not main.hud.shape_bar.visible or main.hud.shape_row.get_child_count() < Templates.SHAPES.size() + 4:
 		errors.append("The shape bar must show every district shape while Zoning is open")
 	# The settings change the district being placed.
-	main.district_settings.block.select(Templates.BLOCK_SIZES.find([3, 3]))
-	main.district_settings.block.item_selected.emit(Templates.BLOCK_SIZES.find([3, 3]))
+	main.district_settings.block.select(Templates.BLOCK_SIZES.find([3, 2]))
+	main.district_settings.block.item_selected.emit(Templates.BLOCK_SIZES.find([3, 2]))
 	main.district_settings.width.value = 3
 	main.district_settings.depth.value = 5
-	if main.map_view.district_placing != "rect:3x3:3x5":
+	if main.map_view.district_placing != "rect:3x2:3x5":
 		errors.append("The block and size settings did not change the district (%s)" % main.map_view.district_placing)
 	# A T-shape takes the arm: its stem and bar thickness.
 	main.district_buttons["t"].emit_signal("pressed")
 	main.district_settings.width.value = 7
 	main.district_settings.arm.value = 3
 	var t_shape: Dictionary = Templates.by_id(main.map_view.district_placing)
-	if main.map_view.district_placing != "t:3x3:7x5x3" or t_shape.cells.size() != 8:
+	if main.map_view.district_placing != "t:3x2:7x5x3" or t_shape.cells.size() != 8:
 		errors.append("The T-shape's arm did not change it (%s)" % main.map_view.district_placing)
 	main.district_settings.width.value = 3
 	main.district_buttons["rect"].emit_signal("pressed")

@@ -44,10 +44,29 @@ static func parcels(block: Dictionary, zone: String, density: int, character: St
 	rng.seed = int(block["seed"])
 	var margins: Vector3 = Character.margins_km(profile, density, zone)
 	var detached: bool = Character.detached(profile, density, zone)
+	# Rows of houses, or of shops with flats over them, want a shallow block,
+	# their lots no deeper than a house and its back yard (Philadelphia,
+	# Baltimore); a deeper block would leave a wide empty middle. There homes
+	# are detached houses, and shops and flats apartment buildings.
+	var lot_depth: float = minf(bounds.size.y * (0.5 if bounds.size.y >= 0.045 else 1.0), MAX_LOT_DEPTH_KM)
+	var apartments := false
+	if not detached and density <= 1 and profile in [Character.FINE_GRAIN, Character.GARDEN] and zone in ["Residential", "Mixed"] and lot_depth > ROW_LOT_DEPTH_KM:
+		if zone == "Residential":
+			density = 0
+			detached = true
+			margins = Character.margins_km(profile, density, zone)
+		else:
+			apartments = true
+			margins = Character.margins_km(profile, 2, "Residential")
 	# Detached houses: each block has its own lot size, from tight 40 ft lots
-	# to airy ones a hundred feet wide.
-	var lot_width: float = Character.detached_lot_km(profile, polygon[0]) if detached else Character.frontage_km(profile, density, zone)
-	for lot_spec in lot_rects(bounds, profile, lot_width):
+	# to airy ones a hundred feet wide, wider on deeper lots, and varying lot
+	# to lot.
+	var lot_width: float = Character.frontage_km(profile, density, zone)
+	if detached:
+		lot_width = Character.detached_lot_km(profile, polygon[0]) * (1.0 + 0.4 * _roomy(lot_depth))
+	elif apartments:
+		lot_width = Character.frontage_km(profile, 2, "Residential")
+	for lot_spec in lot_rects(bounds, profile, lot_width, int(block["seed"]) if detached else -1):
 		var rect: Rect2 = lot_spec[0]
 		var facing: int = lot_spec[1]
 		var front: Vector2 = _lot_to_block(rect, facing, Vector2((rect.size.x if facing < 2 else rect.size.y) * 0.5, 0.0))
@@ -75,7 +94,7 @@ static func parcels(block: Dictionary, zone: String, density: int, character: St
 		var width: float = rect.size.x if facing < 2 else rect.size.y
 		var deep: float = rect.size.y if facing < 2 else rect.size.x
 		# Setbacks are from the kerb, where the lot starts.
-		var footprint: Rect2 = _footprint(zone, profile, density, width, deep, Vector3(maxf(margins.x, reserve + HOUSE_STEP_KM), margins.y, margins.z), rng)
+		var footprint: Rect2 = _footprint(zone, profile, density, width, deep, Vector3(maxf(margins.x, reserve + HOUSE_STEP_KM), margins.y, margins.z), rng, detached)
 		if facing >= 2 and zone not in ["Commercial", "Mixed"]:
 			# A house at the block's end: a wide lot, a house of ordinary
 			# width in its middle.
@@ -338,6 +357,16 @@ static func _front_street_km(block: Dictionary, polygon: PackedVector2Array, poi
 ## The deepest house lot: a deeper block keeps a shared courtyard in its
 ## middle rather than lots a hundred metres long.
 const MAX_LOT_DEPTH_KM := 0.045
+## The deepest lot a row house (or a row of shops) stands on.
+const ROW_LOT_DEPTH_KM := 0.035
+## Lot widths along a row of detached houses, as shares of the block's own.
+const LOT_WIDTH_SHARES := [0.8, 1.0, 1.0, 1.2, 1.5]
+
+
+## How roomy a detached lot `deep` km deep is: 0 for an ordinary 30 m lot to
+## 1 for one 45 m deep, with a house and garden to match.
+static func _roomy(deep: float) -> float:
+	return clampf((deep - 0.030) / 0.015, 0.0, 1.0)
 
 ## Lots of a block in its frame (x along its longest side, y across), as
 ## [Rect2, facing]: facing 0/1 front on the y-low/y-high street, 2/3 on the
@@ -347,7 +376,7 @@ const MAX_LOT_DEPTH_KM := 0.045
 ## or three wider lots facing the street across its short side. A block deeper
 ## than two lots (Barcelona, Salt Lake City) is lined with lots on all four
 ## sides around a courtyard left open in its middle.
-static func lot_rects(bounds: Rect2, profile: String, lot_width: float = -1.0) -> Array:
+static func lot_rects(bounds: Rect2, profile: String, lot_width: float = -1.0, vary_seed: int = -1) -> Array:
 	var result: Array = []
 	if lot_width <= 0.0:
 		lot_width = Character.frontage_km(profile)
@@ -363,10 +392,26 @@ static func lot_rects(bounds: Rect2, profile: String, lot_width: float = -1.0) -
 	var x0: float = bounds.position.x + (end_depth if ends else 0.0)
 	var x1: float = bounds.end.x - (end_depth if ends else 0.0)
 	var columns: int = clampi(roundi((x1 - x0) / lot_width), 1, 60)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = vary_seed
 	for row in range(rows):
-		for column in range(columns):
-			var a: float = x0 + (x1 - x0) * float(column) / float(columns)
-			var b: float = x0 + (x1 - x0) * float(column + 1) / float(columns)
+		# Lot lines along the row, as shares of it: even, or (vary_seed set)
+		# lots of LOT_WIDTH_SHARES of the width, a different mix each row.
+		var cuts: Array = []
+		for column in range(columns + 1):
+			cuts.append(float(column) / float(columns))
+		if vary_seed >= 0:
+			var widths: Array = []
+			var total := 0.0
+			while total < (x1 - x0) - lot_width * 0.5 or widths.is_empty():
+				widths.append(lot_width * float(LOT_WIDTH_SHARES[rng.randi() % LOT_WIDTH_SHARES.size()]))
+				total += widths[-1]
+			cuts = [0.0]
+			for width in widths:
+				cuts.append(cuts[-1] + width / total)
+		for column in range(cuts.size() - 1):
+			var a: float = x0 + (x1 - x0) * float(cuts[column])
+			var b: float = x0 + (x1 - x0) * float(cuts[column + 1])
 			var y: float = bounds.position.y if row == 0 else bounds.end.y - lot_depth
 			result.append([Rect2(Vector2(a, y), Vector2(b - a, lot_depth)), row])
 	if ends:
@@ -393,17 +438,18 @@ static func _lot_to_block(rect: Rect2, facing: int, point: Vector2) -> Vector2:
 ## The building on a lot `width` wide and `deep` deep, in the lot frame.
 ## Row houses, shops and flats fill the lot's width (party walls, as on
 ## grid-city streets); detached houses keep side yards.
-static func _footprint(zone: String, profile: String, density: int, width: float, deep: float, margins: Vector3, rng: RandomNumberGenerator) -> Rect2:
+static func _footprint(zone: String, profile: String, density: int, width: float, deep: float, margins: Vector3, rng: RandomNumberGenerator, detached: bool = false) -> Rect2:
 	var front: float = margins.x
 	var side: float = margins.y
 	var rear: float = margins.z
 	var depth: float = rng.randf_range(.015, .020)
 	var span: float = width - 2.0 * side
-	if Character.detached(profile, density, zone):
-		# Bigger houses, set further back, on wider lots; the house stands
-		# in the middle of its lot with side yards.
-		depth = rng.randf_range(.010, .016)
-		span = clampf(span * rng.randf_range(0.6, 0.85), 0.008, 0.020)
+	if detached or Character.detached(profile, density, zone):
+		# Bigger houses, set further back, on wider and deeper lots; the
+		# house stands in the middle of its lot with side yards.
+		var roomy: float = _roomy(deep)
+		depth = rng.randf_range(.010, .016) + roomy * rng.randf_range(.002, .006)
+		span = clampf(span * rng.randf_range(0.6, 0.85), 0.008, 0.020 + roomy * 0.006)
 		front += clampf(width - 0.014, 0.0, 0.016) * rng.randf_range(0.3, 0.6)
 		return Rect2(Vector2((width - span) * 0.5 + rng.randf_range(-0.15, 0.15) * (width - span), front), Vector2(span, minf(depth, deep - front - rear)))
 	elif profile == Character.COURTYARD and zone in ["Residential", "Mixed"]:

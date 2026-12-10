@@ -36,12 +36,15 @@ const SHAPES := [
 	{"id": "l", "name": "L-shape", "min": [2, 2], "arm": true},
 	{"id": "t", "name": "T-shape", "min": [3, 2], "arm": true},
 ]
-## Block sizes offered, in cells [along, across].
-const BLOCK_SIZES := [[2, 2], [3, 2], [4, 2], [5, 2], [3, 3], [4, 4], [8, 4]]
+## Block sizes offered, in cells [along, across]: as in real grid cities, a
+## block is at most about 80 m deep (two rows of lots back to back) and
+## 200 m long.
+const BLOCK_SIZES := [[2, 2], [3, 2], [4, 2], [5, 2]]
+const MAX_BLOCK_CELLS := Vector2i(5, 2)
 ## District sizes offered, in blocks.
 const MAX_BLOCKS := 10
 ## Templates the tests and tools try: one of each kind of district.
-const PRESETS := ["rect:5x2:2x5", "rect:5x2:4x5", "rect:3x3:4x4", "rect:2x2:4x4", "l:4x2:4x8x2", "t:3x2:6x8x2", "rect:8x4:2x3"]
+const PRESETS := ["rect:5x2:2x5", "rect:5x2:4x5", "rect:3x2:4x4", "rect:2x2:4x4", "l:4x2:4x8x2", "t:3x2:6x8x2", "rect:4x2:3x3"]
 
 
 ## A template id; `blocks` is [width, depth] or [width, depth, arm].
@@ -66,8 +69,8 @@ static func by_id(template_id: String) -> Dictionary:
 	var size: PackedStringArray = parts[2].split("x")
 	if shape.is_empty() or block.size() != 2 or size.size() < 2:
 		return {}
-	var bw: int = maxi(1, int(block[0]))
-	var bh: int = maxi(1, int(block[1]))
+	var bw: int = clampi(int(block[0]), 1, MAX_BLOCK_CELLS.x)
+	var bh: int = clampi(int(block[1]), 1, MAX_BLOCK_CELLS.y)
 	var w: int = clampi(int(size[0]), shape.min[0], MAX_BLOCKS)
 	var h: int = clampi(int(size[1]), shape.min[1], MAX_BLOCKS)
 	var outline: Array = []
@@ -87,11 +90,9 @@ static func by_id(template_id: String) -> Dictionary:
 	var cells: Array = []
 	for corner in outline:
 		cells.append([corner[0] * bw, corner[1] * bh])
-	# Small square blocks are a fine downtown grid; big ones industrial lots.
+	# Small square blocks are a fine downtown grid.
 	var pattern: String = StreetPatterns.GRID
-	if bw * bh >= 24:
-		pattern = StreetPatterns.INDUSTRIAL
-	elif bw <= 2 and bh <= 2:
+	if bw <= 2 and bh <= 2:
 		pattern = StreetPatterns.FINE_GRID
 	var blocks: Array = [w, h, arm] if shape.arm else [w, h]
 	var arm_text: String = " (arm %d)" % arm if shape.arm else ""

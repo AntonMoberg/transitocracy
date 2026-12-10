@@ -14,6 +14,11 @@ const MIN_ROAD_FRONTAGE_KM = 0.12
 const POLICY_VERSION = 4
 ## A new street this close to a neighbouring district's street is the same street.
 const SHARED_STREET_KM = 0.009
+## The largest block, centre line to centre line: real grid cities' blocks
+## are at most about 100 m across their short side and 220 m along their long
+## one. A design that skips streets keeps them only within this.
+const MAX_BLOCK_SHORT_KM = 0.10
+const MAX_BLOCK_LONG_KM = 0.22
 
 
 # A straight arterial can separate two street families. Its city-facing side
@@ -93,9 +98,25 @@ static func fill(layout, base: Dictionary, rotated: Dictionary, variant: int, ro
 	return {"node_ids": node_ids, "boundary_nodes": boundary_nodes}
 
 
+## The variant a chart can take: a skipped row or column only where the
+## doubled block stays within MAX_BLOCK_SHORT_KM by MAX_BLOCK_LONG_KM.
+static func block_variant(chart: Dictionary, variant: int) -> int:
+	var along: float = float(chart["column_spacing"])
+	var across: float = float(chart["row_spacing"])
+	var fits := func(a: float, b: float) -> bool: return minf(a, b) <= MAX_BLOCK_SHORT_KM + 0.0005 and maxf(a, b) <= MAX_BLOCK_LONG_KM + 0.0005
+	var skip_columns: bool = variant in [2, 3] and fits.call(along * 2.0, across)
+	var skip_rows: bool = variant in [1, 3] and fits.call(along * (2.0 if skip_columns else 1.0), across * 2.0)
+	if skip_rows and skip_columns:
+		return 3
+	if skip_rows:
+		return 1
+	return 2 if skip_columns else 0
+
+
 static func _add_lattice(layout, part: PackedVector2Array, chart: Dictionary, variant: int, road_context: Dictionary, seed_value: int, node_ids: Dictionary, boundary_nodes: Dictionary, edge_ids: Dictionary) -> void:
 	if part.size() < 3 or Geography.polygon_area(part) < MIN_BLOCK_AREA_KM2:
 		return
+	variant = block_variant(chart, variant)
 	var axis: Vector2 = chart["axis"]
 	var normal: Vector2 = axis.orthogonal()
 	var origin: Vector2 = chart["origin"]

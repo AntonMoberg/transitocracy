@@ -9,7 +9,7 @@ extends RefCounted
 ## - Loops at the edge of a grown town ("later era") or under a low-density
 ##   policy: the grid stays square, but some inner streets end as cul-de-sacs (blocks keep the town's size: suburbs in grid cities keep
 ##   80–100 m deep blocks, they do not double them);
-## - Industrial next to highways or industry: large blocks.
+## - Industrial next to highways or industry: large lots in the town's blocks.
 ## Sites are bounded by arterials and collectors, so patterns meet at those
 ## roads or along a block edge, never mid-block.
 
@@ -25,8 +25,9 @@ const FINE_GRID := "Fine grid"
 const LOOPS := "Loops"
 const INDUSTRIAL := "Industrial"
 ## Lattice variant per pattern (GridFamily): 1 skips every other row, 3 every
-## other row and column.
-const VARIANT := {ORGANIC: 0, GRID: 0, FINE_GRID: 0, LOOPS: 0, INDUSTRIAL: 3}
+## other row and column. Industry keeps the town's blocks: they already hold
+## a few large lots each.
+const VARIANT := {ORGANIC: 0, GRID: 0, FINE_GRID: 0, LOOPS: 0, INDUSTRIAL: 0}
 
 ## Hills: slope above this (12%) at the site grows organic streets.
 const ORGANIC_SLOPE := 0.12

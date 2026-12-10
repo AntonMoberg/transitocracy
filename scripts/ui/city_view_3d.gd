@@ -1532,7 +1532,7 @@ func _build_details(neighborhood_id: int, deadline: int) -> bool:
 				_flat_polygon(yards, apron, 0.075, SIDEWALK_COLOR)
 		if full:
 			_lot_fence(fences, streets, job["fenced"], lot, record.get("apron", []))
-		if full and record.zone == "Residential":
+		if full and record.zone in ["Residential", "Mixed"]:
 			_yard_trees(trees, index, streets, lot, record.footprints, hash(record.id))
 	job["cursor"] = cursor
 	_add_mesh(chunk.node, yards, "static")

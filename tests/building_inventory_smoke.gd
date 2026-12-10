@@ -16,8 +16,10 @@ func _initialize() -> void:
 	n.zone_density={"Residential":1,"Commercial":1,"Mixed":1,"Office":1,"Industry":1}
 	n.development_plan=Plan.new(); n.development_plan.completed_phase=3
 	n.street_layout=Layout.new()
-	n.street_layout.bounds=Rect2(0,0,.16,.11)
-	n.street_layout.blocks=[{"polygon":PackedVector2Array([Vector2.ZERO,Vector2(.16,0),Vector2(.16,.11),Vector2(0,.11)]),"seed":42,"park":false,"phase":1}]
+	# A row-house block: shallow enough (70 m) for lots no deeper than a house
+	# and its yard.
+	n.street_layout.bounds=Rect2(0,0,.16,.07)
+	n.street_layout.blocks=[{"polygon":PackedVector2Array([Vector2.ZERO,Vector2(.16,0),Vector2(.16,.07),Vector2(0,.07)]),"seed":42,"park":false,"phase":1}]
 	region.neighborhoods.append(n)
 	Inventory.rebuild(region,n)
 	_check(not n.buildings.is_empty() and n.housing_capacity==0,"planned buildings are not completed capacity")
@@ -63,13 +65,24 @@ func _initialize() -> void:
 		var area:=0.0
 		for polygon in b.footprints: area+=Inventory.Geography.polygon_area(polygon)*1000000.0
 		_check(b.housing==floori(area*(b.floors-1)*.8/80.0) and b.jobs==floori(area*.8/20.0),"mixed-use ground-floor jobs and upstairs housing use floor area")
-	n.street_layout.nodes=PackedVector2Array([Vector2.ZERO,Vector2(.16,0),Vector2(0,.11),Vector2(.16,.11)])
+	n.street_layout.nodes=PackedVector2Array([Vector2.ZERO,Vector2(.16,0),Vector2(0,.07),Vector2(.16,.07)])
 	n.street_layout.edges=PackedVector2Array([Vector2(0,1),Vector2(2,3)])
 	n.street_layout.phases=PackedInt32Array([1,2])
 	n.street_layout.classes=PackedStringArray(["Local","Local"])
 	n.street_layout.blocks[0].phase=1
 	var frontage:=Inventory.generate(n)
 	_check(frontage.any(func(b):return b.phase==1) and frontage.any(func(b):return b.phase==2),"construction follows each building's frontage street")
+	# A block 110 m deep is too deep for row houses: its homes are detached
+	# houses, each with side yards on its own lot.
+	var deep:={"polygon":PackedVector2Array([Vector2.ZERO,Vector2(.16,0),Vector2(.16,.11),Vector2(0,.11)]),"seed":42,"park":false,"phase":1}
+	var detached_houses:=0
+	var deep_parcels:=preload("res://scripts/simulation/parcel_geometry.gd").parcels(deep,"Residential",1,"Fine Grain")
+	for parcel in deep_parcels:
+		for polygon in parcel.buildings:
+			var lot_box:=Inventory.Geography._bounds(parcel.polygon)
+			var house_box:=Inventory.Geography._bounds(polygon)
+			if minf(house_box.size.x,house_box.size.y)<minf(lot_box.size.x,lot_box.size.y)-.002: detached_houses+=1
+	_check(not deep_parcels.is_empty() and detached_houses*2>=deep_parcels.size(),"deep blocks hold detached houses, not rows")
 	n.street_layout.blocks[0].phase=2
 	_check(Inventory.generate(n).all(func(b):return b.phase==2),"no building opens before its block's growth step")
 	# Independent inventories must retain identical seeded geometry/capacity.
