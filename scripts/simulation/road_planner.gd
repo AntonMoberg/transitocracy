@@ -374,19 +374,6 @@ static func refresh_regional_grants(region) -> void:
 		state.daily_transfer_expense += area.daily_grant_revenue
 
 
-static func calculate_upkeep(region) -> float:
-	var total := 0.0
-	for link in region.road_links:
-		total += link.length_km * link.lanes_per_direction * RoadLinkData.upkeep(link.road_class)
-	for neighborhood in region.neighborhoods:
-		if neighborhood.street_layout != null and neighborhood.development_plan != null:
-			total += neighborhood.street_layout.local_upkeep(neighborhood.development_plan.completed_phase, neighborhood.development_plan.installed_multiplier)
-	for node in region.road_nodes:
-		if node.is_interchange:
-			total += INTERCHANGE_UPKEEP
-	return total
-
-
 static func closest_point(points: PackedVector2Array, point: Vector2) -> Vector2:
 	var best := points[0]
 	var best_distance := INF

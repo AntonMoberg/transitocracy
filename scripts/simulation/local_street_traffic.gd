@@ -127,21 +127,11 @@ static func _load_hour(neighborhood, profile, record: Dictionary, hour: int) -> 
 	var inward := 0.0
 	var home_rates := Vector2.ZERO
 	var job_rates := Vector2.ZERO
-	if profile.is_compact:
-		for purpose in ["Work", "Commercial", "Social"]:
-			var divisor: float = {"Work": 1.2, "Commercial": 1.5, "Social": 1.8}[purpose]
-			var origins: float = profile.compact_origin_daily[purpose][neighborhood.id] / divisor * 0.6
-			var destinations: float = profile.compact_destination_daily[purpose][neighborhood.id] / divisor * 0.6
-			outward += origins * profile.compact_curves[purpose]["out"][hour] + destinations * profile.compact_curves[purpose]["back"][hour]
-			inward += destinations * profile.compact_curves[purpose]["out"][hour] + origins * profile.compact_curves[purpose]["back"][hour]
-			home_rates += Vector2(origins * profile.compact_curves[purpose]["out"][hour], origins * profile.compact_curves[purpose]["back"][hour])
-			job_rates += Vector2(destinations * profile.compact_curves[purpose]["back"][hour], destinations * profile.compact_curves[purpose]["out"][hour])
-	else:
-		for destination_id in range(profile.hourly_od[hour].size()):
-			outward += profile.hourly_od[hour][neighborhood.id][destination_id] * 0.5
-			inward += profile.hourly_od[hour][destination_id][neighborhood.id] * 0.5
-		home_rates = Vector2(outward, inward) * 0.5
-		job_rates = home_rates
+	for destination_id in range(profile.hourly_od[hour].size()):
+		outward += profile.hourly_od[hour][neighborhood.id][destination_id] * 0.5
+		inward += profile.hourly_od[hour][destination_id][neighborhood.id] * 0.5
+	home_rates = Vector2(outward, inward) * 0.5
+	job_rates = home_rates
 	record["out_rate"] = outward
 	record["in_rate"] = inward
 	record["home_rates"] = home_rates

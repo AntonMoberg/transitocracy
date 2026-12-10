@@ -9,11 +9,8 @@ var peak := 0.0
 func _initialize() -> void:
 	call_deferred("_run")
 func _run() -> void:
-	var cities := 32
 	var seed_value := 7601356
 	for argument in OS.get_cmdline_user_args():
-		if argument.begins_with("--cities="):
-			cities = int(argument.trim_prefix("--cities="))
 		if argument.begins_with("--seed="):
 			seed_value = int(argument.trim_prefix("--seed="))
 	# Keep the benchmark visible: fullscreen occlusion can throttle D3D12 to
@@ -119,7 +116,7 @@ func _run() -> void:
 		root.get_texture().get_image().save_png("user://renderer_overview.png")
 	samples.sort()
 	cpu_samples.sort()
-	print("Renderer %d cities, seed %d, %s: frame p50 %.2f / p95 %.2f / p99 %.2f / max %.2f ms; CPU p95 %.2f / max %.2f ms; chunks %d, builds %d, cache %.1f MiB" % [cities,seed_value,DisplayServer.get_name(),percentile(samples,.5),percentile(samples,.95),percentile(samples,.99),samples[-1],percentile(cpu_samples,.95),cpu_samples[-1],renderer.chunks.size(),renderer.build_count,renderer.cache_bytes/1048576.0])
+	print("Renderer seed %d, %s: frame p50 %.2f / p95 %.2f / p99 %.2f / max %.2f ms; CPU p95 %.2f / max %.2f ms; chunks %d, builds %d, cache %.1f MiB" % [seed_value,DisplayServer.get_name(),percentile(samples,.5),percentile(samples,.95),percentile(samples,.99),samples[-1],percentile(cpu_samples,.95),cpu_samples[-1],renderer.chunks.size(),renderer.build_count,renderer.cache_bytes/1048576.0])
 	print("Worst frame: ", worst)
 	if OS.get_cmdline_user_args().has("--enforce-frame-budget"):
 		_check(DisplayServer.get_name() != "headless", "frame budgets require a graphical renderer")

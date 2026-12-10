@@ -180,7 +180,6 @@ static func start_growth(region, candidate_id: int) -> Dictionary:
 	region.neighborhood_gateway_node_ids.append(gateway.id)
 	region.neighborhood_spoke_link_ids.append(-1)
 	region.neighborhood_development_connected.append(0)
-	region.neighborhood_accessible.append(0)
 	region.accessibility.append(0.0)
 	StreetNetwork.attach(region, neighborhood, candidate["layout"], false, false)
 	stages["attach"]=Time.get_ticks_usec()-started

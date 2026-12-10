@@ -42,7 +42,7 @@ static func link_index(region, link_id: int) -> int:
 # Vector2i(edge_index, direction) where direction 0 traverses edge_from ->
 # edge_to. edge_link maps each edge back to its parent link for costs, tolls
 # and volumes; edge_fraction is the sub-edge's share of the parent's cost.
-static func edge_view(region, strategic: bool = false) -> Dictionary:
+static func edge_view(region) -> Dictionary:
 	var neighbors: Array = []
 	neighbors.resize(region.road_nodes.size())
 	for node_id in range(neighbors.size()):
@@ -51,26 +51,8 @@ static func edge_view(region, strategic: bool = false) -> Dictionary:
 	var edge_to := PackedInt32Array()
 	var edge_link := PackedInt32Array()
 	var edge_fraction := PackedFloat32Array()
-	var portals: Dictionary = {}
-	if strategic:
-		var route_nodes: Array[int] = region.city_route_node_ids if not region.city_route_node_ids.is_empty() else region.city_hub_node_ids
-		for node_id in route_nodes:
-			var city_id: int = region.road_nodes[node_id].city_id
-			if not portals.has(city_id):
-				portals[city_id] = {}
-			portals[city_id][node_id] = true
 	for index in range(region.road_links.size()):
 		var link = region.road_links[index]
-		var first = region.road_nodes[link.from_node_id]
-		var last = region.road_nodes[link.to_node_id]
-		if strategic:
-			if link.road_class != RoadLinkData.HIGHWAY and first.city_id == last.city_id:
-				for node in [first, last]:
-					if not portals.has(node.city_id):
-						portals[node.city_id] = {}
-					portals[node.city_id][node.id] = true
-				if portals.get(first.city_id, {}).size() <= 1:
-					continue
 		var chain: Array[int] = [link.from_node_id]
 		var stations: Array[float] = [0.0]
 		var junctions: Array[Dictionary] = link.junctions
@@ -96,11 +78,7 @@ static func edge_view(region, strategic: bool = false) -> Dictionary:
 
 
 static func adjacency(region) -> Dictionary:
-	return edge_view(region, false)
-
-
-static func strategic_adjacency(region) -> Dictionary:
-	return edge_view(region, true)
+	return edge_view(region)
 
 
 static func _view_or_build(region, adjacent_links) -> Dictionary:
@@ -113,10 +91,6 @@ static func _view_or_build(region, adjacent_links) -> Dictionary:
 # with the direction along that link, for consumers that think in roads.
 static func _parent_edge(view: Dictionary, edge_index: int, prior_node: int) -> Vector2i:
 	return Vector2i(view["edge_link"][edge_index], 0 if view["edge_from"][edge_index] == prior_node else 1)
-
-
-static func neighborhoods_connected_to_hubs(region) -> PackedByteArray:
-	return _neighborhoods_connected_to_nodes(region, region.city_route_node_ids if not region.city_route_node_ids.is_empty() else region.city_hub_node_ids)
 
 
 static func neighborhoods_connected_to_start(region) -> PackedByteArray:
@@ -135,17 +109,6 @@ static func nodes_connected_to_start(region) -> PackedByteArray:
 	for city_id in region.starting_city_ids:
 		roots.append(region.city_hub_node_ids[city_id])
 	return _nodes_connected_to(region, roots)
-
-
-static func _neighborhoods_connected_to_nodes(region, roots: Array[int]) -> PackedByteArray:
-	var visited: PackedByteArray = _nodes_connected_to(region, roots)
-	var connected := PackedByteArray()
-	connected.resize(region.neighborhoods.size())
-	for neighborhood_id in range(connected.size()):
-		connected[neighborhood_id] = visited[region.neighborhood_gateway_node_ids[neighborhood_id]]
-		for node_id in region.neighborhoods[neighborhood_id].access_node_ids:
-			connected[neighborhood_id] = maxi(connected[neighborhood_id], visited[node_id])
-	return connected
 
 
 static func _nodes_connected_to(region, roots: Array[int]) -> PackedByteArray:
@@ -236,26 +199,6 @@ static func _destination_node(region, neighborhood_id: int, distances: PackedFlo
 	return best
 
 
-static func route_from_node(region, costs: PackedVector2Array, source_node: int, destination_node: int) -> Array[Vector2i]:
-	if source_node == destination_node:
-		return []
-	var view: Dictionary = adjacency(region)
-	var tree: Dictionary = _shortest_tree(region, costs, view, source_node, true, false, is_forest(region))
-	var previous_link: PackedInt32Array = tree["previous_link"]
-	var previous_node: PackedInt32Array = tree["previous_node"]
-	var path: Array[Vector2i] = []
-	var cursor: int = destination_node
-	while cursor != source_node and previous_link[cursor] >= 0:
-		var edge_index: int = previous_link[cursor]
-		var prior: int = previous_node[cursor]
-		path.append(_parent_edge(view, edge_index, prior))
-		cursor = prior
-	if cursor != source_node:
-		return []
-	path.reverse()
-	return path
-
-
 static func assignment_trees(region, costs: PackedVector2Array, adjacent_links = []) -> Array[Dictionary]:
 	var view: Dictionary = _view_or_build(region, adjacent_links)
 	var forest: bool = is_forest(region)
@@ -303,60 +246,6 @@ static func assign_volumes(region, costs: PackedVector2Array, demand: Array[Pack
 				volume.y += vehicles
 			volumes[link_index_value] = volume
 			node_loads[prior] += vehicles
-	return volumes
-
-
-static func group_route_trees(region, costs: PackedVector2Array, group_nodes: PackedInt32Array) -> Array[Dictionary]:
-	var view: Dictionary = strategic_adjacency(region) if region.is_large_scale else adjacency(region)
-	var forest: bool = is_forest(region)
-	var results: Array = []
-	results.resize(group_nodes.size())
-	if group_nodes.size() >= 32 and OS.get_processor_count() > 1:
-		var workers: int = mini(8, OS.get_processor_count())
-		var task_id: int = WorkerThreadPool.add_group_task(
-			func(index: int) -> void:
-				results[index] = _shortest_tree(region, costs, view, group_nodes[index], true, true, forest),
-			group_nodes.size(), workers, false, "Group road routes")
-		WorkerThreadPool.wait_for_group_task_completion(task_id)
-	else:
-		for index in range(group_nodes.size()):
-			results[index] = _shortest_tree(region, costs, view, group_nodes[index], true, true, forest)
-	var trees: Array[Dictionary] = []
-	for result in results:
-		trees.append(result)
-	return trees
-
-
-static func assign_group_volumes(region, group_nodes: PackedInt32Array, demand: Array[PackedFloat32Array], trees: Array[Dictionary]) -> PackedVector2Array:
-	var view: Dictionary = strategic_adjacency(region) if region.is_large_scale else adjacency(region)
-	var volumes := PackedVector2Array()
-	volumes.resize(region.road_links.size())
-	for origin_id in range(group_nodes.size()):
-		var tree: Dictionary = trees[origin_id]
-		var distances: PackedFloat32Array = tree["distances"]
-		var previous_node: PackedInt32Array = tree["previous_node"]
-		var previous_link: PackedInt32Array = tree["previous_link"]
-		var order: Array[int] = tree["order"]
-		var node_load := PackedFloat32Array()
-		node_load.resize(region.road_nodes.size())
-		for destination_id in range(group_nodes.size()):
-			var destination_node: int = group_nodes[destination_id]
-			if destination_node != origin_id and distances[destination_node] < UNREACHABLE_MINUTES:
-				node_load[destination_node] += demand[origin_id][destination_id]
-		for order_index in range(order.size() - 1, -1, -1):
-			var node_id: int = order[order_index]
-			var edge_index: int = previous_link[node_id]
-			if edge_index < 0 or node_load[node_id] <= 0.0:
-				continue
-			var prior: int = previous_node[node_id]
-			var link_index_value: int = view["edge_link"][edge_index]
-			var volume: Vector2 = volumes[link_index_value]
-			if view["edge_from"][edge_index] == prior:
-				volume.x += node_load[node_id]
-			else:
-				volume.y += node_load[node_id]
-			volumes[link_index_value] = volume
-			node_load[prior] += node_load[node_id]
 	return volumes
 
 

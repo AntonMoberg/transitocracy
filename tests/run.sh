@@ -18,7 +18,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 GODOT="${GODOT:-/mnt/c/Program Files (x86)/Godot/Godot_v4.7.2-stable_mono_win64_console.exe}"
 JOBS="${JOBS:-8}"
 LIMIT="${LIMIT:-300}"
-WORLDS="${WORLDS:-1729 8752568 1729L}" # seeds tests load; L: compact simulation
+WORLDS="${WORLDS:-1729 8752568}" # seeds tests load
 OUT="${OUT:-$(mktemp -d)}"
 mkdir -p "$OUT"
 : > "$OUT/summary.txt"
@@ -41,7 +41,22 @@ stop_test() {
 }
 
 run_one() {
-	local name="$1" log="$OUT/$1.log" started=$SECONDS status="pass"
+	local name="$1" log="$OUT/$1.log" started=$SECONDS status="pass" attempt
+	# Godot now and then exits at once, printing nothing past its banner, when
+	# several start together: such a run is retried once.
+	for attempt in 1 2; do
+		status="pass"
+		run_attempt "$name" "$log" # sets status
+		if [ "$status" = "fail" ] && [ "$attempt" = 1 ] && ! grep -qv '^Godot Engine\|^$' "$log"; then
+			continue
+		fi
+		break
+	done
+	printf "%-14s %4ds  %s\n" "$status" $((SECONDS - started)) "$name" | tee -a "$OUT/summary.txt"
+}
+
+run_attempt() {
+	local name="$1" log="$2"
 	"$GODOT" --headless --path "$PROJECT" --script "res://tests/$name" > "$log" 2>&1 &
 	local pid=$!
 	while kill -0 "$pid" 2>/dev/null; do
@@ -57,7 +72,6 @@ run_one() {
 	wait "$pid" 2>/dev/null
 	local code=$?
 	if [ "$status" = "pass" ] && { [ "$code" -ne 0 ] || grep -q "^ERROR" "$log"; }; then status="fail"; fi
-	printf "%-14s %4ds  %s\n" "$status" $((SECONDS - started)) "$name" | tee -a "$OUT/summary.txt"
 }
 
 # Generate the shared test worlds (tests/test_world.gd) once, in parallel,
@@ -69,7 +83,7 @@ done
 wait
 echo "Test worlds ready in $((SECONDS - warm_started))s"
 
-export -f run_one stop_test
+export -f run_one run_attempt stop_test
 export GODOT PROJECT OUT LIMIT
 printf "%s\n" "${tests[@]}" | xargs -P "$JOBS" -I{} bash -c 'run_one "$@"' _ {}
 echo

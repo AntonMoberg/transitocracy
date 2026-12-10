@@ -7,7 +7,6 @@ extends SceneTree
 const TestWorld = preload("res://tests/test_world.gd")
 const Unlocks = preload("res://scripts/world/city_unlocks.gd")
 const RoadRebuild = preload("res://scripts/simulation/road_rebuild.gd")
-const RoadGraph = preload("res://scripts/simulation/road_graph.gd")
 const DayCalculator = preload("res://scripts/simulation/multiscale_day_calculator.gd")
 const LevelStack = preload("res://scripts/levels/level_stack.gd")
 const ProvinceWorld = preload("res://scripts/world/province_world.gd")
@@ -148,16 +147,14 @@ func _check_growth(before, after, outcome: Dictionary) -> void:
 			errors.append("New town site %d must start hidden and empty" % city_id)
 
 
+## Towns stand on their own: no road joins two towns.
 func _check_connected(region, label: String) -> void:
-	# Towns start apart until country roads come back.
-	if not load("res://scripts/simulation/road_network_generator.gd").COUNTRY_ROADS:
-		return
-	var start_hub: int = region.city_hub_node_ids[region.start_city_id]
-	var roots: Array[int] = [start_hub]
-	var from_start: PackedByteArray = RoadGraph._nodes_connected_to(region, roots)
-	for city_id in region.starting_city_ids:
-		if from_start[region.city_hub_node_ids[city_id]] == 0:
-			errors.append("%s: town %s is not reachable by road from the start" % [label, region.cities[city_id].name])
+	for link in region.road_links:
+		var first: int = region.road_nodes[link.from_node_id].city_id
+		var second: int = region.road_nodes[link.to_node_id].city_id
+		if first >= 0 and second >= 0 and first != second:
+			errors.append("%s: a %s road joins %s and %s" % [label, link.road_class, region.cities[first].name, region.cities[second].name])
+			return
 
 
 static func _residents(region, city_id: int) -> int:

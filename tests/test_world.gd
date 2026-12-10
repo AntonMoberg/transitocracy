@@ -18,23 +18,21 @@ static var _hash := ""
 
 func _initialize() -> void:
 	for arg in OS.get_cmdline_user_args():
-		var large: bool = arg.ends_with("L")
-		var seed_value := int(arg.trim_suffix("L"))
+		var seed_value := int(arg)
 		var started := Time.get_ticks_msec()
-		var built: Dictionary = build(seed_value, large)
+		var built: Dictionary = build(seed_value)
 		print("Test world %s ready in %d ms%s" % [arg, Time.get_ticks_msec() - started, "" if built.errors.is_empty() else ": %s" % built.errors])
 	quit()
 
 
 ## A fresh copy of the world for `seed_value` (each call loads its own).
-## `large`: the compact simulation large states use.
-static func build(seed_value: int, large: bool = false) -> Dictionary:
-	var path := save_path(seed_value, large)
+static func build(seed_value: int) -> Dictionary:
+	var path := save_path(seed_value)
 	if FileAccess.file_exists(path):
 		var loaded: Dictionary = SaveGame.load_game(path)
 		if not loaded.get("load_failed", false):
 			return loaded
-	var built: Dictionary = Setup.build(seed_value, TAX, null, large)
+	var built: Dictionary = Setup.build(seed_value, TAX)
 	if built.errors.is_empty():
 		# Write beside, then rename: parallel tests never read half a file.
 		var partial := "%s.%d.part" % [path, OS.get_process_id()]
@@ -47,8 +45,8 @@ static func build(seed_value: int, large: bool = false) -> Dictionary:
 
 
 ## Where the world for this seed and the current scripts is saved.
-static func save_path(seed_value: int, large: bool = false) -> String:
-	return "%s/%d%s_%s.save" % [DIR, seed_value, "L" if large else "", scripts_hash()]
+static func save_path(seed_value: int) -> String:
+	return "%s/%d_%s.save" % [DIR, seed_value, scripts_hash()]
 
 
 ## A hash of every game script: any change to them makes new worlds. Saves

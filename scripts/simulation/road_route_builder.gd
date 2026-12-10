@@ -282,13 +282,6 @@ static func _inset_coastal_detour(land: PackedVector2Array, path: PackedVector2A
 	return inset
 
 
-static func clearance_to_coast(land: PackedVector2Array, point: Vector2) -> float:
-	var clearance := INF
-	for index in range(land.size()):
-		clearance = minf(clearance, point.distance_to(Geometry2D.get_closest_point_to_segment(point, land[index], land[(index + 1) % land.size()])))
-	return clearance
-
-
 static func _tangent_at(path: PackedVector2Array, index: int, from_tangent: Vector2, to_tangent: Vector2, bend_scale: float) -> Vector2:
 	var incoming: Vector2 = (path[index] - path[index - 1]).normalized() if index > 0 else (path[1] - path[0]).normalized()
 	var outgoing: Vector2 = (path[index + 1] - path[index]).normalized() if index < path.size() - 1 else incoming

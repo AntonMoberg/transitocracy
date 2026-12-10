@@ -7,7 +7,6 @@ const MultiScaleTraffic = preload("res://scripts/simulation/multiscale_traffic.g
 const MultiScaleDayCalculator = preload("res://scripts/simulation/multiscale_day_calculator.gd")
 const TransitNetwork = preload("res://scripts/simulation/transit_network.gd")
 const TripChoices = preload("res://scripts/simulation/trip_choices.gd")
-const UrbanRouting = preload("res://scripts/simulation/urban_routing.gd")
 const RegionSnapshot = preload("res://scripts/simulation/region_snapshot.gd")
 const TransitTool = preload("res://scripts/game/transit_tool.gd")
 var failures := 0
@@ -63,16 +62,6 @@ func _run() -> void:
 	print("Car trips on roads per day: %.0f -> %.0f" % [demand_before, demand_after])
 	_check(demand_after < demand_before, "fewer cars use the roads once the line runs")
 
-	var shares_with_line: Dictionary = UrbanRouting.local_car_shares(region)
-	var copy = RegionSnapshot.copy_region(region)
-	copy.transit_lines.clear()
-	copy.transit_revision += 1
-	var shares_without: Dictionary = UrbanRouting.local_car_shares(copy)
-	var lower := 0
-	for index in range(shares_with_line[city_id].size()):
-		if shares_with_line[city_id][index] < shares_without[city_id][index] - 0.001:
-			lower += 1
-	_check(lower > 0, "large-world local streets also lose car trips on served pairs (%d pairs)" % lower)
 	_check(RegionSnapshot.copy_region(region).transit_lines.size() == 1, "snapshots keep transit lines")
 
 	MultiScaleDayCalculator.settle_transit(region, flow)

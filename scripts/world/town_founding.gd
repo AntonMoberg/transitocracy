@@ -350,7 +350,7 @@ static func _add_gateway(region, neighborhood) -> void:
 	region.road_nodes.append(node)
 	region.neighborhood_gateway_node_ids.append(node.id)
 	region.neighborhood_spoke_link_ids.append(-1)
-	for field in ["neighborhood_development_connected", "neighborhood_accessible"]:
+	for field in ["neighborhood_development_connected"]:
 		var values: PackedByteArray = region.get(field)
 		if values.size() == neighborhood.id:
 			values.append(0)

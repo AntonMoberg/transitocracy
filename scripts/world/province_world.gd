@@ -34,7 +34,6 @@ const CITY_NAMES := ["Harbor", "Midvale", "Northbank", "Eastport", "Westfield", 
 static func generate(seed_value: int, progress = null):
 	var region = RegionData.new()
 	region.generation_seed = seed_value
-	region.is_large_scale = false
 	var state = RegionGenerator._add_jurisdiction(region, JurisdictionData.STATE, region.state_name, -1)
 	state.income_tax_rate = 0.10
 	state.treasury = 500000000.0
