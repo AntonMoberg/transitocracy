@@ -25,6 +25,7 @@ const RoadRebuild = preload("res://scripts/simulation/road_rebuild.gd")
 const DevelopmentPlanner = preload("res://scripts/simulation/development_planner.gd")
 const DistrictTemplates = preload("res://scripts/simulation/district_templates.gd")
 const GapFill = preload("res://scripts/simulation/gap_fill.gd")
+const UrbanFabric = preload("res://scripts/simulation/urban_fabric.gd")
 ## Fill colours for the shape bar's gap tools.
 const FILL_TINTS := {"Park": Color("a9d9b5"), "Plaza": Color("e8dcc6"), "Parking": Color("c7ccd0")}
 const GrowthDirector = preload("res://scripts/simulation/growth_director.gd")
@@ -162,6 +163,14 @@ var district_size := [4, 4, 2]
 var district_status: Label
 var district_quarter := 0
 var district_cursor := Vector2.INF
+## A placed district waiting to be built while its block types are chosen
+## (docs/city_fabric_plan.md): {placement, city_id, layout, auto (block index
+## → fabric), chosen (block index → fabric), selected (block index → true)};
+## empty while the outline follows the cursor.
+var district_staged: Dictionary = {}
+## The block type palette and its buttons, shown in the shape bar while a
+## district is staged.
+var fabric_controls: Array[Control] = []
 ## The info view before placing a district switched the map to Growth.
 var view_before_placing := "-"
 var last_road_rebuild_publish_us:int=0
@@ -886,6 +895,9 @@ func _choose_hud_tool(index: int) -> void:
 func _dismiss_hud() -> void:
 	if map_view != null and not map_view.flow_trace.is_empty():
 		clear_flow_trace()
+		return
+	if not district_staged.is_empty():
+		_unstage_district()
 		return
 	if map_view!=null and not map_view.district_placing.is_empty():
 		_choose_district("")
@@ -2721,6 +2733,8 @@ func _build_district_controls() -> void:
 		_update_district_ghost())
 	map_view.district_turned.connect(_turn_district)
 	map_view.district_clicked.connect(_place_district)
+	map_view.district_block_clicked.connect(_click_staged_block)
+	_build_fabric_controls()
 
 
 ## The template id for `shape` at the current block and district size.
@@ -2757,6 +2771,8 @@ func _district_settings_changed() -> void:
 
 ## Starts placing a district shape, or stops with "".
 func _choose_district(template_id: String) -> void:
+	if not district_staged.is_empty():
+		_unstage_district(false)
 	var pressed: String = template_id if template_id.begins_with("fill:") else template_id.get_slice(":", 0)
 	if not district_settings.is_empty():
 		# Rectangles have no arm.
@@ -2808,7 +2824,7 @@ func _district_city(point: Vector2) -> int:
 
 
 func _update_district_ghost() -> void:
-	if region == null or map_view.district_placing.is_empty() or district_cursor == Vector2.INF:
+	if region == null or map_view.district_placing.is_empty() or district_cursor == Vector2.INF or not district_staged.is_empty():
 		return
 	var city_id: int = _district_city(district_cursor)
 	if map_view.district_placing.begins_with("fill:"):
@@ -2856,8 +2872,164 @@ func _place_district(point: Vector2) -> void:
 		district_status.text = "Building the %s…" % String(GapFill.KINDS[ghost.fill].name).to_lower()
 		_start_region_edit({"kind": "fill_gap", "city_id": ghost.city_id, "point": ghost.point, "fill": ghost.fill})
 		return
+	_stage_district(ghost)
+
+
+# --- Block types of a placed district ---------------------------------------
+
+## The palette: Auto and each fabric, then select all, build and cancel.
+func _build_fabric_controls() -> void:
+	var options: Array = [UrbanFabric.AUTO]
+	options.append_array(UrbanFabric.ORDER)
+	for fabric in options:
+		var button := Button.new()
+		button.text = fabric
+		button.focus_mode = Control.FOCUS_NONE
+		button.custom_minimum_size = Vector2(0, 72)
+		button.icon = _swatch(UrbanFabric.COLORS.get(fabric, Color("f4f1e8")))
+		button.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		button.vertical_icon_alignment = VERTICAL_ALIGNMENT_TOP
+		button.tooltip_text = "Automatic: what the town would build here, denser towards its centre." if fabric == UrbanFabric.AUTO else UrbanFabric.FABRICS[fabric].blurb
+		button.pressed.connect(_set_staged_fabric.bind(fabric))
+		_add_fabric_control(button)
+	_add_fabric_control(VSeparator.new())
+	for action in [["Select all", _select_all_staged], ["Build", _build_staged_district], ["Cancel", _unstage_district]]:
+		var button := Button.new()
+		button.text = action[0]
+		button.focus_mode = Control.FOCUS_NONE
+		button.custom_minimum_size = Vector2(0, 72)
+		button.pressed.connect(action[1])
+		button.name = "Fabric" + String(action[0]).replace(" ", "")
+		_add_fabric_control(button)
+
+
+func _add_fabric_control(control: Control) -> void:
+	control.visible = false
+	hud.shape_row.add_child(control)
+	fabric_controls.append(control)
+
+
+func _swatch(color: Color) -> ImageTexture:
+	var image := Image.create(18, 18, false, Image.FORMAT_RGBA8)
+	image.fill(color)
+	for i in range(18):
+		for edge in [0, 17]:
+			image.set_pixel(i, edge, color.darkened(0.35))
+			image.set_pixel(edge, i, color.darkened(0.35))
+	return ImageTexture.create_from_image(image)
+
+
+## Freezes the ghost where it was clicked and lays out its blocks, each
+## mapped to the fabric the town would give it.
+func _stage_district(ghost: Dictionary) -> void:
+	var generated: Dictionary = DistrictTemplates.buildable(region, ghost.city_id, ghost.placement)
+	if generated.is_empty():
+		district_status.text = "It needs an arterial or collector along one side, joined to the town."
+		return
+	var layout = generated.layout
+	district_staged = {"placement": ghost.placement, "city_id": ghost.city_id, "layout": layout, "auto": UrbanFabric.preview(region, ghost.city_id, layout), "chosen": {}, "selected": {}}
+	for control in hud.shape_row.get_children():
+		control.visible = fabric_controls.has(control)
+	_refresh_staged_ghost()
+
+
+## Back to moving the outline (or, with `keep_placing` false, nothing).
+func _unstage_district(keep_placing: bool = true) -> void:
+	district_staged = {}
+	for control in hud.shape_row.get_children():
+		control.visible = not fabric_controls.has(control)
+	if map_view == null:
+		return
+	map_view.district_ghost = {}
+	if keep_placing:
+		district_status.text = _district_hint()
+		_update_district_ghost()
+	map_view.refresh_dynamic()
+
+
+## The fabric a staged block will be built as.
+func _staged_fabric(index: int) -> String:
+	return district_staged.chosen.get(index, district_staged.auto.get(index, ""))
+
+
+func _click_staged_block(point: Vector2, add: bool) -> void:
+	if district_staged.is_empty():
+		return
+	var hit := -1
+	var blocks: Array = district_staged.layout.blocks
+	for index in range(blocks.size()):
+		if not blocks[index].park and Geometry2D.is_point_in_polygon(point, blocks[index].polygon):
+			hit = index
+			break
+	if add:
+		if hit >= 0:
+			if district_staged.selected.has(hit):
+				district_staged.selected.erase(hit)
+			else:
+				district_staged.selected[hit] = true
+	else:
+		district_staged.selected = {} if hit < 0 else {hit: true}
+	_refresh_staged_ghost()
+
+
+func _select_all_staged() -> void:
+	if district_staged.is_empty():
+		return
+	district_staged.selected = {}
+	for index in district_staged.auto:
+		district_staged.selected[index] = true
+	_refresh_staged_ghost()
+
+
+## Sets the selected blocks (every block when none is selected) to
+## `fabric`, or back to Auto.
+func _set_staged_fabric(fabric: String) -> void:
+	if district_staged.is_empty():
+		return
+	var targets: Array = district_staged.selected.keys() if not district_staged.selected.is_empty() else district_staged.auto.keys()
+	for index in targets:
+		if fabric == UrbanFabric.AUTO:
+			district_staged.chosen.erase(index)
+		else:
+			district_staged.chosen[index] = fabric
+	_refresh_staged_ghost()
+
+
+func _refresh_staged_ghost() -> void:
+	var blocks: Array = district_staged.layout.blocks
+	var tiles: Array = []
+	var counts: Dictionary = {}
+	for index in range(blocks.size()):
+		var fabric: String = _staged_fabric(index)
+		if fabric.is_empty():
+			continue
+		tiles.append({"polygon": blocks[index].polygon, "color": UrbanFabric.COLORS[fabric], "selected": district_staged.selected.has(index), "chosen": district_staged.chosen.has(index)})
+		counts[fabric] = int(counts.get(fabric, 0)) + 1
+	map_view.district_ghost = {"staged": true, "polygon": DistrictTemplates.outline(district_staged.placement), "streets": [], "tiles": tiles, "ok": true, "city_id": district_staged.city_id, "placement": district_staged.placement}
+	var mix: Array = []
+	for fabric in UrbanFabric.ORDER:
+		if counts.has(fabric):
+			mix.append("%d %s" % [counts[fabric], fabric.to_lower()])
+	var picked: int = district_staged.selected.size()
+	var hint: String = ("%d selected · shift-click adds" % picked) if picked > 0 else "Click blocks (shift adds), pick a type"
+	district_status.text = hint + "\n" + ", ".join(mix)
+	district_status.tooltip_text = "Click a block to select it; shift-click adds or removes blocks. A type with nothing selected sets every block. Auto is what the town would build here, denser towards its centre.\n" + ", ".join(mix)
+	map_view.refresh_dynamic()
+
+
+func _build_staged_district() -> void:
+	if district_staged.is_empty():
+		return
+	if _region_snapshot_busy():
+		district_status.text = "Still building the last change…"
+		return
+	var placement: Dictionary = district_staged.placement.duplicate()
+	placement["fabrics"] = district_staged.chosen.duplicate()
+	placement["auto_fabrics"] = district_staged.auto.duplicate()
+	var city_id: int = district_staged.city_id
+	_unstage_district(false)
 	district_status.text = "Laying out the district's streets…"
-	_start_region_edit({"kind": "place_district", "city_id": ghost.city_id, "placement": ghost.placement})
+	_start_region_edit({"kind": "place_district", "city_id": city_id, "placement": placement})
 
 
 func _build_park_controls() -> void:

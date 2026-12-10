@@ -54,7 +54,9 @@ func _run() -> void:
 	main.map_view.transit_hovered.emit(points[points.size() - 1] + Vector2(0.006, 0.004))
 	print("Hover snap took %d ms" % (Time.get_ticks_msec() - started))
 	_check(not is_nan(main.map_view.transit_hover_point.x), "hovering near a stop shows which stop a click picks")
-	main.map_view.transit_hovered.emit(points[points.size() - 1] + Vector2(0.4, 0.1))
+	# Beyond the end of the line, away from every stop.
+	var beyond: Vector2 = points[points.size() - 1] + (points[points.size() - 1] - points[0]).normalized() * 0.5
+	main.map_view.transit_hovered.emit(beyond)
 	_check(is_nan(main.map_view.transit_hover_point.x), "away from stops nothing is picked")
 	_check(not tool.planned.is_empty(), "clicked stops become a planned line")
 	_check(tool.preview_label.visible and tool.preview_label.text.contains("riders a day"), "the preview shows the line's effect before building")

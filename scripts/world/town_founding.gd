@@ -15,6 +15,7 @@ const StreetNetwork = preload("res://scripts/simulation/street_network.gd")
 const AreaGrowth = preload("res://scripts/simulation/area_growth_planner.gd")
 const CityPlan = preload("res://scripts/simulation/city_street_plan.gd")
 const Templates = preload("res://scripts/simulation/district_templates.gd")
+const Fabric = preload("res://scripts/simulation/urban_fabric.gd")
 
 ## How far the cross's arms run on past the founding districts: room for the
 ## player's first districts along them.
@@ -30,8 +31,15 @@ const DOWNTOWN_BLOCK := [2, 2]
 const KINDS := [["rect", [2, 1], 5], ["rect", [2, 2], 3], ["l", [2, 2], 2], ["rect", [1, 1], 2]]
 ## Their block sizes, [cells, weight]; industrial lots only away from the
 ## centre.
-const BLOCKS := [[[4, 2], 6], [[4, 4], 2], [[2, 2], 1], [[8, 4], 1]]
-const INDUSTRIAL_FROM_KM := 1.0
+## By ring (share of the town's radius, docs/city_fabric_plan.md): small
+## blocks near the core, standard ones further out, deep suburban blocks and
+## large industrial ones at the edge.
+const BLOCKS_BY_RING := [
+	[0.55, [[[2, 2], 2], [[4, 2], 3]]],
+	[0.85, [[[4, 2], 1]]],
+	[INF, [[[4, 2], 2], [[4, 4], 2]]],
+]
+const INDUSTRIAL_BLOCK := [8, 4]
 ## Squares further than this many times the target radius are not tried.
 const REACH_FACTOR := 1.6
 ## Land a town founds per founding district it is given (the founding
@@ -58,7 +66,11 @@ static func found(region, city_id: int) -> Array:
 	plan.erase("plan_key")
 	city["street_plan"] = plan
 	city["street_axis"] = frame.axis
+	# The gradient from the core to the suburbs spans the founded town.
+	city["fabric_radius_km"] = sqrt(target_km2 / PI)
 	_lay_frame(region, city_id, frame)
+	city.erase("industry_bearing")
+	city["industry_bearing"] = Fabric.industry_bearing(region, city_id)
 	region.road_geometry_revision += 1
 	region.street_spatial_cache = {}
 	var created: Array = []
@@ -129,11 +141,9 @@ static func _district_on(region, city_id: int, axis: Vector2, square: Vector2i, 
 	var center: Vector2 = region.cities[city_id].center_km
 	var downtown: bool = square.x in [-1, 0] and square.y in [-1, 0]
 	var kinds: Array = [["rect", [1, 1], 1]] if downtown else _shuffled(KINDS, rng)
-	var far: bool = _square_center(center, axis, square).distance_to(center) >= INDUSTRIAL_FROM_KM
 	var block: Array = DOWNTOWN_BLOCK
 	if not downtown:
-		var options: Array = BLOCKS.filter(func(option) -> bool: return far or option[0] != [8, 4])
-		block = _shuffled(options, rng)[0][0]
+		block = _ring_block(region.cities[city_id], _square_center(center, axis, square), rng)
 	var outs: Array[Vector2] = _outs(axis)
 	var turn0: int = rng.randi_range(0, 3)
 	for kind in kinds:
@@ -174,6 +184,20 @@ static func _district_on(region, city_id: int, axis: Vector2, square: Vector2i, 
 						taken[other] = true
 					return generated
 	return {}
+
+
+## The block size for a district around `point`: by ring, and large
+## industrial blocks in the town's industrial sector at its edge.
+static func _ring_block(city: Dictionary, point: Vector2, rng: RandomNumberGenerator) -> Array:
+	var radius: float = maxf(0.3, float(city.get("fabric_radius_km", 1.0)))
+	var offset: Vector2 = point - city.center_km
+	var ring: float = offset.length() / radius
+	if ring >= Fabric.INDUSTRY_FROM and absf(angle_difference(offset.angle(), float(city.get("industry_bearing", 0.0)))) < Fabric.INDUSTRY_SECTOR * 0.5:
+		return INDUSTRIAL_BLOCK
+	for option in BLOCKS_BY_RING:
+		if ring < float(option[0]):
+			return _shuffled(option[1], rng)[0][0]
+	return [4, 2]
 
 
 ## The placement of `template_id` turned to `placement_axis` that fills the
