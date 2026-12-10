@@ -11,9 +11,10 @@ const PARK = Color("b5e7cc")
 ## Sidewalks, the paved fronts of lots and kerb bulb-outs: warm concrete,
 ## apart from the lawns and the blue-grey roads.
 const SIDEWALK = Color("dcd7cc")
-## The kerb edge between a street and its sidewalk (the road casing's
-## colour), also run around kerb bulb-outs.
-const KERB = Color("bcc8d5")
+## The kerb edge between a street and its sidewalk: the road's casing
+## (map_line.gdshader), also run around its kerb bulb-outs.
+static func kerb_color(style: int) -> Color:
+	return ROAD_COLORS[clampi(style, 0, ROAD_COLORS.size() - 1)].lerp(Color(0.48, 0.57, 0.65), 0.28)
 ## Paved gap fills (GapFill): plazas and parking lots.
 const PLAZA = Color("e9dfcc")
 const PARKING = Color("cdd1d4")

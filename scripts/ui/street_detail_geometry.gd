@@ -32,8 +32,8 @@ const BULB_M:=3.0
 const BULB_TAPER_M:=2.0
 const PAINT_M:=.12
 const PAINT_COLOR:=Color(.96,.96,.94)
-const SIDEWALK_COLOR:=preload("res://scripts/ui/map_style.gd").SIDEWALK
-const KERB_COLOR:=preload("res://scripts/ui/map_style.gd").KERB
+const MapStyle:=preload("res://scripts/ui/map_style.gd")
+const SIDEWALK_COLOR:=MapStyle.SIDEWALK
 ## A bulb-out's corner by the junction is rounded this much, in metres
 ## (with the crossing street's bulb: one curve round the street corner).
 const CORNER_M:=4.5
@@ -94,11 +94,10 @@ static func _markings(additions:Array,f:Dictionary,path:PackedVector2Array,ident
 			var bulb:Array=_round_corner(world.call([[ends[0],outer_m],[ends[0],face_m],[ends[1],face_m],[ends[2],kerb_m],[ends[2],outer_m]]),world.call(_corner_cut(ends[0],face_m,inward,CORNER_M)))
 			var grown:Array=_round_corner(world.call([[ends[0]-inward*e,outer_m],[ends[0]-inward*e,face_m-e],[ends[1]+inward*past,face_m-e],[ends[2]+inward*tail,kerb_m],[ends[2]+inward*tail,outer_m]]),world.call(_corner_cut(ends[0],face_m,inward,CORNER_M,e)))
 			if bulb.is_empty() or grown.is_empty(): continue
-			var piece:=0
-			for rim in Geometry2D.clip_polygons(grown[0],bulb[0]):
-				if Geometry2D.is_polygon_clockwise(rim)!=Geometry2D.is_polygon_clockwise(grown[0]): continue # a hole
-				additions.append({"identity":identity+":kerb:%s:%d:%d" % [side,end,piece],"kind":"block","layer":"junctions","points":rim,"color":KERB_COLOR,"min_ppk":1000.0})
-				piece+=1
+			# The whole kerb ring, under every bulb (prepare draws the bulbs
+			# last), so it runs on round the corner the crossing street's bulb
+			# shares.
+			additions.append({"identity":identity+":kerb:%s:%d" % [side,end],"kind":"block","layer":"junctions","points":grown[0],"color":MapStyle.kerb_color(f.get("style",MapStyle.RoadStyle.LOCAL if local else MapStyle.RoadStyle.ARTERIAL)),"min_ppk":1000.0})
 			additions.append({"identity":identity+":bulb:%s:%d" % [side,end],"kind":"block","layer":"junctions","points":bulb[0],"color":SIDEWALK_COLOR,"raised":true,"min_ppk":1000.0})
 		if length_m<2.0*(BULB_M+BULB_TAPER_M)+STALL_M: continue
 		# Stalls between the bulbs: a T where two meet (bar along the lane
@@ -416,5 +415,11 @@ static func prepare(source:Dictionary) -> void:
 				var p:Vector2=center+normal*((stripe+.5)*.0009-walk_half)
 				var polygon:=PackedVector2Array([p-direction*.0015-normal*.000225,p+direction*.0015-normal*.000225,p+direction*.0015+normal*.000225,p-direction*.0015+normal*.000225])
 				additions.append({"identity":"crosswalk:%s:%d:%d" % [key,arm_id,stripe],"kind":"block","layer":"street_details","points":polygon,"color":Color("f5f5f2"),"min_ppk":2000.0})
+	# Over the junction patches: the bulbs' kerb rings, then the bulbs.
+	var kerbs:Array=additions.filter(func(feature):return ":kerb:" in String(feature.identity))
+	var bulbs:Array=additions.filter(func(feature):return ":bulb:" in String(feature.identity))
+	additions=additions.filter(func(feature):return not (":kerb:" in String(feature.identity) or ":bulb:" in String(feature.identity)))
+	additions.append_array(kerbs)
+	additions.append_array(bulbs)
 	source.features.append_array(additions)
 	source["label_grid"]=label_grid
