@@ -123,6 +123,36 @@ func _run() -> void:
 						heading_ok = (path[j + 1] - path[j]).dot(TransitNetwork.travel_vector(stop)) > 0.0
 						break
 				_check(heading_ok, "the loop leaves stop %d in its direction of travel" % (index + 1))
+		# A stop straight across the street from another: allowed, told apart
+		# by side, and a loop out to it turns back there (a short reversal)
+		# instead of going round a block.
+		var across: Dictionary = TransitNetwork.snap_stop(region, a.lerp(b, 0.8) - right * 0.01, city_id, TransitNetwork.BUS)
+		var same_side: int = TransitNetwork.stop_near(region, across.point, TransitNetwork.MODES[TransitNetwork.BUS].min_gap_km * 0.5, TransitNetwork.BUS, 0.0, TransitNetwork.travel_vector(across))
+		_check(same_side < 0 or same_side == ids[2], "the far side of a street is free for its own stop")
+		var terminus: Dictionary = TransitNetwork.add_stop(region, TransitNetwork.BUS, across)
+		var near_side: Dictionary = TransitNetwork.find_stop(region, ids[1])
+		_check(TransitNetwork.stop_near(region, TransitNetwork.stop_marker(terminus), 0.006, TransitNetwork.BUS) == int(terminus.id) and TransitNetwork.stop_near(region, TransitNetwork.stop_marker(near_side), 0.006, TransitNetwork.BUS) == ids[1], "the two stops across a street are picked at their own kerbs")
+		var out_and_back: Array = [ids[0], ids[1], int(terminus.id), ids[3]]
+		var out_points: Array = []
+		for stop_id in out_and_back:
+			out_points.append(TransitNetwork.find_stop(region, stop_id).point)
+		var turn_plan: Dictionary = TransitNetwork.plan_line(region, TransitNetwork.BUS, out_points, true, 10.0, [], out_and_back)
+		_check(turn_plan.ok, "a loop can turn back at the stop across the street (%s)" % turn_plan.get("reason", ""))
+		if turn_plan.ok:
+			var span: float = a.distance_to(b) * 0.6
+			print("Out and back with turns at both ends: %.3f km (span %.3f km)" % [turn_plan.line.length_km, span])
+			_check(turn_plan.line.length_km < 2.0 * span + 4.0 * TransitStreets.REVERSE_STUB_KM + 0.01, "it reverses at the ends rather than going round blocks")
+			_check(TransitNetwork.reversals(turn_plan.line.path_points).size() >= 1, "the path turns back on itself at the terminus")
+			var laid: float = TransitNetwork.new_track_km(region, turn_plan.line.path_points, true)
+			_check(laid < span + 0.15, "coming back along the same street lays no second track (%.3f km for %.3f km of street)" % [laid, span])
+		# Corners are drawn round; turning back stays a sharp reversal.
+		var corner := PackedVector2Array([Vector2(0, 0), Vector2(0.1, 0), Vector2(0.1, 0.1), Vector2(0.1, 0.05)])
+		var rounded: PackedVector2Array = TransitNetwork.rounded_path(corner, TransitNetwork.TRAM)
+		var sharpest := 0.0
+		for index in range(1, rounded.size() - 2):
+			sharpest = maxf(sharpest, absf((rounded[index] - rounded[index - 1]).angle_to(rounded[index + 1] - rounded[index])))
+		_check(sharpest < deg_to_rad(20.0), "a right-angle corner is drawn as a curve (sharpest bend %.0f°)" % rad_to_deg(sharpest))
+		_check(rounded[rounded.size() - 2].distance_to(Vector2(0.1, 0.1)) < 0.0001, "a reversal is not rounded off")
 		var open_plan: Dictionary = TransitNetwork.plan_line(region, TransitNetwork.BUS, [stop_points[0], stop_points[1]], false, 10.0, [], [ids[0], ids[1]])
 		_check(open_plan.ok and absf(open_plan.line.length_km - a.distance_to(b) * 0.6) < 0.01, "a back-and-forth line runs straight between its stops")
 

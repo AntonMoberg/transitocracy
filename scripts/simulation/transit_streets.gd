@@ -17,6 +17,11 @@ const CLASS_FACTOR = {Roads.LOCAL: 1.15}
 ## Graph kinds: every street (buses) or arterials and collectors only (tram tracks).
 const ALL = "all"
 const MAIN = "main"
+## Turning back at a stop: how far past it the vehicle runs before reversing
+## (a tram's stub track and crossover), and what the manoeuvre costs, in km of
+## street, so a short way round a block still wins over it.
+const REVERSE_STUB_KM = 0.03
+const REVERSE_PENALTY_KM = 0.15
 
 
 ## The street graph of one city: {points, edges: [{a, b, path, length, cost}],
@@ -160,18 +165,81 @@ static func snap(street_graph: Dictionary, point: Vector2, reach: float = SNAP_K
 	return best
 
 
-## Street path between two snapped stops: {points, length} or {} if unconnected.
-## A stop's "dir" (+1 along its edge, -1 against it, 0 either) is the way
-## vehicles must travel past it: they leave and arrive in that direction.
-static func route(street_graph: Dictionary, from_stop: Dictionary, to_stop: Dictionary) -> Dictionary:
-	var leg_key: String = "%d:%.4f:%d>%d:%.4f:%d" % [from_stop.edge, from_stop.offset, int(from_stop.get("dir", 0)), to_stop.edge, to_stop.offset, int(to_stop.get("dir", 0))]
+## Street path between two snapped stops: {points, length, cost} or {} if
+## unconnected. A stop's "dir" (+1 along its edge, -1 against it, 0 either) is
+## the way vehicles must travel past it: they leave and arrive in that
+## direction. With can_reverse a vehicle may instead turn back at the stop it
+## leaves: it runs on REVERSE_STUB_KM past the stop and reverses (a tram over a
+## crossover onto the other track), rather than going round a block.
+static func route(street_graph: Dictionary, from_stop: Dictionary, to_stop: Dictionary, can_reverse: bool = false) -> Dictionary:
+	var leg_key: String = "%d:%.4f:%d>%d:%.4f:%d:%s" % [from_stop.edge, from_stop.offset, int(from_stop.get("dir", 0)), to_stop.edge, to_stop.offset, int(to_stop.get("dir", 0)), can_reverse]
 	if street_graph.legs.has(leg_key):
 		return street_graph.legs[leg_key]
 	var result: Dictionary = _route(street_graph, from_stop, to_stop)
+	if can_reverse:
+		# Turning back after the stop it leaves, just past the stop it is
+		# heading for, or both.
+		for turns in [[true, false], [false, true], [true, true]]:
+			if (turns[0] and int(from_stop.get("dir", 0)) == 0) or (turns[1] and int(to_stop.get("dir", 0)) == 0):
+				continue
+			var turned: Dictionary = _reverse_at(street_graph, from_stop, to_stop, turns[0], turns[1])
+			if not turned.is_empty() and (result.is_empty() or float(turned.cost) < float(result.cost)):
+				result = turned
 	if street_graph.legs.size() > 256:
 		street_graph.legs.clear()
 	street_graph.legs[leg_key] = result
 	return result
+
+
+## A leg with a turn back: at `at_start` the vehicle leaves `from_stop` the
+## wrong way, runs on up to REVERSE_STUB_KM and reverses through the stop; at
+## `at_end` it passes `to_stop`'s place the wrong way, runs on and reverses
+## back into it.
+static func _reverse_at(street_graph: Dictionary, from_stop: Dictionary, to_stop: Dictionary, at_start: bool = true, at_end: bool = false) -> Dictionary:
+	var start: Dictionary = from_stop.duplicate()
+	var finish: Dictionary = to_stop.duplicate()
+	var before := PackedVector2Array()
+	var after := PackedVector2Array()
+	var extra_length := 0.0
+	var extra_cost := 0.0
+	if at_start:
+		var stub: Array = _stub(street_graph, from_stop, int(from_stop.dir))
+		before = stub[0]
+		extra_length += stub[1]
+		extra_cost += stub[2] + REVERSE_PENALTY_KM
+		start.dir = -int(from_stop.dir)
+	if at_end:
+		# Run on past the stop the way it was approached, then back into it.
+		var stub: Array = _stub(street_graph, to_stop, -int(to_stop.dir))
+		after = stub[0]
+		after.reverse()
+		extra_length += stub[1]
+		extra_cost += stub[2] + REVERSE_PENALTY_KM
+		finish.dir = -int(to_stop.dir)
+	var rest: Dictionary
+	if finish.edge == start.edge and absf(finish.offset - start.offset) < 0.0005 and int(finish.get("dir", 0)) == int(start.get("dir", 0)):
+		# Turned round, the stop is right there (across the street).
+		rest = {"points": PackedVector2Array([start.point]), "length": 0.0, "cost": 0.0}
+	else:
+		rest = _route(street_graph, start, finish)
+	if rest.is_empty():
+		return {}
+	var points := PackedVector2Array()
+	_append(points, before)
+	_append(points, rest.points)
+	_append(points, after)
+	return {"points": points, "length": float(rest.length) + extra_length, "cost": float(rest.cost) + extra_cost, "reverses": true}
+
+
+## From a stop on along its street (`direction` +1 along the edge, -1
+## against) up to REVERSE_STUB_KM and back to it: [points, length, cost].
+static func _stub(street_graph: Dictionary, stop: Dictionary, direction: int) -> Array:
+	var edge: Dictionary = street_graph.edges[stop.edge]
+	var stub_end: float = clampf(stop.offset + float(direction) * REVERSE_STUB_KM, 0.0, edge.length)
+	var stub: float = absf(stub_end - stop.offset)
+	var points: PackedVector2Array = _slice(edge.path, stop.offset, stub_end)
+	_append(points, _slice(edge.path, stub_end, stop.offset))
+	return [points, 2.0 * stub, 2.0 * stub * edge.cost / edge.length]
 
 
 static func _route(street_graph: Dictionary, from_stop: Dictionary, to_stop: Dictionary) -> Dictionary:
@@ -186,7 +254,7 @@ static func _route(street_graph: Dictionary, from_stop: Dictionary, to_stop: Dic
 	var direct: bool = (leave == 0 or (leave > 0) == forward) and (arrive == 0 or (arrive > 0) == forward)
 	if from_stop.edge == to_stop.edge and direct:
 		best_cost = absf(to_stop.offset - from_stop.offset) * first.cost / first.length
-		best = {"points": _slice(first.path, from_stop.offset, to_stop.offset), "length": absf(to_stop.offset - from_stop.offset)}
+		best = {"points": _slice(first.path, from_stop.offset, to_stop.offset), "length": absf(to_stop.offset - from_stop.offset), "cost": best_cost}
 	# Dijkstra from both ends of the first street, to both ends of the last.
 	var count: int = street_graph.points.size()
 	var distance := PackedFloat32Array()
@@ -243,6 +311,11 @@ static func _route(street_graph: Dictionary, from_stop: Dictionary, to_stop: Dic
 			chain.append(previous_edge[cursor])
 			cursor = edge.a if edge.b == cursor else edge.b
 		chain.reverse()
+		# No turning back at a junction or a street's end (driving up a street
+		# and back down it): a vehicle turns back just past a stop instead
+		# (_reverse_at), and a tram never reverses in an intersection.
+		if (chain.is_empty() and from_stop.edge == to_stop.edge and cursor == target) or (not chain.is_empty() and (chain[0] == from_stop.edge or chain[chain.size() - 1] == to_stop.edge)):
+			continue
 		var points := PackedVector2Array()
 		var length := 0.0
 		var start_offset: float = 0.0 if cursor == first.a else first.length
@@ -258,7 +331,7 @@ static func _route(street_graph: Dictionary, from_stop: Dictionary, to_stop: Dic
 		_append(points, _slice(last.path, end_offset, to_stop.offset))
 		length += absf(to_stop.offset - end_offset)
 		best_cost = total
-		best = {"points": points, "length": length}
+		best = {"points": points, "length": length, "cost": total}
 	return best
 
 

@@ -117,6 +117,7 @@ const VIADUCT_M = 9.0
 const INFO_LIFT = 0.35
 const STOP_GREY = Color("8a979c")
 const LANE_OFFSET_M = 1.75 # centre of the right-hand lane
+const CROSSOVER_M = 18.0 # length of a tram crossover where a line turns back
 const BUS_BAY = Color("e7d27a")
 const TRACK_BED = Color("8f979e")
 const RAIL_COLOR = Color("4a5055")
@@ -870,7 +871,11 @@ func _add_line(node: Node3D, line: Dictionary, color: Color, lift: float) -> voi
 	var ribbon := Batch.new()
 	var path: PackedVector2Array = line.path_points
 	var mode: String = String(line.get("mode", TransitNetwork.BUS))
-	if bool(line.get("loop", false)) and path.size() > 1 and mode != TransitNetwork.METRO:
+	var loop: bool = bool(line.get("loop", false))
+	if mode != TransitNetwork.METRO:
+		# Corners taken on the vehicle's turning radius.
+		path = TransitNetwork.rounded_path(path, mode, loop)
+	if loop and path.size() > 1 and mode != TransitNetwork.METRO:
 		path = path.duplicate()
 		path.append(path[0])
 	var scale: float = _line_scale()
@@ -920,14 +925,41 @@ func _lane_arrows(batch: Batch, lane: PackedVector2Array, spacing_m: float, size
 		along += step
 
 
-## Double tram track laid in the street: a paved bed and four rails.
+## Double tram track laid in the street: a paved bed and four rails, round
+## corners on the tram's turning radius. Where the line turns back (a
+## terminus), the track runs on past the stop and a crossover joins the two
+## tracks: the tram comes in on its right-hand track, reverses over the
+## crossover and leaves on the other.
 func _add_rails(node: Node3D, line: Dictionary) -> void:
-	var path: PackedVector2Array = line.path_points
+	var loop: bool = bool(line.get("loop", false))
+	var path: PackedVector2Array = TransitNetwork.rounded_path(line.path_points, TransitNetwork.TRAM, loop)
+	if loop and path.size() > 1:
+		path = path.duplicate()
+		path.append(path[0])
 	var batch := Batch.new()
-	_ribbon(batch, path, 6.4, 0.125, TRACK_BED)
-	for track in [-1.75, 1.75]:
+	var tips: PackedInt32Array = TransitNetwork.reversals(path)
+	var start := 0
+	for end in Array(tips) + [path.size() - 1]:
+		var run: PackedVector2Array = path.slice(start, end + 1)
+		start = end
+		if run.size() < 2:
+			continue
+		_ribbon(batch, run, 6.4, 0.125, TRACK_BED)
+		for track in [-1.75, 1.75]:
+			for rail in [-0.72, 0.72]:
+				_ribbon(batch, _offset_path(run, track + rail), 0.16, 0.135, RAIL_COLOR, PackedFloat32Array(), false)
+	for tip in tips:
+		var incoming: Vector2 = (path[tip] - path[tip - 1]).normalized()
+		var right := Vector2(-incoming.y, incoming.x)
+		var room_m: float = path[tip].distance_to(path[tip - 1]) * 1000.0
+		var near_m: float = minf(3.0, room_m * 0.2)
+		var far_m: float = minf(near_m + CROSSOVER_M, room_m)
+		var from: Vector2 = path[tip] - incoming * near_m / 1000.0 + right * 1.75 / 1000.0
+		var to: Vector2 = path[tip] - incoming * far_m / 1000.0 - right * 1.75 / 1000.0
+		var across: Vector2 = (to - from).normalized()
+		var normal := Vector2(-across.y, across.x)
 		for rail in [-0.72, 0.72]:
-			_ribbon(batch, _offset_path(path, track + rail), 0.16, 0.135, RAIL_COLOR, PackedFloat32Array(), false)
+			_ribbon(batch, PackedVector2Array([from + normal * rail / 1000.0, to + normal * rail / 1000.0]), 0.16, 0.14, RAIL_COLOR, PackedFloat32Array(), false)
 	_add_mesh(node, batch, "roads")
 
 
@@ -939,6 +971,11 @@ func _offset_path(path: PackedVector2Array, offset_m: float) -> PackedVector2Arr
 		var before: Vector2 = path[maxi(0, index - 1)]
 		var after: Vector2 = path[mini(count - 1, index + 1)]
 		var along: Vector2 = (after - before).normalized()
+		var incoming: Vector2 = (path[index] - before).normalized()
+		if along == Vector2.ZERO or (incoming != Vector2.ZERO and (after - path[index]).normalized().dot(incoming) < -0.85):
+			# Turning back: the lane runs to the end on its own side and
+			# crosses over on the way back.
+			along = incoming
 		if along == Vector2.ZERO:
 			result.append(path[index])
 			continue
@@ -1307,7 +1344,7 @@ func _sync_draft() -> void:
 	if map == null:
 		return
 	var hover: Vector2 = map.transit_hover_point
-	var key: int = hash([map.transit_drawing, map.transit_draft_points, map.transit_draft_line.get("length_km", 0.0), map.transit_draft_line.get("segments", []), map.transit_draft_line.get("mode", ""), map.transit_draft_line.get("path_points", PackedVector2Array()).size(), hover, map.transit_selected_stop, host.region.transit_revision if host != null and host.region != null else 0])
+	var key: int = hash([map.transit_drawing, map.transit_draft_points, map.transit_draft_line.get("length_km", 0.0), map.transit_draft_line.get("segments", []), map.transit_draft_line.get("mode", ""), map.transit_draft_line.get("path_points", PackedVector2Array()).size(), hover, map.transit_selected_stop, map.transit_mode, map.transit_hover_stop, line_scale_step, top_down, host.region.transit_revision if host != null and host.region != null else 0])
 	if key == draft_key:
 		return
 	draft_key = key
@@ -1316,19 +1353,34 @@ func _sync_draft() -> void:
 	if map.transit_drawing:
 		if not map.transit_draft_line.is_empty():
 			_add_line(node, map.transit_draft_line, Color("26363c"), 1.6)
+		# Markers only when tilted: the top view has the map's own above it.
 		var marks := Batch.new()
 		var scale: float = _line_scale()
-		for point in map.transit_draft_points:
-			_disc(marks, point, 10.0 * scale, 2.0 * scale, Color("26363c"))
-			_disc(marks, point, 6.5 * scale, 2.1 * scale, Color.WHITE)
+		var px_km: float = view_width_km() / maxf(1.0, size.x)
+		# The chosen mode's stops as circles to click, at their kerbs.
+		for stop in host.region.transit_stops:
+			if String(stop.mode) == map.transit_mode and int(stop.city_id) == city_id:
+				var marker: Vector2 = TransitNetwork.stop_marker(stop, px_km)
+				_disc(marks, marker, 8.0 * scale, 1.9 * scale, Color("7a8a90"))
+				_disc(marks, marker, 5.5 * scale, 2.0 * scale, Color.WHITE)
+		for index in range(map.transit_draft_points.size()):
+			var drafted: Dictionary = TransitNetwork.find_stop(host.region, int(map.transit_draft_stop_ids[index])) if index < map.transit_draft_stop_ids.size() else {}
+			var point: Vector2 = TransitNetwork.stop_marker(drafted, px_km) if not drafted.is_empty() else map.transit_draft_points[index]
+			_disc(marks, point, 10.0 * scale, 2.05 * scale, Color("26363c"))
+			_disc(marks, point, 6.5 * scale, 2.15 * scale, Color.WHITE)
 		var selected: Dictionary = TransitNetwork.find_stop(host.region, map.transit_selected_stop) if map.transit_selected_stop >= 0 else {}
 		if not selected.is_empty():
 			_disc(marks, selected.point, 14.0 * scale, 2.0 * scale, Color("ffd65c"))
 			_disc(marks, selected.point, 10.0 * scale, 2.1 * scale, Color.WHITE)
 		if not is_nan(hover.x):
-			_disc(marks, hover, 10.0 * scale, 2.2 * scale, Color("287b88"))
-			_disc(marks, hover, 6.0 * scale, 2.3 * scale, Color.WHITE)
-		_add_mesh(node, marks, "transit")
+			if map.transit_hover_stop >= 0:
+				# Snapped to a stop: a ring round it.
+				_disc(marks, hover, 14.0 * scale, 2.2 * scale, Color("287b88"))
+				_disc(marks, hover, 10.5 * scale, 2.25 * scale, Color.WHITE)
+			_disc(marks, hover, 10.0 * scale, 2.3 * scale, Color("287b88"))
+			_disc(marks, hover, 6.0 * scale, 2.4 * scale, Color.WHITE)
+		if not top_down:
+			_add_mesh(node, marks, "transit")
 	_replace("draft_node", node)
 
 

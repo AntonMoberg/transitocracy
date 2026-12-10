@@ -5,8 +5,12 @@ extends VBoxContainer
 ## Place stops: click a street to put a stop there (bus stops on any street, tram
 ## stops on arterials and collectors, metro stations anywhere, underground or
 ## elevated). Clicking an existing stop selects it, to rename or remove it.
-## New line: click placed stops of the chosen mode in order; clicking the first
-## stop again closes the loop. Each metro leg is built as tunnel or viaduct,
+## Stops go on the side of the street clicked; the far side can have its own.
+## New line: click placed stops of the chosen mode in order (all of them show
+## as circles, and the pointer snaps to the nearest); clicking the first stop
+## again closes the loop. A loop may turn back at a stop (a terminus at the end
+## of a street): it runs on a little past the stop and reverses, a tram over a
+## crossover onto the other track. Each metro leg is built as tunnel or viaduct,
 ## whichever is chosen when its end station is clicked. The preview shows the
 ## line's effect before building. Backspace takes back the last click; Enter or a
 ## double-click builds; Escape cancels.
@@ -19,6 +23,9 @@ const FlowTrace = preload("res://scripts/game/flow_trace.gd")
 const STOPS = "stops"
 const LINE = "line"
 const PICK_PIXELS = 16.0
+## Drawing a line, stops are picked (and the marker snaps to them) from this
+## much further away.
+const LINE_PICK_SCALE = 1.6
 
 ## main.gd: provides region, flow_profile, map_view, undo, _current_day_key(),
 ## transit_pick_km() and edit gating.
@@ -232,7 +239,20 @@ func _clear_line() -> void:
 
 
 func _pick_km() -> float:
-	return PICK_PIXELS * (host.transit_pick_km() if host.has_method("transit_pick_km") else 0.002)
+	return PICK_PIXELS * _px_km()
+
+
+## Kilometres per screen pixel where the pointer is.
+func _px_km() -> float:
+	return host.transit_pick_km() if host.has_method("transit_pick_km") else 0.002
+
+
+## Where a click would put a stop, and the direction its vehicles would travel
+## (the side of the street clicked); metro stations have no side.
+func _snapped_side(world: Vector2) -> Array:
+	var snapped: Dictionary = TransitNetwork.snap_stop(host.region, world, -1, mode)
+	var travel: Vector2 = Vector2.ZERO if snapped.is_empty() or mode == TransitNetwork.METRO else TransitNetwork.travel_vector(snapped)
+	return [snapped, travel]
 
 
 ## A click on the map (2D or 3D).
@@ -247,19 +267,22 @@ func add_point(world: Vector2) -> void:
 
 func _click_stops(world: Vector2) -> void:
 	plan_error = ""
-	# Only stops of the chosen mode are picked, so a tram stop can go beside a bus stop.
-	var existing: int = TransitNetwork.stop_near(host.region, world, _pick_km(), mode)
+	# Only stops of the chosen mode are picked, so a tram stop can go beside a
+	# bus stop; and only on the side clicked, so the far side of a street can
+	# have its own stop.
+	var side: Array = _snapped_side(world)
+	var snapped: Dictionary = side[0]
+	var existing: int = TransitNetwork.stop_near(host.region, world, _pick_km(), mode, _px_km(), side[1])
 	if existing >= 0:
 		selected_stop = existing
 		_refresh_controls()
 		return
 	selected_stop = -1
-	var snapped: Dictionary = TransitNetwork.snap_stop(host.region, world, -1, mode)
 	if snapped.is_empty():
 		plan_error = "Place %s on %s in a city." % [_stop_word(true), "an arterial or collector" if mode == TransitNetwork.TRAM else "a street"]
 		_refresh_controls()
 		return
-	var close: int = TransitNetwork.stop_near(host.region, snapped.point, TransitNetwork.MODES[mode].min_gap_km * 0.5, mode)
+	var close: int = TransitNetwork.stop_near(host.region, snapped.point, TransitNetwork.MODES[mode].min_gap_km * 0.5, mode, 0.0, side[1])
 	if close >= 0:
 		plan_error = "Too close to %s." % TransitNetwork.find_stop(host.region, close).name
 		_refresh_controls()
@@ -300,7 +323,7 @@ func remove_stop(stop_id: int) -> void:
 
 func _click_line(world: Vector2) -> void:
 	plan_error = ""
-	var stop_id: int = TransitNetwork.stop_near(host.region, world, _pick_km(), mode)
+	var stop_id: int = TransitNetwork.stop_near(host.region, world, _pick_km() * LINE_PICK_SCALE, mode, _px_km())
 	if stop_id < 0:
 		plan_error = "Click a %s. Use Place stops to add new ones." % _stop_word(false)
 		_refresh_controls()
@@ -332,19 +355,19 @@ func hover(world: Vector2) -> void:
 		return
 	var at := Vector2(NAN, NAN)
 	var travel := Vector2.ZERO
-	var existing: int = TransitNetwork.stop_near(host.region, world, _pick_km(), mode)
+	var side: Array = _snapped_side(world) if task == STOPS else [{}, Vector2.ZERO]
+	# Drawing a line the marker snaps to the nearest stop within reach.
+	var existing: int = TransitNetwork.stop_near(host.region, world, _pick_km() * (LINE_PICK_SCALE if task == LINE else 1.0), mode, _px_km(), side[1])
 	if existing >= 0:
-		at = TransitNetwork.find_stop(host.region, existing).point
-	elif task == STOPS:
+		at = TransitNetwork.stop_marker(TransitNetwork.find_stop(host.region, existing), _px_km())
+	elif task == STOPS and not side[0].is_empty():
 		# The marker sits on the side of the street under the pointer, with an
 		# arrow for the direction its vehicles will travel.
-		var snapped: Dictionary = TransitNetwork.snap_stop(host.region, world, -1, mode)
-		if not snapped.is_empty():
-			at = snapped.point
-			if mode != TransitNetwork.METRO:
-				travel = TransitNetwork.travel_vector(snapped)
+		at = side[0].point
+		travel = side[1]
 	host.map_view.transit_hover_point = at
 	host.map_view.transit_hover_travel = travel
+	host.map_view.transit_hover_stop = existing
 	host.map_view.queue_redraw()
 
 
@@ -470,12 +493,14 @@ func _sync_map() -> void:
 		return
 	host.map_view.transit_drawing = drawing
 	host.map_view.transit_task = task
+	host.map_view.transit_mode = mode
 	host.map_view.transit_draft_points = PackedVector2Array(points)
 	host.map_view.transit_draft_stop_ids = stop_ids.duplicate()
 	host.map_view.transit_draft_line = planned
 	host.map_view.transit_selected_stop = selected_stop
 	if not drawing:
 		host.map_view.transit_hover_point = Vector2(NAN, NAN)
+		host.map_view.transit_hover_stop = -1
 	host.map_view.queue_redraw()
 
 
@@ -500,7 +525,7 @@ func _refresh_controls() -> void:
 	if not plan_error.is_empty():
 		hint_label.text = plan_error
 	elif task == STOPS:
-		hint_label.text = "Click %s to place %s ($%s each)%s; click a stop to select it. %d placed." % ["an arterial or collector" if mode == TransitNetwork.TRAM else "a street", _stop_word(true), _count(TransitNetwork.stop_cost(mode, construction)), "" if mode == TransitNetwork.METRO else " on the side you click (traffic keeps right, so a loop needs stops facing its direction)", placed]
+		hint_label.text = "Click %s to place %s ($%s each)%s; click a stop to select it. %d placed." % ["an arterial or collector" if mode == TransitNetwork.TRAM else "a street", _stop_word(true), _count(TransitNetwork.stop_cost(mode, construction)), "" if mode == TransitNetwork.METRO else " on the side you click (traffic keeps right; give a loop a stop on each side where it comes back the same way)", placed]
 	elif task == LINE:
 		if placed < 2:
 			hint_label.text = "Place at least two %s first (Place stops)." % _stop_word(true)
