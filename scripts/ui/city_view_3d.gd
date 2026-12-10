@@ -712,7 +712,13 @@ func _street_feature(street_batch: Batch, feature: Dictionary) -> void:
 				# A kerb bulb-out: a raised slab of sidewalk.
 				_prism(street_batch, points, 0.2, feature.get("color", SIDEWALK_COLOR))
 			elif feature.kind == "block":
-				_fan(street_batch, points, 0.12, feature.get("color", ROAD_TINT))
+				# Kerb rings and their fading corners stand a little above the
+				# junction patches so overlapping pieces do not fight.
+				var lift := float(feature.get("lift", 0.12))
+				if _convex(points):
+					_fan(street_batch, points, lift, feature.get("color", ROAD_TINT))
+				else:
+					_flat_polygon(street_batch, points, lift, feature.get("color", ROAD_TINT))
 		"street_details":
 			if feature.kind == "block":
 				_fan(street_batch, points, 0.15, feature.get("color", LANE_LINE_COLOR))

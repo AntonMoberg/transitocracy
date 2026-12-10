@@ -28,8 +28,8 @@ static func separated_at(feature:Dictionary,point:Vector2) -> bool:
 ## the corner side of it) and a little past it, then tapers back.
 const STALL_M:=6.5
 const BULB_BACK_M:=4.5
-const BULB_M:=3.0
-const BULB_TAPER_M:=2.0
+const BULB_M:=1.5
+const BULB_TAPER_M:=1.5
 const PAINT_M:=.12
 const PAINT_COLOR:=Color(.96,.96,.94)
 const MapStyle:=preload("res://scripts/ui/map_style.gd")
@@ -41,7 +41,7 @@ const CORNER_M:=4.5
 ## many steps.
 const CORNER_STEPS:=12
 ## A bulb-out stands this far short of the travel lanes, in metres.
-const BULB_INSET_M:=0.7
+const BULB_INSET_M:=1.0
 ## The kerb edge drawn along a street outside its kerb, in metres.
 const KERB_EDGE_M:=0.8
 
@@ -94,6 +94,12 @@ static func _markings(additions:Array,f:Dictionary,path:PackedVector2Array,ident
 			# Square-cornered, then cut round at the corner by a circle that
 			# the crossing street's bulb is cut by too, so the two meet in one
 			# curve. The kerb edge: the same grown by its width, less the bulb.
+			# Behind the bulb the sidewalk is paved over its grass verge, round
+			# the corner too (cut by the same circle, so no road is covered).
+			var paved_m:float=kerb_m+Section.sidewalk(_road_class(f))+Section.verge(_road_class(f))+.1
+			var paved:Array=_round_corner(world.call([[ends[0],paved_m],[ends[0],kerb_m],[ends[2],kerb_m],[ends[2],paved_m]]),world.call(_corner_cut(ends[0],face_m,inward,CORNER_M)))
+			if not paved.is_empty():
+				additions.append({"identity":identity+":walk:%s:%d" % [side,end],"kind":"block","layer":"junctions","points":paved[0],"color":SIDEWALK_COLOR,"lift":0.08,"min_ppk":1000.0})
 			var bulb:Array=_round_corner(world.call([[ends[0],outer_m],[ends[0],face_m],[ends[1],face_m],[ends[2],kerb_m],[ends[2],outer_m]]),world.call(_corner_cut(ends[0],face_m,inward,CORNER_M)))
 			var grown:Array=_round_corner(world.call([[ends[0]-inward*e,outer_m],[ends[0]-inward*e,face_m-e],[ends[1]+inward*past,face_m-e],[ends[2]+inward*tail,kerb_m],[ends[2]+inward*tail,outer_m]]),world.call(_corner_cut(ends[0],face_m,inward,CORNER_M,e)))
 			if bulb.is_empty() or grown.is_empty(): continue
@@ -101,7 +107,7 @@ static func _markings(additions:Array,f:Dictionary,path:PackedVector2Array,ident
 			# last), so it runs on round the corner the crossing street's bulb
 			# shares.
 			var kerb_color:Color=MapStyle.kerb_color(f.get("style",MapStyle.RoadStyle.LOCAL if local else MapStyle.RoadStyle.ARTERIAL))
-			additions.append({"identity":identity+":kerb:%s:%d" % [side,end],"kind":"block","layer":"junctions","points":grown[0],"color":kerb_color,"min_ppk":1000.0})
+			additions.append({"identity":identity+":kerb:%s:%d" % [side,end],"kind":"block","layer":"junctions","points":grown[0],"color":kerb_color,"lift":0.13,"min_ppk":1000.0})
 			# Round the corner the kerb fades from this street's colour to the
 			# crossing street's: the corner's quarter ring, sampled from the
 			# crossing street's face (0) to this street's (CORNER_STEPS).
@@ -127,7 +133,7 @@ static func _markings(additions:Array,f:Dictionary,path:PackedVector2Array,ident
 				for step in range(CORNER_STEPS):
 					var a:PackedVector2Array=first.ring[step]
 					var b:PackedVector2Array=first.ring[step+1]
-					additions.append({"identity":identity+":kerb:fade:%s:%d:%d" % [side,end,step],"kind":"block","layer":"junctions","points":PackedVector2Array([a[0],b[0],b[1],a[1]]),"color":kerb_color.lerp(first.color,(step+.5)/CORNER_STEPS),"min_ppk":1000.0})
+					additions.append({"identity":identity+":kerb:fade:%s:%d:%d" % [side,end,step],"kind":"block","layer":"junctions","points":PackedVector2Array([a[0],b[0],b[1],a[1]]),"color":kerb_color.lerp(first.color,(step+.5)/CORNER_STEPS),"lift":0.14,"min_ppk":1000.0})
 			additions.append({"identity":identity+":bulb:%s:%d" % [side,end],"kind":"block","layer":"junctions","points":bulb[0],"color":SIDEWALK_COLOR,"raised":true,"min_ppk":1000.0})
 		if length_m<2.0*(BULB_M+BULB_TAPER_M)+STALL_M: continue
 		# Stalls between the bulbs: a T where two meet (bar along the lane
