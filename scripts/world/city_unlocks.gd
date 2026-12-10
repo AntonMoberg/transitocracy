@@ -23,7 +23,7 @@ const HIDDEN := "Hidden"
 const NEIGHBOURS_REVEALED := 3
 ## Placeholder milestone until Phase 8: joined residents per joined town
 ## before another town can join.
-const RESIDENTS_PER_JOINED_TOWN := 20000
+const RESIDENTS_PER_JOINED_TOWN := 30000
 
 
 static func status(region, city_id: int) -> String:

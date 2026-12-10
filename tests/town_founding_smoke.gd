@@ -45,7 +45,9 @@ func _run(seed_value: int) -> void:
 				continue
 			if rooted[neighborhood_id] == 0:
 				errors.append("seed %d: district %d of %s is not reachable from the start town" % [seed_value, neighborhood_id, region.cities[city_id].name])
-			if neighborhood.population <= 0:
+			# An industrial district at the town's edge has jobs, not homes.
+			var industrial: bool = layout.blocks.all(func(block: Dictionary) -> bool: return block.park or block.get("fabric", "") == "Industry")
+			if neighborhood.population <= 0 and not industrial:
 				errors.append("seed %d: founding district %d has no residents" % [seed_value, neighborhood_id])
 			for other in polygons:
 				for part in Geometry2D.intersect_polygons(layout.polygon, other):

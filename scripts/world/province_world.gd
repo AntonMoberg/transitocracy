@@ -25,7 +25,7 @@ const KM2_PER_SITE := 260.0
 const MIN_COUNTY_KM2 := 120.0
 const PROVINCES_PER_REGION := 6
 ## Founding districts of the player's first town.
-const START_DISTRICTS := 4
+const START_DISTRICTS := 3
 const CITY_NAMES := ["Harbor", "Midvale", "Northbank", "Eastport", "Westfield", "Cedar", "South Ridge", "Lakeside", "Port Union", "Oakview", "Sunvale", "Riverton", "Stonefield", "Brookhaven", "Clearwater", "Hillcrest", "Fairhaven", "Millbrook", "Ashford", "Kingsport", "Greenvale", "Redcliff", "Bayview", "Elmwood", "Granite Falls", "Westmere", "Pinecrest", "Silverton", "Maplewood", "Fox Hollow", "Highgate", "Seabrook", "Alder Bay", "Birchmont", "Coldwater", "Dunmore", "Eastbrook", "Fernhill", "Glenhaven", "Hartwell", "Ironbridge", "Juniper", "Kestrel", "Larkspur", "Marlow", "Newhaven", "Oldcastle", "Pembrook", "Quarry Hill", "Rosedale", "Saltmarsh", "Thornbury", "Upton", "Violet Bay", "Willowmere", "Yarrow", "Ambleside", "Bramley", "Castlerock", "Dovercourt", "Easton", "Foxley", "Greystone", "Hollins"]
 
 

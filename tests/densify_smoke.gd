@@ -23,7 +23,7 @@ func _run() -> void:
 	var city: int = region.start_city_id
 	var before: Dictionary = _levels(region, city)
 	var before_homes: int = _homes(region, city)
-	print("Day 0: levels %s, %d homes" % [before, before_homes])
+	print("Day 0: levels %s, %d homes, blocks %s" % [before, before_homes, _fabrics(region, city)])
 	var flow = built.flow
 	var state = built.traffic_state
 	var started: int = Time.get_ticks_msec()
@@ -33,7 +33,7 @@ func _run() -> void:
 		flow = result.flow
 		state = result.traffic_state
 		if day % 60 == 0:
-			print("Day %d: levels %s, %d homes, %d households" % [day, _levels(region, city), _homes(region, city), _households(region, city)])
+			print("Day %d: levels %s, %d homes, %d households, blocks %s" % [day, _levels(region, city), _homes(region, city), _households(region, city), _fabrics(region, city)])
 	print("%d days in %d ms" % [DAYS, Time.get_ticks_msec() - started])
 	var after: Dictionary = _levels(region, city)
 	var upgraded := 0
@@ -66,6 +66,18 @@ static func _levels(region, city: int) -> Dictionary:
 			if b.state == "Complete":
 				var level: int = int(b.get("level", 1))
 				counts[level] = int(counts.get(level, 0)) + 1
+	return counts
+
+
+## Blocks by fabric (docs/city_fabric_plan.md).
+static func _fabrics(region, city: int) -> Dictionary:
+	var counts: Dictionary = {}
+	for neighborhood in region.neighborhoods:
+		if neighborhood.city_id != city or neighborhood.street_layout == null:
+			continue
+		for block in neighborhood.street_layout.blocks:
+			if not block.park and block.has("fabric"):
+				counts[block.fabric] = int(counts.get(block.fabric, 0)) + 1
 	return counts
 
 

@@ -96,6 +96,24 @@ func _run() -> void:
 			var zoning_path := "user://town_%d_zoning.png" % seed_value
 			root.get_texture().get_image().save_png(zoning_path)
 			print("SHOT zoning %s" % ProjectSettings.globalize_path(zoning_path))
+			# Click to stage it: its blocks in their types; two picked and
+			# set to row houses.
+			if not placement.is_empty():
+				main.map_view.district_clicked.emit(Templates.outline(placement)[0].lerp(Templates.outline(placement)[2], 0.4))
+				if not main.district_staged.is_empty():
+					var picks: Array = main.district_staged.auto.keys().slice(0, 3)
+					for pick in picks:
+						main.map_view.district_block_clicked.emit(main.UrbanFabric.block_center(main.district_staged.layout.blocks[pick]), pick != picks[0])
+					main._set_staged_fabric(main.UrbanFabric.ROWS)
+					main.map_view.focus_bounds(StateGeography_bounds(Templates.outline(placement)).grow(0.5), false)
+					await Fixture.settle_map(self, main.map_view)
+					for i in range(20):
+						await process_frame
+					await RenderingServer.frame_post_draw
+					var staged_path := "user://town_%d_staged.png" % seed_value
+					root.get_texture().get_image().save_png(staged_path)
+					print("SHOT staged %s" % ProjectSettings.globalize_path(staged_path))
+					main._unstage_district(false)
 			# The park fill over the first gap found near the centre.
 			main._choose_district("fill:Park")
 			var Fill = load("res://scripts/simulation/gap_fill.gd")
@@ -148,3 +166,10 @@ func _run() -> void:
 				print("SHOT 3d %s" % ProjectSettings.globalize_path(tilt_path))
 				main.set_3d_view(false)
 	quit(0)
+
+
+static func StateGeography_bounds(points: PackedVector2Array) -> Rect2:
+	var box := Rect2(points[0], Vector2.ZERO)
+	for point in points:
+		box = box.expand(point)
+	return box

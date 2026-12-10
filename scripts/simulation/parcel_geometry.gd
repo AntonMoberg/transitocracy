@@ -50,7 +50,8 @@ static func parcels(block: Dictionary, zone: String, density: int, character: St
 	# are detached houses, and shops and flats apartment buildings.
 	var lot_depth: float = minf(bounds.size.y * (0.5 if bounds.size.y >= 0.045 else 1.0), MAX_LOT_DEPTH_KM)
 	var apartments := false
-	if not detached and density <= 1 and profile in [Character.FINE_GRAIN, Character.GARDEN] and zone in ["Residential", "Mixed"] and lot_depth > ROW_LOT_DEPTH_KM:
+	# A block chosen as row houses keeps its rows, with long back yards.
+	if not detached and density <= 1 and profile in [Character.FINE_GRAIN, Character.GARDEN] and zone in ["Residential", "Mixed"] and lot_depth > ROW_LOT_DEPTH_KM and block.get("fabric", "") != "Row houses":
 		if zone == "Residential":
 			density = 0
 			detached = true
@@ -477,6 +478,10 @@ static func update_buildings(neighborhood) -> void:
 	for block_id in range(blocks.size()):
 		var block: Dictionary = blocks[block_id]
 		if block["phase"] > plan.completed_phase or block.get("demolished", false) or neighborhood.block_zoning[block_id] != 0 or float(posmod(block["seed"], 1000)) / 1000.0 > neighborhood.built_fraction:
+			continue
+		if block.has("fabric"):
+			var fabric_plan: Dictionary = preload("res://scripts/simulation/urban_fabric.gd").block_plan(block)
+			neighborhood.block_zoning[block_id] = ["Residential", "Commercial", "Office", "Mixed", "Industry"].find(fabric_plan.zone) * 3 + int(fabric_plan.density) + 1
 			continue
 		var chosen: int = posmod(block["seed"], 100)
 		var zone_id := 0

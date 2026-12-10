@@ -78,7 +78,31 @@ func _run() -> void:
 	main._turn_district(); main._turn_district(); main._turn_district()
 	main.map_view.district_hovered.emit(spot)
 	var count: int = main.region.neighborhoods.size()
+	var stage_started: int = Time.get_ticks_msec()
 	main.map_view.district_clicked.emit(spot)
+	print("Staging the district took %d ms" % (Time.get_ticks_msec() - stage_started))
+	# The click stages it: blocks show their types, and stay put while the
+	# cursor moves.
+	var staged: Dictionary = main.district_staged
+	var chosen_fabrics: Dictionary = {}
+	if staged.is_empty() or main.map_view.district_ghost.get("tiles", []).is_empty():
+		errors.append("Clicking did not stage the district's blocks (%s)" % main.district_status.text)
+	else:
+		main.map_view.district_hovered.emit(spot + Vector2(0.3, 0.3))
+		if not main.map_view.district_ghost.get("staged", false):
+			errors.append("Moving the cursor moved a staged district")
+		# Click one block, shift-click a second, and make both row houses.
+		var picks: Array = staged.auto.keys().slice(0, 2)
+		main.map_view.district_block_clicked.emit(main.UrbanFabric.block_center(staged.layout.blocks[picks[0]]), false)
+		main.map_view.district_block_clicked.emit(main.UrbanFabric.block_center(staged.layout.blocks[picks[1]]), true)
+		if main.district_staged.selected.size() != 2:
+			errors.append("Shift-click did not add a block to the selection (%d selected)" % main.district_staged.selected.size())
+		main._set_staged_fabric(main.UrbanFabric.ROWS)
+		for index in picks:
+			chosen_fabrics[index] = main.UrbanFabric.ROWS
+		if main.district_staged.chosen != chosen_fabrics:
+			errors.append("The palette did not set the selected blocks: %s" % main.district_staged.chosen)
+		main._build_staged_district()
 	var deadline: int = Time.get_ticks_msec() + 120000
 	while main.road_rebuild_thread != null and Time.get_ticks_msec() < deadline:
 		await process_frame
@@ -90,6 +114,14 @@ func _run() -> void:
 		print("Placed %s: %d blocks; status: %s" % [district.name, district.street_layout.blocks.size(), main.district_status.text.split("\n")[0]])
 		if district.development_plan == null or not district.development_plan.active:
 			errors.append("The placed district is not growing")
+		for index in chosen_fabrics:
+			var block: Dictionary = district.street_layout.blocks[index]
+			if block.get("fabric", "") != chosen_fabrics[index] or block.get("fabric_auto", true):
+				errors.append("Block %d was built as %s, not the chosen %s" % [index, block.get("fabric", "-"), chosen_fabrics[index]])
+		for index in staged.get("auto", {}):
+			if not chosen_fabrics.has(index) and district.street_layout.blocks[index].get("fabric", "") != staged.auto[index]:
+				errors.append("Block %d was built as %s, not the previewed %s" % [index, district.street_layout.blocks[index].get("fabric", "-"), staged.auto[index]])
+				break
 		main._undo()
 		deadline = Time.get_ticks_msec() + 60000
 		while main.region.neighborhoods.size() != count and Time.get_ticks_msec() < deadline:

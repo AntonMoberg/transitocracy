@@ -16,6 +16,8 @@ var district_ghost:Dictionary={}
 signal district_hovered(world_position: Vector2)
 signal district_clicked(world_position: Vector2)
 signal district_turned
+## A click on a block of a staged district; `add` when shift is held.
+signal district_block_clicked(world_position: Vector2, add: bool)
 
 signal neighborhood_selected(neighborhood_id: int)
 signal candidate_selected(candidate_id: int)
@@ -3937,6 +3939,15 @@ func set_district_placing(template_id:String) -> void:
 ## Left click places, right click turns; dragging with the middle button pans.
 func _district_input(event:InputEvent) -> bool:
 	if map_mode!="Zoning" or district_placing.is_empty(): return false
+	if district_ghost.get("staged",false):
+		# A staged district stays put: clicks pick its blocks.
+		if event is InputEventMouseButton and not event.pressed and event.button_index==MOUSE_BUTTON_LEFT and pointer_down and not pointer_dragged:
+			pointer_down=false
+			district_block_clicked.emit(_screen_to_world(event.position),event.shift_pressed)
+			accept_event(); return true
+		if event is InputEventMouseButton and event.pressed and event.button_index==MOUSE_BUTTON_RIGHT:
+			accept_event(); return true
+		return false
 	if event is InputEventMouseMotion:
 		if event.button_mask&MOUSE_BUTTON_MASK_MIDDLE or event.button_mask&MOUSE_BUTTON_MASK_LEFT:
 			return false
@@ -3951,6 +3962,29 @@ func _district_input(event:InputEvent) -> bool:
 		accept_event(); return true
 	return false
 
+## A staged district: each block in its type's colour, chosen ones
+## stronger, selected ones outlined.
+func _draw_staged_district(pen,outline:PackedVector2Array) -> void:
+	for tile in district_ghost.tiles:
+		var polygon:=_screen_polyline(tile.polygon)
+		if polygon.size()<3: continue
+		var color:Color=tile.color
+		color.a=.85 if tile.chosen else .6
+		pen.draw_colored_polygon(polygon,color)
+		polygon.append(polygon[0])
+		pen.draw_polyline(polygon,Color(color.darkened(.3),.9),1.0,true)
+	# Selected blocks last, so their outlines sit on top of their neighbours'.
+	for tile in district_ghost.tiles:
+		if not tile.selected: continue
+		var polygon:=_screen_polyline(tile.polygon)
+		if polygon.size()<3: continue
+		pen.draw_colored_polygon(polygon,Color(1,1,1,.18))
+		polygon.append(polygon[0])
+		pen.draw_polyline(polygon,Color("ffffff"),4.5,true)
+		pen.draw_polyline(polygon,Color("1b2a38"),2.0,true)
+	outline.append(outline[0])
+	pen.draw_polyline(outline,Color("1f6f95"),2.5,true)
+
 func _draw_district_ghost(pen) -> void:
 	if district_placing.is_empty() or district_ghost.is_empty(): return
 	var ok:bool=district_ghost.get("ok",false)
@@ -3958,6 +3992,9 @@ func _draw_district_ghost(pen) -> void:
 	var tint:Color=Color("6fb7d6",.28)
 	if district_ghost.has("fill"):
 		tint={"Park":Color("6fbf86",.45),"Plaza":Color("d9c39a",.55),"Parking":Color("9aa3a8",.55)}.get(district_ghost.fill,tint)
+	if district_ghost.get("staged",false):
+		_draw_staged_district(pen,outline)
+		return
 	pen.draw_colored_polygon(outline,tint if ok else Color("e07a6a",.28))
 	for street in district_ghost.get("streets",[]):
 		pen.draw_polyline(_screen_polyline(street),Color("f4f1e8",.85),1.5,true)

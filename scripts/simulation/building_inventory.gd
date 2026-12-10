@@ -3,6 +3,7 @@ extends RefCounted
 const Parcels=preload("res://scripts/simulation/parcel_geometry.gd")
 const Geography=preload("res://scripts/simulation/state_geography.gd")
 const Section=preload("res://scripts/simulation/street_cross_section.gd")
+const Fabric=preload("res://scripts/simulation/urban_fabric.gd")
 const ZONES=["Residential","Commercial","Office","Mixed","Industry"]
 
 # Per-inventory broad phase: only nearby road masks/frontages reach exact
@@ -161,6 +162,8 @@ static func generate(n,terrain=null,masks:Array=[],shares:Dictionary={},densitie
 	var max_fragments:=0
 	var result:Array[Dictionary]=[]
 	if n.street_layout==null: return result
+	# Shares given by the caller override the blocks' fabrics.
+	var use_fabric:=shares.is_empty()
 	if shares.is_empty(): shares=n.zone_shares
 	if densities.is_empty(): densities=n.zone_density
 	var mask_bounds:Array[Rect2]=[]
@@ -189,9 +192,16 @@ static func generate(n,terrain=null,masks:Array=[],shares:Dictionary={},densitie
 			nearby_bounds.append(mask_bounds[mask_id])
 		var zone:=zone_for(block,shares)
 		var density:int=densities[zone]
-		var spec:=template(zone,start_level(zone,density,n.character_profile),n.character_profile)
+		var character:String=n.character_profile
+		var level:int=start_level(zone,density,character)
+		if use_fabric and block.has("fabric"):
+			# The block's fabric (docs/city_fabric_plan.md) decides, not the
+			# district's shares.
+			var plan:=Fabric.block_plan(block)
+			zone=plan.zone; density=plan.density; character=plan.character; level=plan.level
+		var spec:=template(zone,level,character)
 		var part_started:=Time.get_ticks_usec()
-		var parcels:=Parcels.parcels(block,zone,density,n.character_profile,terrain)
+		var parcels:=Parcels.parcels(block,zone,density,character,terrain)
 		parcels_us+=Time.get_ticks_usec()-part_started
 		for parcel in parcels:
 			part_started=Time.get_ticks_usec()
@@ -287,6 +297,9 @@ static func _initialize_neighborhood(region,n,road_index:Dictionary) -> void:
 static func rebuild(region,n,initial:bool=false,preserve_completed:bool=false,timings:Dictionary={},road_index:Dictionary={}) -> void:
 	var started:=Time.get_ticks_usec()
 	if n.street_layout==null: return
+	if Fabric.assign(region,n.city_id,n.street_layout):
+		var shares:=Fabric.zone_shares(n.street_layout)
+		if not shares.is_empty(): n.zone_shares=shares
 	var signature:int=hash([n.street_layout.get_instance_id(),n.street_layout.blocks,n.zone_shares,n.zone_density,region.road_geometry_revision,region.road_reservations.size()])
 	if not initial and n.building_model_version>0 and signature==n.building_plan_signature: return
 	var masks:=masks_for(region,n.street_layout,road_index)
@@ -460,11 +473,16 @@ static func refresh_planned_phases(n) -> void:
 		b.phase=phase
 
 
-## Lots that densify (G3): every DENSIFY_EVERY_DAYS days a built district
-## looks for lots whose land is now worth a level more and rebuilds the best
-## of them one level up, as far as `allowance` (capacity units) allows. Lots
-## along busy streets slowly turn from homes to mixed use, and quiet
-## industry turns to homes. Returns the capacity units started.
+## Lots that densify (G3, docs/city_fabric_plan.md §6): every
+## DENSIFY_EVERY_DAYS days a built district looks for land now worth more
+## and rebuilds, as far as `allowance` (capacity units) allows:
+## - an Auto block whose land passes the next fabric's value moves up a
+##   fabric as a whole (suburbs to rows to apartments to a mixed core, homes
+##   on a valuable shopping street to a main street, quiet industry to
+##   flats), and all its lots are rebuilt to match;
+## - lots in the densest fabrics, in chosen fabrics (up to their cap) and in
+##   blocks without a fabric (older saves) rise one level at a time.
+## Returns the capacity units started.
 static func densify(region,n,allowance:float) -> float:
 	if allowance<=0.0 or n.street_layout==null or n.building_model_version<=0: return 0.0
 	if (region.current_day_key+n.id)%DENSIFY_EVERY_DAYS!=0: return 0.0
@@ -473,53 +491,104 @@ static func densify(region,n,allowance:float) -> float:
 	var Policies=preload("res://scripts/simulation/growth_policies.gd")
 	var default_cap:int=Policies.default_cap(region,n.city_id)
 	var any_policy:bool=not region.growth_policies.is_empty()
-	var options:Array=[]
+	var top:String=Fabric.top_fabric(region,n.city_id)
+	var layout=n.street_layout
+	var lots:Dictionary={}
 	for b in n.buildings:
-		if b.state!="Complete" or b.has("upgrade_day"): continue
-		if int(b.get("built_day",-1))>=0 and region.current_day_key-int(b.built_day)<MIN_AGE_DAYS: continue
-		var center:=Geography._bounds(b.parcel).get_center()
-		var factors:Dictionary=LandValue.sample(region,n.city_id,center)
-		if factors.is_empty(): continue
-		var zone:String=b.zone
-		var level:int=int(b.get("level",1))
-		# Policies (G5) cap, freeze or steer what is rebuilt here.
+		if b.block_id<layout.blocks.size():
+			if not lots.has(b.block_id): lots[b.block_id]=[]
+			lots[b.block_id].append(b)
+	var options:Array=[]
+	for block_id in lots:
+		var block:Dictionary=layout.blocks[block_id]
+		var center:=Fabric.block_center(block)
 		var here:Array=Policies.at(region,center) if any_policy else []
 		if Policies.has_flag(here,"freeze"): continue
-		var cap:int=Policies.level_cap(here,default_cap)
+		var cap:int=mini(Policies.level_cap(here,default_cap),Fabric.level_cap(block))
 		var shift:float=Policies.threshold(here)
-		# Change of use first: homes on a busy street become shops below
-		# flats; a quiet industrial lot becomes flats.
-		var homes_value:float=LandValue.value(factors,"Residential")
-		var shops_value:float=LandValue.value(factors,"Commercial")
-		if not Policies.has_flag(here,"keep_use"):
-			var main_street:bool=Policies.has_flag(here,"mixed")
-			if zone=="Residential" and cap>=2 and shops_value>=(42.0 if main_street else 55.0) and shops_value>homes_value+(2.0 if main_street else 12.0):
-				options.append([shops_value-homes_value+(20.0 if main_street else 0.0),b,"Mixed",clampi(level,2,cap)])
-				continue
-			if zone=="Industry" and LandValue.value(factors,"Industry")<30.0 and homes_value>=45.0:
-				options.append([homes_value-30.0,b,"Residential",mini(2,cap)])
-				continue
-		var next:int=level+1
-		if next>mini(cap,MAX_LEVEL.get(zone,1)) or next>=LEVEL_VALUE.size(): continue
-		var worth:float=LandValue.value(factors,zone)
-		if worth<LEVEL_VALUE[next]+shift: continue
-		options.append([worth-LEVEL_VALUE[next]-shift,b,zone,next])
+		var fabric:String=block.get("fabric","")
+		if block.get("fabric_auto",false) and fabric in [Fabric.SUBURBAN,Fabric.ROWS,Fabric.APARTMENTS,Fabric.MAIN_STREET,Fabric.CORE,Fabric.INDUSTRY]:
+			# Whole blocks: wait until every lot stands and has aged.
+			var ready:=true
+			for b in lots[block_id]:
+				if b.state!="Complete" or b.has("upgrade_day") or (int(b.get("built_day",-1))>=0 and region.current_day_key-int(b.built_day)<MIN_AGE_DAYS):
+					ready=false; break
+			if not ready: continue
+			var factors:Dictionary=LandValue.sample(region,n.city_id,center)
+			if factors.is_empty(): continue
+			var values:={}
+			for use in ["Residential","Commercial","Office","Industry","Mixed"]: values[use]=LandValue.value(factors,use)
+			var best_value:float=values.values().max()
+			values["frontage"]=float(factors.get("arterial",0.0))
+			var next:String=Fabric.next_fabric(fabric,values,top,cap,shift,Policies.has_flag(here,"keep_use"),Policies.has_flag(here,"mixed"))
+			if not next.is_empty():
+				options.append([best_value-Fabric.STEP_VALUE.get(next,0.0),block_id,next])
+			# Lots in the densest fabrics still rise one at a time.
+			if fabric!=Fabric.CORE: continue
+		for b in lots[block_id]:
+			if b.state!="Complete" or b.has("upgrade_day"): continue
+			if int(b.get("built_day",-1))>=0 and region.current_day_key-int(b.built_day)<MIN_AGE_DAYS: continue
+			var lot_center:=Geography._bounds(b.parcel).get_center()
+			var factors:Dictionary=LandValue.sample(region,n.city_id,lot_center)
+			if factors.is_empty(): continue
+			var zone:String=b.zone
+			var level:int=int(b.get("level",1))
+			# Change of use in blocks without a fabric (older saves).
+			var homes_value:float=LandValue.value(factors,"Residential")
+			var shops_value:float=LandValue.value(factors,"Commercial")
+			if fabric.is_empty() and not Policies.has_flag(here,"keep_use"):
+				var main_street:bool=Policies.has_flag(here,"mixed")
+				if zone=="Residential" and cap>=2 and shops_value>=(42.0 if main_street else 55.0) and shops_value>homes_value+(2.0 if main_street else 12.0):
+					options.append([shops_value-homes_value+(20.0 if main_street else 0.0),b,"Mixed",clampi(level,2,cap)])
+					continue
+				if zone=="Industry" and LandValue.value(factors,"Industry")<30.0 and homes_value>=45.0:
+					options.append([homes_value-30.0,b,"Residential",mini(2,cap)])
+					continue
+			var next_level:int=level+1
+			if next_level>mini(cap,MAX_LEVEL.get(zone,1)) or next_level>=LEVEL_VALUE.size(): continue
+			var worth:float=LandValue.value(factors,zone)
+			if worth<LEVEL_VALUE[next_level]+shift: continue
+			options.append([worth-LEVEL_VALUE[next_level]-shift,b,zone,next_level])
 	options.sort_custom(func(x,y): return x[0]>y[0])
 	var spent:=0.0
 	for option in options:
 		if spent>=allowance: break
+		if option[1] is int:
+			spent+=_refabric(region,n,int(option[1]),String(option[2]),lots[option[1]])
+			continue
 		var b:Dictionary=option[1]
-		var zone:String=option[2]
-		var spec:=template(zone,int(option[3]),n.character_profile)
-		var footprints:Array=_upgraded_footprints(b,spec)
-		var area:=0.0
-		for polygon in footprints: area+=Geography.polygon_area(polygon)*1000000.0
-		var capacity:=capacity_for(zone,spec,area)
-		var added:float=maxf(1.0,float(capacity.x-b.housing)+float(capacity.y-b.jobs)*0.5)
-		b["upgrade_day"]=region.current_day_key+int(spec.days)
-		b["upgrade"]={"zone":zone,"level":spec.level,"type":spec.type,"floors":spec.floors,"footprints":footprints,"housing":capacity.x,"jobs":capacity.y}
-		spent+=added
+		if b.has("upgrade_day"): continue
+		var character:String=n.character_profile
+		if layout.blocks[b.block_id].has("fabric"):
+			character=Fabric.spec(layout.blocks[b.block_id].fabric).character
+		spent+=_start_upgrade(region,b,String(option[2]),int(option[3]),character)
 	return spent
+
+## Moves a block up to `fabric` and starts rebuilding its lots to match.
+## Returns the capacity units started.
+static func _refabric(region,n,block_id:int,fabric:String,block_lots:Array) -> float:
+	var block:Dictionary=n.street_layout.blocks[block_id]
+	block["fabric"]=fabric
+	n.street_layout.blocks[block_id]=block
+	var character:String=Fabric.spec(fabric).character
+	var spent:=0.0
+	for b in block_lots:
+		if b.has("upgrade_day"): continue
+		var zone:=Fabric.zone(fabric,int(block.seed))
+		var level:=Fabric.start_level(fabric,zone)
+		if zone==b.zone and level<=int(b.get("level",0)): continue
+		spent+=_start_upgrade(region,b,zone,level,character)
+	return spent
+
+static func _start_upgrade(region,b:Dictionary,zone:String,level:int,character:String) -> float:
+	var spec:=template(zone,level,character)
+	var footprints:Array=_upgraded_footprints(b,spec)
+	var area:=0.0
+	for polygon in footprints: area+=Geography.polygon_area(polygon)*1000000.0
+	var capacity:=capacity_for(zone,spec,area)
+	b["upgrade_day"]=region.current_day_key+int(spec.days)
+	b["upgrade"]={"zone":zone,"level":spec.level,"type":spec.type,"floors":spec.floors,"footprints":footprints,"housing":capacity.x,"jobs":capacity.y}
+	return maxf(1.0,float(capacity.x-b.housing)+float(capacity.y-b.jobs)*0.5)
 
 ## From houses to flats the building fills more of its lot.
 static func _upgraded_footprints(b:Dictionary,spec:Dictionary) -> Array:

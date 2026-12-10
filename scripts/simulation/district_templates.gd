@@ -16,6 +16,7 @@ const StreetPatterns = preload("res://scripts/simulation/street_patterns.gd")
 const Geography = preload("res://scripts/simulation/state_geography.gd")
 const Roads = preload("res://scripts/simulation/road_link_data.gd")
 const RoadGraph = preload("res://scripts/simulation/road_graph.gd")
+const UrbanFabric = preload("res://scripts/simulation/urban_fabric.gd")
 
 ## The standard unit: districts and blocks are whole cells.
 const CELL_KM := 0.04
@@ -423,6 +424,9 @@ static func apply(region, city_id: int, placement: Dictionary) -> Dictionary:
 	var generated: Dictionary = buildable(region, city_id, placement)
 	if generated.is_empty():
 		return {"ok": false, "reason": "It needs an arterial or collector along one side, joined to the town."}
+	# Block types (docs/city_fabric_plan.md): the player's choices, and the
+	# Auto ones the tool showed, so the district is built as previewed.
+	UrbanFabric.assign(region, city_id, generated.layout, placement.get("fabrics", {}), placement.get("auto_fabrics", {}))
 	DevelopmentPlanner._register_candidate(region, generated.layout, -1, int(generated.frontage_id))
 	var candidate_id: int = region.development_candidates.size() - 1
 	region.development_candidates[candidate_id]["placed"] = placement.duplicate()
