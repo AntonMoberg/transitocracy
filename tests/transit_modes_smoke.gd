@@ -204,6 +204,24 @@ func _run() -> void:
 				_check(single, "one track, on the platform's side, from the tip back past the stop")
 				_check(both, "double track before the crossover")
 			_check(found, "the line turns back past the one-sided stop")
+			# Every one-sided terminus, the one at the loop's seam too: the lane
+			# keeps to one side of the street by its tip, from either way.
+			for turnback in single_plan.line.turnbacks:
+				if int(turnback.single) == 0:
+					continue
+				var tip_point: Vector2 = turnback.tip
+				var across_street := Vector2.ZERO
+				var sides := {}
+				for index in range(dense.size()):
+					if dense[index].distance_to(tip_point) >= TransitNetwork.TERMINUS_SINGLE_KM - 0.002:
+						continue
+					var offset: Vector2 = lane[index] - dense[index]
+					if offset.length() < 0.0001:
+						continue # (a loop's closing copy of its first point)
+					if across_street == Vector2.ZERO:
+						across_street = offset
+					sides[signf(offset.dot(across_street))] = true
+				_check(sides.size() == 1, "one track by the terminus at %s (seam or not)" % tip_point)
 		# Corners are drawn round; turning back stays a sharp reversal.
 		var corner := PackedVector2Array([Vector2(0, 0), Vector2(0.1, 0), Vector2(0.1, 0.1), Vector2(0.1, 0.05)])
 		var rounded: PackedVector2Array = TransitNetwork.rounded_path(corner, TransitNetwork.TRAM)

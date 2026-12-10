@@ -69,6 +69,7 @@ const CROSSOVER_KM = 0.02
 ## With a platform on each side: the single track at the tip and the
 ## crossover, both in the stub past the platforms.
 const TERMINUS_TWIN_KM = Vector2(0.004, 0.014)
+const CROSSOVER_STEPS = 8
 ## A path turning back by more than this reverses rather than turns.
 const REVERSAL_RAD = deg_to_rad(150.0)
 
@@ -256,8 +257,9 @@ static func rounded_path(path: PackedVector2Array, mode: String, closed: bool = 
 
 ## How a line lies across its street, for drawing its lane and its track:
 ## `path` (as drawn: rounded, a loop closed) with points added, and per point
-## its `place` (+1 the right-hand lane or track of travel, -1 the left) and
-## whether it is `near` a terminus. Where the line turns back
+## its `place` (+1 the right-hand lane or track of travel, -1 the left, by
+## travel_normal: at a reversal, of the way in), whether it is `near` a
+## terminus and whether on its `single` track. Where the line turns back
 ## (line.turnbacks) the terminus is laid out like a tram's stub end: double
 ## track up to a crossover before the platform, then one track, on the
 ## platform's side, up to the tip where the vehicle reverses. So coming in the
@@ -267,11 +269,33 @@ static func rounded_path(path: PackedVector2Array, mode: String, closed: bool = 
 ## (TERMINUS_TWIN_KM).
 static func lane_layout(line: Dictionary, path: PackedVector2Array) -> Dictionary:
 	var tips: PackedInt32Array = reversals(path)
-	var dense: PackedVector2Array = _with_terminus_points(path, tips, [TERMINUS_SINGLE_KM, TERMINUS_SINGLE_KM + CROSSOVER_KM, TERMINUS_TWIN_KM.x, TERMINUS_TWIN_KM.x + TERMINUS_TWIN_KM.y]) if not tips.is_empty() else path
+	# Points along each crossover, so it is drawn as a smooth S.
+	var distances: Array = []
+	for step in range(CROSSOVER_STEPS + 1):
+		var t: float = float(step) / CROSSOVER_STEPS
+		distances.append(TERMINUS_SINGLE_KM + CROSSOVER_KM * t)
+		distances.append(TERMINUS_TWIN_KM.x + TERMINUS_TWIN_KM.y * t)
+	var dense: PackedVector2Array = _with_terminus_points(path, tips, distances) if not tips.is_empty() else path
+	# No repeated points (a loop's last stop point and its closing copy):
+	# they have no direction to offset by.
+	var cleaned := PackedVector2Array()
+	for point in dense:
+		if cleaned.is_empty() or cleaned[cleaned.size() - 1].distance_to(point) > 0.000005:
+			cleaned.append(point)
+	dense = cleaned
 	tips = reversals(dense)
 	var along := PackedFloat32Array([0.0])
 	for index in range(1, dense.size()):
 		along.append(along[index - 1] + dense[index - 1].distance_to(dense[index]))
+	# A closed loop's distances wrap: a terminus at its first stop is
+	# approached at the end of the path.
+	var total: float = along[along.size() - 1]
+	var closed: bool = dense.size() > 2 and dense[0].distance_to(dense[dense.size() - 1]) < 0.0005
+	var gap_to := func(index: int, tip: int) -> float:
+		var gap: float = along[index] - along[tip]
+		if closed:
+			gap = fposmod(gap + total * 0.5, total) - total * 0.5
+		return gap
 	var sides: Array = []
 	for tip in tips:
 		# The platform's side, relative to the way in; without a record
@@ -283,31 +307,34 @@ static func lane_layout(line: Dictionary, path: PackedVector2Array) -> Dictionar
 		sides.append(side)
 	var places := PackedFloat32Array()
 	var near := PackedByteArray()
+	var single_track := PackedByteArray()
 	for index in range(dense.size()):
 		var nearest := -1
 		var reach := 0.0
 		for k in range(tips.size()):
-			var gap: float = absf(along[index] - along[tips[k]])
+			var gap: float = absf(gap_to.call(index, tips[k]))
 			var tip_reach: float = _terminus_reach(sides[k])
-			if gap <= tip_reach + 0.0001 and (nearest < 0 or gap < absf(along[index] - along[tips[nearest]])):
+			if gap <= tip_reach + 0.0001 and (nearest < 0 or gap < absf(gap_to.call(index, tips[nearest]))):
 				nearest = k
 				reach = tip_reach
 		if nearest < 0:
 			places.append(1.0)
 			near.append(0)
+			single_track.append(0)
 			continue
-		var gap: float = along[index] - along[tips[nearest]] # < 0 coming in
+		var gap: float = gap_to.call(index, tips[nearest]) # < 0 coming in
 		# Relative to the way in: the platform's track by the tip, the line's
 		# own further off (right coming in, left going out), a crossover
 		# between. Twin platforms: the way out's track by the tip.
 		var single: float = TERMINUS_SINGLE_KM if int(sides[nearest]) != 0 else TERMINUS_TWIN_KM.x
 		var crossover: float = CROSSOVER_KM if int(sides[nearest]) != 0 else TERMINUS_TWIN_KM.y
 		var own: float = 1.0 if gap <= 0.0 else -1.0
-		var share: float = clampf((absf(gap) - single) / crossover, 0.0, 1.0)
+		var share: float = smoothstep(0.0, 1.0, clampf((absf(gap) - single) / crossover, 0.0, 1.0))
 		var relative: float = lerpf(float(sides[nearest]) if int(sides[nearest]) != 0 else -1.0, own, share)
 		places.append(relative if gap <= 0.0 else -relative)
 		near.append(1 if absf(gap) < reach - 0.0001 else 0)
-	return {"points": dense, "place": places, "near": near}
+		single_track.append(1 if absf(gap) <= single + 0.0001 else 0)
+	return {"points": dense, "place": places, "near": near, "single": single_track}
 
 
 static func _terminus_reach(side: int) -> float:
@@ -331,11 +358,14 @@ static func _with_terminus_points(path: PackedVector2Array, tips: PackedInt32Arr
 	var along := PackedFloat32Array([0.0])
 	for index in range(1, path.size()):
 		along.append(along[index - 1] + path[index - 1].distance_to(path[index]))
+	var total: float = along[along.size() - 1]
+	var closed: bool = path.size() > 2 and path[0].distance_to(path[path.size() - 1]) < 0.0005
 	var wanted: Array = []
 	for tip in tips:
 		for distance in distances:
-			wanted.append(along[tip] - float(distance))
-			wanted.append(along[tip] + float(distance))
+			for at in [along[tip] - float(distance), along[tip] + float(distance)]:
+				# Round the seam of a closed loop.
+				wanted.append(fposmod(at, total) if closed else at)
 	wanted.sort()
 	var result := PackedVector2Array([path[0]])
 	var next := 0

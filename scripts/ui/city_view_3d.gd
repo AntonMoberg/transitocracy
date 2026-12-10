@@ -941,6 +941,11 @@ func _add_rails(node: Node3D, line: Dictionary) -> void:
 	var points: PackedVector2Array = layout.points
 	var near: PackedByteArray = layout.near
 	var tips: PackedInt32Array = TransitNetwork.reversals(points)
+	# Each point's track centre: `place` is by travel_normal (at a reversal,
+	# the way in), so the tip lies on the same track from either side.
+	var centres := PackedVector2Array()
+	for index in range(points.size()):
+		centres.append(points[index] + TransitNetwork.travel_normal(points, index) * 1.75 * float(layout.place[index]) / 1000.0)
 	# Runs between reversals; each split into the double track and, by a
 	# terminus, the tram's own track only.
 	var start := 0
@@ -948,40 +953,31 @@ func _add_rails(node: Node3D, line: Dictionary) -> void:
 		var index: int = start
 		while index < end:
 			var terminus: bool = near[index] == 1 or near[index + 1] == 1
-			var piece := PackedVector2Array([points[index]])
-			var places := PackedFloat32Array([layout.place[index]])
+			var first: int = index
 			while index < end and (near[index] == 1 or near[index + 1] == 1) == terminus:
 				index += 1
-				piece.append(points[index])
-				places.append(layout.place[index])
-			if piece.size() < 2:
-				continue
+			if index == first:
+				break
+			var piece: PackedVector2Array = points.slice(first, index + 1)
 			if not terminus:
 				_ribbon(batch, piece, 6.4, 0.125, TRACK_BED)
 				for track in [-1.75, 1.75]:
 					for rail in [-0.72, 0.72]:
 						_ribbon(batch, _offset_path(piece, track + rail), 0.16, 0.135, RAIL_COLOR, PackedFloat32Array(), false)
 				continue
-			var normals: Array = []
-			for k in range(piece.size()):
-				normals.append(_piece_normal(piece, k))
-			var bed := PackedVector2Array()
-			for k in range(piece.size()):
-				bed.append(piece[k] + normals[k] * 1.75 * places[k] / 1000.0)
-			_ribbon(batch, bed, 3.2, 0.126, TRACK_BED)
+			# The bed follows the track, through the crossover too: from either
+			# way the two make the parallel tracks and the S between them.
+			_ribbon(batch, centres.slice(first, index + 1), 3.2, 0.126, TRACK_BED, PackedFloat32Array(), false)
 			for rail in [-0.72, 0.72]:
 				var rails := PackedVector2Array()
-				for k in range(piece.size()):
-					rails.append(piece[k] + normals[k] * (1.75 * places[k] + rail) / 1000.0)
+				for k in range(first, index + 1):
+					# Sideways to the track itself, so the rails stay a gauge
+					# apart through the crossover.
+					var along: Vector2 = (centres[mini(index, k + 1)] - centres[maxi(first, k - 1)]).normalized()
+					rails.append(centres[k] + Vector2(-along.y, along.x) * rail / 1000.0)
 				_ribbon(batch, rails, 0.16, 0.135, RAIL_COLOR, PackedFloat32Array(), false)
 		start = end
 	_add_mesh(node, batch, "roads")
-
-
-## The right-hand normal of a run (no reversal inside it) at point k.
-func _piece_normal(piece: PackedVector2Array, k: int) -> Vector2:
-	var along: Vector2 = (piece[mini(piece.size() - 1, k + 1)] - piece[maxi(0, k - 1)]).normalized()
-	return Vector2(-along.y, along.x)
 
 
 ## A polyline moved sideways by offset_m (positive = right of travel).

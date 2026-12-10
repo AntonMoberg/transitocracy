@@ -100,5 +100,13 @@ func _run() -> void:
 	for frame in range(300): await process_frame
 	await RenderingServer.frame_post_draw
 	root.get_texture().get_image().save_png("user://tram_terminus_3d_end.png")
+	# Both termini from above, close: _end_top.png (far), _start_top.png.
+	main.set_3d_view(false)
+	for pair in [["end", ids[1]], ["start", ids[0]]]:
+		var at: Vector2 = TransitNetwork.find_stop(region, pair[1]).point
+		main.map_view.focus_bounds(Rect2(at - Vector2(0.045, 0.03), Vector2(0.09, 0.06)), false)
+		for frame in range(120): await process_frame
+		await RenderingServer.frame_post_draw
+		root.get_texture().get_image().save_png("user://tram_terminus_%s_top.png" % pair[0])
 	print("SHOT")
 	quit(0)
