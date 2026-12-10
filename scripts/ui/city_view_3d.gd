@@ -708,13 +708,9 @@ func _street_feature(street_batch: Batch, feature: Dictionary) -> void:
 			_ribbon(street_batch, points, (half + (2.0 if highway else 0.8)) * 2.0, 0.09, base.lerp(CASING_TINT, 0.28))
 			_ribbon(street_batch, points, half * 2.0, 0.11, ROAD_TINT if style <= MapStyle.RoadStyle.COLLECTOR else base)
 		"junctions":
-			if feature.kind == "block" and feature.get("raised", false):
-				# A kerb bulb-out: a raised slab of sidewalk, its top the
-				# sidewalk's own colour.
-				_prism(street_batch, points, 0.2, feature.get("color", SIDEWALK_COLOR), 0.0)
-			elif feature.kind == "block":
-				# Kerb rings and their fading corners stand a little above the
-				# junction patches so overlapping pieces do not fight.
+			if feature.kind == "block":
+				# Kerb paint stands a little above the junction patches so
+				# overlapping pieces do not fight.
 				var lift := float(feature.get("lift", 0.12))
 				if _convex(points):
 					_fan(street_batch, points, lift, feature.get("color", ROAD_TINT))
@@ -1468,9 +1464,7 @@ func _fan(batch: Batch, polygon: PackedVector2Array, height: float, color: Color
 
 
 ## A building: walls around the footprint and a flat roof.
-## `top_light`: how much lighter the top is than `color` (0 for paving that
-## must match the ground it continues).
-func _prism(batch: Batch, footprint: PackedVector2Array, height: float, color: Color, top_light: float = 0.08) -> void:
+func _prism(batch: Batch, footprint: PackedVector2Array, height: float, color: Color) -> void:
 	footprint = _clean(footprint)
 	var count: int = footprint.size()
 	if count < 3:
@@ -1484,7 +1478,7 @@ func _prism(batch: Batch, footprint: PackedVector2Array, height: float, color: C
 		var outward := Vector2(along.y, -along.x) if not clockwise else Vector2(-along.y, along.x)
 		var normal := Vector3(outward.x, 0.0, outward.y)
 		batch.quad(_v3(a, 0.0), _v3(b, 0.0), _v3(b, height), _v3(a, height), normal, wall)
-	_flat_polygon(batch, footprint, height, color.lightened(top_light))
+	_flat_polygon(batch, footprint, height, color.lightened(0.08))
 
 
 ## Yards and trees of a district, added to its node.
