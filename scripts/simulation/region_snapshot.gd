@@ -25,10 +25,7 @@ static func _copy_region(source):
 	copy.dev_mode = source.dev_mode
 	copy.road_project_notice = source.road_project_notice
 	copy.starting_city_ids = source.starting_city_ids.duplicate()
-	copy.primary_center_ids = source.primary_center_ids.duplicate()
 	copy.regional_center_ids = source.regional_center_ids.duplicate()
-	copy.historical_routes = source.historical_routes.duplicate(true)
-	copy.settlement_plan = source.settlement_plan.duplicate(true)
 	copy.generation_errors = source.generation_errors.duplicate()
 	copy.neighborhood_development_connected = source.neighborhood_development_connected.duplicate()
 	copy.is_large_scale = source.is_large_scale
@@ -60,19 +57,17 @@ static func _copy_region(source):
 	copy.development_candidate_keys = source.development_candidate_keys.duplicate(true)
 	copy.development_candidate_cells = source.development_candidate_cells.duplicate(true)
 	copy.development_candidate_city_ids = source.development_candidate_city_ids.duplicate(true)
+	copy.development_area_cache = source.development_area_cache.duplicate()
+	copy.growth_policies = source.growth_policies.duplicate(true)
+	copy.next_growth_policy_id = source.next_growth_policy_id
+	copy.growth_policy_revision = source.growth_policy_revision
+	copy.city_status = source.city_status.duplicate()
+	copy.start_city_id = source.start_city_id
+	copy.inhabited_city_ids = source.inhabited_city_ids.duplicate()
+	copy.revealed_bounds = source.revealed_bounds
+	copy.provinces = source.provinces.duplicate(true)
 	copy.road_reservations = source.road_reservations.duplicate(true)
-	copy.urban_sector_claims = source.urban_sector_claims.duplicate(true)
-	copy.urban_block_claims = source.urban_block_claims.duplicate(true)
-	copy.urban_plan_edges = source.urban_plan_edges.duplicate(true)
-	copy.urban_locked_junctions = source.urban_locked_junctions.duplicate(true)
-	copy.urban_grid_domains = source.urban_grid_domains.duplicate(true)
-	copy.urban_sector_merges = source.urban_sector_merges.duplicate(true)
-	copy.urban_sector_merge_members = source.urban_sector_merge_members.duplicate(true)
-	copy.urban_district_cells = source.urban_district_cells.duplicate(true)
 	copy.city_border_seams = source.city_border_seams.duplicate(true)
-	copy.urban_corridors = source.urban_corridors.duplicate(true)
-	copy.rail_reservations = source.rail_reservations.duplicate(true)
-	copy.station_sites = source.station_sites.duplicate(true)
 	copy.transit_lines = source.transit_lines.duplicate(true)
 	copy.next_transit_line_id = source.next_transit_line_id
 	copy.transit_stops = source.transit_stops.duplicate(true)
@@ -176,6 +171,30 @@ static func _copy_region(source):
 		j.daily_transit_expense = original.daily_transit_expense
 		j.last_fiscal_change = original.last_fiscal_change
 		copy.jurisdictions.append(j)
+	_copy_road_network(source, copy)
+	copy.road_projects = []
+	for original in source.road_projects:
+		copy.road_projects.append(_copy_value(original))
+	return copy
+
+
+## A scratch region for road previews: its road nodes and links are private
+## copies, everything else is shared with the source and must only be read.
+## Copying the whole region took about 0.35 s per preview.
+static func copy_roads(source):
+	var copy = RegionData.new()
+	for property in source.get_property_list():
+		if int(property["usage"]) & PROPERTY_USAGE_SCRIPT_VARIABLE:
+			copy.set(property["name"], source.get(property["name"]))
+	copy.road_nodes = []
+	copy.road_links = []
+	_copy_road_network(source, copy)
+	for cache in ["street_spatial_cache", "road_corridor_cache", "urban_route_cache"]:
+		copy.set(cache, {})
+	return copy
+
+
+static func _copy_road_network(source, copy) -> void:
 	for original in source.road_nodes:
 		var node = RoadNodeData.new()
 		node.id = original.id
@@ -214,10 +233,6 @@ static func _copy_region(source):
 		link.border_city_ids = original.border_city_ids
 		link.border_seam_key = original.border_seam_key
 		copy.road_links.append(link)
-	copy.road_projects = []
-	for original in source.road_projects:
-		copy.road_projects.append(_copy_value(original))
-	return copy
 
 
 static func release_retired_data(payload: Dictionary) -> void:
@@ -234,7 +249,7 @@ static func _copy_value(value):
 			var copy = value.get_script().new()
 			for property in value.get_property_list():
 				if int(property["usage"]) & PROPERTY_USAGE_SCRIPT_VARIABLE:
-					if property["name"] in ["street_spatial_cache", "road_corridor_cache", "neighborhood_spatial_cache", "urban_district_owner_cache", "urban_valid_junction_cache", "urban_route_cache", "urban_route_revision"]:
+					if property["name"] in ["street_spatial_cache", "road_corridor_cache", "neighborhood_spatial_cache", "urban_route_cache", "urban_route_revision"]:
 						continue
 					copy.set(property["name"], _copy_value(value.get(property["name"])))
 			return copy

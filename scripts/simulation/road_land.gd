@@ -1,20 +1,40 @@
 extends RefCounted
 
-const ARTERIAL_WIDTH_KM = 0.024
+const StreetLayoutOps = preload("res://scripts/simulation/street_layout_ops.gd")
+## An arterial's land: three lanes each way with parking and sidewalks
+## (StreetCrossSection at its lane limit).
+const ARTERIAL_WIDTH_KM = 0.029
 const HIGHWAY_WIDTH_KM = 0.050
 const LAND_COST_PER_HA = 150000.0
 const SITE_COST_PER_HA = 25000.0
 const JOB_COMPENSATION = 50000.0
 const CLEARANCE_KM = 0.005
-const PARCEL_BUFFER_KM = 0.007
+const PARCEL_BUFFER_KM = 0.0055
+const COLLECTOR_WIDTH_KM = 0.0125
+const LOCAL_WIDTH_KM = 0.011
 const ParcelGeometry = preload("res://scripts/simulation/parcel_geometry.gd")
 const Geography = preload("res://scripts/simulation/state_geography.gd")
 const NeighborhoodSpatialIndex = preload("res://scripts/simulation/neighborhood_spatial_index.gd")
 const RoadTerrain = preload("res://scripts/simulation/road_terrain.gd")
 
 
+## Land a road takes: its full corridor for highways and arterials (room to
+## widen); a collector or local street only its carriageway and sidewalks.
 static func width_for(road_class: String) -> float:
-	return HIGHWAY_WIDTH_KM if road_class == "Highway" else ARTERIAL_WIDTH_KM
+	match road_class:
+		"Highway":
+			return HIGHWAY_WIDTH_KM
+		"Collector":
+			return COLLECTOR_WIDTH_KM
+		"Local":
+			return LOCAL_WIDTH_KM
+	return ARTERIAL_WIDTH_KM
+
+
+## Lots stand this far back from a road's land: a buffer beside the main
+## roads, none beside streets (houses front them).
+static func parcel_buffer(road_class: String) -> float:
+	return PARCEL_BUFFER_KM if road_class in ["Highway", "Arterial"] else 0.0
 
 
 static func corridor(points: PackedVector2Array, road_class: String) -> Array[PackedVector2Array]:
@@ -26,7 +46,7 @@ static func clearance_corridor(points: PackedVector2Array, road_class: String) -
 
 
 static func parcel_corridor(points: PackedVector2Array, road_class: String) -> Array[PackedVector2Array]:
-	return Geometry2D.offset_polyline(points, width_for(road_class) * 0.5 + PARCEL_BUFFER_KM, Geometry2D.JOIN_ROUND, Geometry2D.END_ROUND)
+	return Geometry2D.offset_polyline(points, width_for(road_class) * 0.5 + parcel_buffer(road_class), Geometry2D.JOIN_ROUND, Geometry2D.END_ROUND)
 
 
 static func _masks_for_paths(paths: Array[PackedVector2Array], road_class: String, kind: int) -> Array[PackedVector2Array]:
@@ -44,14 +64,25 @@ static func _masks_for_paths(paths: Array[PackedVector2Array], road_class: Strin
 static func initialize(region) -> void:
 	region.road_reservations.clear()
 	for link in region.road_links:
-		if link.road_class in ["Arterial", "Highway"]:
-			var surface_paths: Array[PackedVector2Array] = []
-			if region.terrain != null and not link.terrain_spans.is_empty():
-				surface_paths = RoadTerrain.surface_paths(region, link.points, link.road_class)
-			region.road_reservations.append(_reservation(link.points, link.road_class, link.id, -1, surface_paths))
+		reserve_link(region, link)
 	for neighborhood in region.neighborhoods:
-		if neighborhood.street_layout == null:
-			continue
+		prepare_neighborhood(region, neighborhood)
+
+
+## The land a generated arterial or highway keeps clear.
+static func reserve_link(region, link) -> void:
+	if link.road_class not in ["Arterial", "Highway"]:
+		return
+	var surface_paths: Array[PackedVector2Array] = []
+	if region.terrain != null and not link.terrain_spans.is_empty():
+		surface_paths = RoadTerrain.surface_paths(region, link.points, link.road_class)
+	region.road_reservations.append(_reservation(link.points, link.road_class, link.id, -1, surface_paths))
+
+
+## Clear a generated district's blocks from highway land and set its baseline
+## capacity. Runs once per district when it is generated.
+static func prepare_neighborhood(region, neighborhood) -> void:
+	if neighborhood.street_layout != null:
 		var highway_masks: Array[PackedVector2Array] = []
 		for reservation in region.road_reservations:
 			if reservation["road_class"] == "Highway" and reservation["bounds"].intersects(neighborhood.street_layout.bounds):
@@ -68,9 +99,8 @@ static func initialize(region) -> void:
 			for reservation in region.road_reservations:
 				if reservation["road_class"] == "Highway" and reservation["bounds"].intersects(neighborhood.street_layout.bounds):
 					_rebuild_streets(neighborhood, reservation["points"], reservation["road_class"], reservation["clearance_masks"])
-	for neighborhood in region.neighborhoods:
-		neighborhood.baseline_developable_area_ha = neighborhood.developable_area_ha
-		_recalculate_neighborhood(region, neighborhood)
+	neighborhood.baseline_developable_area_ha = neighborhood.developable_area_ha
+	_recalculate_neighborhood(region, neighborhood)
 
 
 static func preview(region, points: PackedVector2Array, road_class: String, surface_paths: Array[PackedVector2Array] = []) -> Dictionary:
@@ -333,7 +363,7 @@ static func _local_masks(masks:Array[PackedVector2Array],bounds:Rect2) -> Array[
 	return result
 
 
-static func polygon_intersects_masks(polygon: PackedVector2Array, masks: Array[PackedVector2Array]) -> bool:
+static func polygon_intersects_masks(polygon: PackedVector2Array, masks: Array[PackedVector2Array], tolerance_km2: float = 0.00000001) -> bool:
 	if polygon.size() < 3:
 		return false
 	var bounds: Rect2 = _bounds(polygon)
@@ -341,7 +371,7 @@ static func polygon_intersects_masks(polygon: PackedVector2Array, masks: Array[P
 		if not bounds.intersects(_bounds(mask)):
 			continue
 		for overlap in Geometry2D.intersect_polygons(polygon, mask):
-			if _area(overlap) > 0.00000001:
+			if _area(overlap) > tolerance_km2:
 				return true
 	return false
 
@@ -545,7 +575,11 @@ static func _rebuild_blocks(neighborhood, affected: PackedInt32Array, masks: Arr
 		var old_zone: int = int(old.get("previous_zone", 0))
 		for fragment in fragments:
 			var area: float = _area(fragment)
-			if area < 0.000025 or Geometry2D.triangulate_polygon(fragment).is_empty() or polygon_intersects_masks(fragment, masks):
+			# Triangulate near the origin: at world coordinates (~1,000 km) it
+			# fails on valid pieces, which dropped land next to every road.
+			# A piece left by clipping may graze a mask by rounding: ignore
+			# overlaps under 2 m².
+			if area < 0.000025 or StreetLayoutOps.triangulate(fragment).is_empty() or polygon_intersects_masks(fragment, masks, 0.000002):
 				continue
 			var access_node: int = _nearest_active_node(layout, old["nodes"], fragment, masks)
 			if access_node < 0:

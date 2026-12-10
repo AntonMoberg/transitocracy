@@ -7,8 +7,7 @@ func _initialize() -> void:
 	call_deferred("_run")
 
 func _run() -> void:
-	var size_index: int = int(OS.get_environment("PROBE_SIZE")) if OS.get_environment("PROBE_SIZE") != "" else 1
-	var main = await UiFixture.attach(self, size_index)
+	var main = await UiFixture.attach(self)
 	main.hud.hide_inspector()
 	main._set_speed(2)
 	main.playing = true

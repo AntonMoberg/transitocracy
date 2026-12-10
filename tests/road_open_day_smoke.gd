@@ -17,7 +17,7 @@ func _initialize() -> void:
 
 
 func _run() -> void:
-	var region = RegionGenerator.generate_large_region(7113721, 16)
+	var region = RegionGenerator.generate_region(7113721)
 	RoadNetworkGenerator.generate(region)
 	DevelopmentPlanner.refresh_candidates(region)
 	AccessibilityCalculator.recalculate(region)

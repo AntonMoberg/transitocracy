@@ -126,7 +126,6 @@ func _run() -> void:
 	branch.road_class = RoadLinkData.ARTERIAL
 	branch.points = PackedVector2Array([north.position_km, Vector2(1, 3)])
 	region.road_links.append(branch)
-	_check(RoadPlanner.arterial_continuation(region, 0, Vector2(1, 5)).dot(Vector2.DOWN) > 0.999, "a busy junction should continue the branch nearest the guide")
 	var first_curve: PackedVector2Array = RoadPlanner.player_route(region, 0, Vector2(4, 4), RoadLinkData.ARTERIAL, PackedVector2Array([Vector2(3, 4)]), RoadRouteBuilder.MULTIPOINT)
 	var multipoint_anchors := PackedVector2Array([Vector2(3, 4), Vector2(4, 4), Vector2(6, 5)])
 	var multipoint: PackedVector2Array = RoadPlanner.player_route(region, 0, Vector2(9, 3), RoadLinkData.ARTERIAL, multipoint_anchors, RoadRouteBuilder.MULTIPOINT)
@@ -134,10 +133,6 @@ func _run() -> void:
 	if multipoint.size() >= first_curve.size():
 		for index in range(first_curve.size()):
 			_check(multipoint[index].distance_to(first_curve[index]) < 0.000001, "adding another curve must leave the frozen curve unchanged")
-	var frozen_curve: PackedVector2Array = RoadPlanner.frozen_multi_curve(region, 0, PackedVector2Array([Vector2(3, 4), Vector2(4, 4)]), RoadLinkData.ARTERIAL)
-	_check(frozen_curve == first_curve, "a completed multi-point curve should remain visible while placing the next guide")
-	var active_curve: PackedVector2Array = RoadPlanner.multi_curve_preview(region, 0, multipoint_anchors, Vector2(9, 3), RoadLinkData.ARTERIAL, frozen_curve)
-	_check(active_curve == multipoint, "the live curve should extend the frozen route without rebuilding earlier curves")
 	if multipoint.size() > first_curve.size() and first_curve.size() >= 2:
 		var join_index: int = first_curve.size() - 1
 		_check(absf(rad_to_deg((multipoint[join_index] - multipoint[join_index - 1]).angle_to(multipoint[join_index + 1] - multipoint[join_index]))) <= 3.0, "successive curves should meet smoothly")
@@ -147,41 +142,9 @@ func _run() -> void:
 	if third_curve.size() >= multipoint.size():
 		for index in range(multipoint.size()):
 			_check(third_curve[index].distance_to(multipoint[index]) < 0.000001, "a third curve must leave the first two curves unchanged")
-	var next_guide: Dictionary = RoadPlanner.snap_guidance(region, 0, PackedVector2Array([Vector2(3, 4), Vector2(4, 4)]), Vector2(6, 4), RoadLinkData.ARTERIAL, RoadRouteBuilder.MULTIPOINT)
-	_check(next_guide["has_reference"] and next_guide["label"] == "0°", "the next multi-point guide should show angle from the previous curve's tangent")
-	var first_end: Dictionary = RoadPlanner.snap_guidance(region, 0, PackedVector2Array([Vector2(3, 4)]), Vector2(4, 4), RoadLinkData.ARTERIAL, RoadRouteBuilder.MULTIPOINT)
-	_check(first_end["has_reference"] and not String(first_end["label"]).begins_with("Bearing"), "the first multi-point curve end should use the existing road as its angle reference")
-	var next_end: Dictionary = RoadPlanner.snap_guidance(region, 0, multipoint_anchors, Vector2(9, 3), RoadLinkData.ARTERIAL, RoadRouteBuilder.MULTIPOINT)
-	_check(next_end["has_reference"] and next_end["label"] == "-35°", "the next multi-point curve end should show its turn from the previous curve")
 	var offshore_guide: Dictionary = RoadPlanner.link_preview(region, 0, 1, RoadLinkData.ARTERIAL, PackedVector2Array([Vector2(4, -1)]), 0, RoadRouteBuilder.CURVED)
 	_check(offshore_guide.get("ok", false), "a curve guide may sit outside land when the actual road remains on land")
 	_check(RoadRouteBuilder.build_player(region, Vector2(1, 3), Vector2(11, 3), RoadLinkData.ARTERIAL, PackedVector2Array(), RoadRouteBuilder.STRAIGHT).is_empty(), "player route should not leave the land polygon")
-	var snapped: Vector2 = RoadPlanner.snap_position(region, 0, PackedVector2Array(), Vector2(4, 3.8), RoadLinkData.ARTERIAL)
-	var reference: Vector2 = RoadPlanner.snap_reference(region, 0, PackedVector2Array(), Vector2(4, 3.8), RoadLinkData.ARTERIAL)
-	var steps: float = rad_to_deg(reference.angle_to(snapped - Vector2(1, 3))) / 5.0
-	_check(absf(steps - roundf(steps)) < 0.0001, "snap should use five degree increments")
-	_check(absf(rad_to_deg(reference.angle_to(Vector2.RIGHT))) < 0.001, "the angle display must read zero along the arterial continuation")
-	var arterial_guide: Dictionary = RoadPlanner.snap_guidance(region, 0, PackedVector2Array(), Vector2(4, 3), RoadLinkData.ARTERIAL)
-	_check(arterial_guide["has_reference"] and arterial_guide["label"] == "0°", "straight arterial extension should display zero degrees from the existing road")
-	var multi_start_guide: Dictionary = RoadPlanner.snap_guidance(region, 0, PackedVector2Array(), Vector2(4, 3), RoadLinkData.ARTERIAL, RoadRouteBuilder.MULTIPOINT)
-	_check(multi_start_guide["has_reference"] and multi_start_guide["label"] == "0°", "multi-curve guide placement should show the turn from the existing arterial")
-	var highway_guide: Dictionary = RoadPlanner.snap_guidance(region, 2, PackedVector2Array(), Vector2(7, 0), RoadLinkData.HIGHWAY)
-	_check(highway_guide["has_reference"] and highway_guide["label"] == "0°", "straight highway extension should show the angle from the existing highway")
-	var multi_highway_guide: Dictionary = RoadPlanner.snap_guidance(region, 2, PackedVector2Array(), Vector2(7, 0), RoadLinkData.HIGHWAY, RoadRouteBuilder.MULTIPOINT)
-	_check(multi_highway_guide["has_reference"] and multi_highway_guide["label"] == "0°", "multi-curve guide placement should show the turn from the existing highway")
-	var highway_turn: Dictionary = RoadPlanner.snap_guidance(region, 2, PackedVector2Array(), Vector2(8, 1), RoadLinkData.HIGHWAY)
-	_check(highway_turn["label"] == "+90°", "a right angle turn from a highway should show the turn angle")
-	var cross_class_guide: Dictionary = RoadPlanner.snap_guidance(region, 2, PackedVector2Array(), Vector2(7, 0), RoadLinkData.ARTERIAL)
-	_check(cross_class_guide["has_reference"] and cross_class_guide["label"] == "0°", "a new arterial should use the connected highway when no arterial exists")
-	branch.road_class = RoadLinkData.COLLECTOR
-	var collector_guide: Dictionary = RoadPlanner.snap_guidance(region, north.id, PackedVector2Array(), Vector2(1, 1), RoadLinkData.ARTERIAL)
-	_check(collector_guide["has_reference"] and collector_guide["label"] == "0°", "a new arterial should use the connected collector when no arterial exists")
-	var length_only: Dictionary = RoadPlanner.snap_guidance(region, 0, PackedVector2Array(), Vector2(1.1234, 3.249), RoadLinkData.ARTERIAL, RoadRouteBuilder.CURVED, false, true)
-	_check(length_only["length_m"] == 280 and length_only["label"] == "280 m" and is_equal_approx(length_only["position"].distance_to(Vector2(1, 3)), 0.28), "length snapping should quantize a curve guide in 5 m steps without changing its angle")
-	var snapped_guide: Vector2 = RoadPlanner.snap_position(region, 0, PackedVector2Array(), Vector2(1.1234, 3.249), RoadLinkData.ARTERIAL, RoadRouteBuilder.MULTIPOINT, true, true)
-	_check(is_equal_approx(snapped_guide.distance_to(Vector2(1, 3)), 0.28), "angle and length snapping should share the same first curve guide")
-	var next_length: Dictionary = RoadPlanner.snap_guidance(region, 0, PackedVector2Array([Vector2(3, 4), Vector2(4, 4)]), Vector2(4.263, 4.113), RoadLinkData.ARTERIAL, RoadRouteBuilder.MULTIPOINT, false, true)
-	_check(next_length["length_m"] == 285 and is_equal_approx(next_length["position"].distance_to(Vector2(4, 4)), 0.285), "each multi-curve guide should snap its length from the preceding frozen end")
 	print("Road geometry and land smoke: %d failures" % failures)
 	quit(1 if failures > 0 else 0)
 

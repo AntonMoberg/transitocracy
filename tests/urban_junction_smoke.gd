@@ -1,4 +1,5 @@
 extends SceneTree
+const InfillSmoke = preload("res://tests/infill_growth_smoke.gd")
 
 const Setup = preload("res://scripts/simulation/region_setup.gd")
 const RoadPlanner = preload("res://scripts/simulation/road_planner.gd")
@@ -14,7 +15,7 @@ func _initialize() -> void:
 
 
 func _run() -> void:
-	var result: Dictionary = Setup.build(1729, 256, 0.1)
+	var result: Dictionary = Setup.build(1729, 0.1)
 	var region = result["region"]
 	for road_class in ["Collector", "Highway"]:
 		var original = null
@@ -22,6 +23,8 @@ func _run() -> void:
 			if link.road_class == road_class:
 				original = link
 				break
+		if original == null and road_class == "Highway":
+			original = _lay_highway(region)
 		_check(original != null, "junction fixtures need collector and highway roads")
 		if original == null:
 			continue
@@ -64,6 +67,24 @@ func _run() -> void:
 	if failures == 0:
 		print("Surface collector intersections, highway grade separation, split geometry, and road-ID indexing passed.")
 	quit(1 if failures > 0 else 0)
+
+
+## A new world has no highways until they unlock: lay a straight one across
+## open land beside the start town.
+func _lay_highway(region):
+	var town: Rect2 = InfillSmoke._built_bounds(region, region.start_city_id)
+	var ends := [Vector2(town.end.x + 1.0, town.position.y - 1.0), Vector2(town.end.x + 1.0, town.end.y + 1.0)]
+	var ids: Array[int] = []
+	for point in ends:
+		var node = RoadNode.new()
+		node.id = region.road_nodes.size()
+		node.position_km = point
+		node.city_id = region.city_id_at_point(point)
+		region.road_nodes.append(node)
+		ids.append(node.id)
+	var points := PackedVector2Array([ends[0], ends[0].lerp(ends[1], 0.5), ends[1]])
+	RoadPlanner._append_link(region, ids[0], ids[1], "Highway", 2, points, region.road_owner_for_points(points, "Highway"))
+	return region.road_links[-1]
 
 
 func _check(condition: bool, description: String) -> void:

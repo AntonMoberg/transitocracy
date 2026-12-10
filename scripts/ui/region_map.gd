@@ -4,9 +4,18 @@ const MapStyle = preload("res://scripts/ui/map_style.gd")
 
 signal park_selection_changed
 var park_mode:String=""
+## While true, clicks in the Zoning view place a growth policy.
+var policy_placing := false
 var park_blocks:Array[Vector2i]=[]
 var park_dragging:=false
 var park_selecting:=true
+## Placing a predefined district (DistrictTemplates): the template id, or "".
+var district_placing:String=""
+## The ghost under the cursor: {polygon, streets, ok, reason}.
+var district_ghost:Dictionary={}
+signal district_hovered(world_position: Vector2)
+signal district_clicked(world_position: Vector2)
+signal district_turned
 
 signal neighborhood_selected(neighborhood_id: int)
 signal candidate_selected(candidate_id: int)
@@ -14,7 +23,7 @@ signal local_street_selected(neighborhood_id: int, edge_id: int)
 signal road_node_clicked(node_id: int)
 signal road_link_clicked(link_id: int, world_position: Vector2)
 signal road_empty_clicked(world_position: Vector2)
-signal road_empty_double_clicked(world_position: Vector2)
+signal road_draw_clicked(world_position: Vector2)
 signal road_cancel_requested
 signal jurisdiction_selected(jurisdiction_id: int)
 signal overlay_changed(layer: String, enabled: bool)
@@ -28,6 +37,8 @@ signal zoom_in_limit(screen_position: Vector2)
 signal transit_point_added(world_position: Vector2)
 signal transit_finish_requested
 signal transit_hovered(world_position: Vector2)
+## A click while placing a growth policy (G5).
+signal policy_point_clicked(world_position: Vector2)
 
 const FlowProfile = preload("res://scripts/simulation/flow_profile.gd")
 const StateGeography = preload("res://scripts/simulation/state_geography.gd")
@@ -78,15 +89,9 @@ var detail_level: String = "Neighborhood"
 var road_tool: String = "Inspect"
 var road_draw_mode: String = RoadRouteBuilder.STRAIGHT
 var road_snap_enabled: bool = false
-var road_length_snap_enabled: bool = false
+var road_draw # RoadDrawTool, shared with main
 var selected_road_link_id: int = -1
 var selected_local_street := Vector2i(-1, -1)
-var preview_start_node: int = -1
-var preview_start_position: Vector2 = Vector2.INF
-var planning_preview_start: Vector2 = Vector2.INF
-var planning_preview_kind: String = ""
-var preview_waypoints: PackedVector2Array = PackedVector2Array()
-var preview_frozen_route: PackedVector2Array = PackedVector2Array()
 var road_preview: Dictionary = {}
 var hover_world_position: Vector2 = Vector2.ZERO
 var selected_hour: int = 8
@@ -271,7 +276,7 @@ func _ready() -> void:
 	view_origin = Vector2.ZERO
 	view_size = size
 	# Terrain and world geometry retain GPU resources across camera changes.
-	# Planning overlays and interactive labels sit below navigation controls.
+	# Overlays and interactive labels sit below navigation controls.
 	terrain_layer = TerrainLayer.new()
 	terrain_layer.map = self
 	terrain_layer.z_index = 1
@@ -386,6 +391,36 @@ func _ready() -> void:
 
 func set_region(new_region) -> void:
 	region = new_region
+	_adopt_terrain(new_region)
+	district_fill_meshes.clear()
+	spatial_region = null
+	road_history_previous_hour = -1
+	road_history_current_hour = -1
+	hour_carry_summary = {}
+	previous_day_road_summary = {}
+	current_day_road_summary = {}
+	live_traffic_state = null
+	if new_region != null:
+		call_deferred("_ensure_spatial_index")
+	selected_id = -1
+	selected_candidate_id = -1
+	selected_road_link_id = -1
+	road_preview.clear()
+	hovered_id = -1
+	zoom = 1.0
+	pan = Vector2.ZERO
+	refresh_static()
+
+
+## Keeps the view but takes a published world whose terrain was replaced (the
+## world grew on join, or an undo restored the smaller one).
+func refresh_terrain() -> void:
+	if region != null and region.terrain != terrain_texture_source:
+		_adopt_terrain(region)
+		refresh_static()
+
+
+func _adopt_terrain(new_region) -> void:
 	if new_region == null or new_region.terrain != terrain_texture_source:
 		terrain_detail_tiles.clear()
 		terrain_detail_queue.clear()
@@ -403,28 +438,6 @@ func set_region(new_region) -> void:
 			terrain_relief_texture = null
 			terrain_slope_texture = null
 			terrain_contour_texture = null
-	district_fill_meshes.clear()
-	spatial_region = null
-	road_history_previous_hour = -1
-	road_history_current_hour = -1
-	hour_carry_summary = {}
-	previous_day_road_summary = {}
-	current_day_road_summary = {}
-	live_traffic_state = null
-	if new_region != null:
-		call_deferred("_ensure_spatial_index")
-	selected_id = -1
-	selected_candidate_id = -1
-	selected_road_link_id = -1
-	preview_start_node = -1
-	preview_start_position = Vector2.INF
-	preview_waypoints.clear()
-	preview_frozen_route.clear()
-	road_preview.clear()
-	hovered_id = -1
-	zoom = 1.0
-	pan = Vector2.ZERO
-	refresh_static()
 
 
 func _exit_tree() -> void:
@@ -439,6 +452,8 @@ func _process(_delta: float) -> void:
 	view_origin = Vector2.ZERO
 	view_size = size
 	if region != null:
+		if road_draw != null and road_draw.tick(region):
+			refresh_dynamic()
 		chunk_renderer.tick(world_hidden)
 		urban_layer.last_building_count = chunk_renderer.visible_buildings
 		urban_layer.last_street_count = chunk_renderer.visible_streets
@@ -645,26 +660,25 @@ func set_road_tool(tool_name: String) -> void:
 	refresh_dynamic()
 
 
-func set_road_input_mode(mode: String, snap_enabled: bool, length_snap_enabled: bool = false) -> void:
+func set_road_input_mode(mode: String, snap_enabled: bool) -> void:
 	road_draw_mode = mode
 	road_snap_enabled = snap_enabled
-	road_length_snap_enabled = length_snap_enabled
 	refresh_dynamic()
 
 
-func set_road_preview(start_node: int, waypoints: PackedVector2Array, preview: Dictionary, start_position:Vector2=Vector2.INF) -> void:
-	preview_start_node = start_node
-	preview_start_position=start_position
-	preview_waypoints = waypoints
+## How far from the cursor the road tool joins roads and junctions.
+func road_snap_tolerance_km() -> float:
+	return 14.0 / maxf(0.001, _map_scale() * view_zoom)
+
+
+func _drawing_roads() -> bool:
+	return map_mode == "Roads" and road_tool in ["Collector", "Arterial", "Highway"] and road_draw != null
+
+
+func set_road_preview(_start_node: int, _waypoints: PackedVector2Array, preview: Dictionary, _start_position: Vector2 = Vector2.INF) -> void:
 	road_preview = preview
-	preview_frozen_route = RoadPlanner.frozen_multi_curve(region, start_node, waypoints, road_tool) if region != null and start_node >= 0 and road_draw_mode == RoadRouteBuilder.MULTIPOINT else PackedVector2Array()
 	refresh_dynamic()
 
-
-func set_planning_preview(start_point: Vector2, kind: String = "") -> void:
-	planning_preview_start = start_point
-	planning_preview_kind = kind
-	refresh_dynamic()
 
 
 func set_selected_road_link(link_id: int) -> void:
@@ -1068,11 +1082,8 @@ func _draw_static_content(pen) -> void:
 	view_zoom = bake_zoom
 	view_origin = Vector2(-BAKE_MARGIN_PX, -BAKE_MARGIN_PX)
 	view_size = size + Vector2(BAKE_MARGIN_PX, BAKE_MARGIN_PX) * 2.0
-	_draw_road_corridors(pen)
 	_draw_road_projects(pen)
 	last_draw_stages_us["roads"] = Time.get_ticks_usec() - draw_started
-	if show_transit_overlay:
-		_draw_transit_overlay(pen)
 	if map_mode == "Trips":
 		_draw_hourly_flows(pen)
 	view_pan = pan
@@ -1088,6 +1099,8 @@ func _draw_dynamic_content(pen) -> void:
 		return
 	var draw_started: int = Time.get_ticks_usec()
 	_draw_info_rings(pen)
+	if map_mode == "Zoning" or info_overlay.get("view", "") == "Growth":
+		_draw_growth_policies(pen)
 	_draw_transit(pen)
 	if not world_hidden:
 		_draw_flow_trace(pen)
@@ -1099,8 +1112,9 @@ func _draw_dynamic_content(pen) -> void:
 		# Interactive suggestions use the live camera, like their hit tests.
 		# Keeping them in the band-scaled static bake can lose their coverage
 		# when switching modes or crossing a zoom band.
-		if park_mode.is_empty(): _draw_zoning_candidates(pen)
+		if park_mode.is_empty() and district_placing.is_empty(): _draw_zoning_candidates(pen)
 		_draw_park_selection(pen)
+		_draw_district_ghost(pen)
 	# Accessibility/desirability circles belong to trip analysis. The normal
 	# map shows the actual developed blocks and ordinary place labels.
 	if map_mode == "Trips":
@@ -1112,6 +1126,8 @@ func _draw_dynamic_content(pen) -> void:
 	last_draw_stages_us["labels"] = Time.get_ticks_usec() - draw_started
 	_draw_jurisdiction_key(pen)
 	if map_mode == "Roads":
+		_draw_growth_previews(pen)
+		_draw_growth_plots(pen)
 		if road_tool != "Inspect":
 			_draw_road_nodes(pen)
 		_draw_road_preview(pen)
@@ -1900,7 +1916,18 @@ func get_road_traffic_metrics(link_index: int, link) -> Dictionary:
 	return {"demand": demand, "served": Vector2(sample.x, sample.y), "queue": Vector2(sample.z, sample.w), "time": time, "label": label}
 
 
+## Guidelines of the road tool by kind: angle steps, road extensions, square
+## to a road end, the town's street grid.
+const GUIDE_COLORS := {"angle": Color("85d4ff"), "extend": Color("9be7c4"), "square": Color("c7b3ff"), "grid": Color("f2d786")}
+const NODE_HINT_PX := 140.0
+const DevelopmentAreasScript = preload("res://scripts/simulation/development_areas.gd")
+const GUIDE_REACH_PX := 420.0
+
+
 func _draw_road_nodes(pen) -> void:
+	if road_tool != "Inspect":
+		_draw_node_hints(pen)
+		return
 	var overview_ppk: float = _map_scale() * view_zoom
 	var show_local_roads: bool = overview_ppk >= 25.0 or road_tool != "Inspect"
 	var node_indices: Array[int] = _spatial_visible_indices(spatial_road_nodes, 16.0) if region.is_large_scale and zoom >= 2.0 else _all_indices(region.road_nodes.size())
@@ -1934,64 +1961,100 @@ func _draw_road_nodes(pen) -> void:
 			pen.draw_arc(position_on_screen, radius + 4.0, 0.0, TAU, 24, Color("f2d786", 0.8), 1.0, true)
 
 
+## Next-street previews (docs/organic_growth_plan.md G2): faint dashes for
+## the next two steps of each growing district, so the front's direction shows
+## before it is built.
+func _draw_growth_previews(pen) -> void:
+	var pixels_per_km: float = _map_scale() * view_zoom
+	if pixels_per_km < 60.0:
+		return
+	var screen := Rect2(Vector2.ZERO, size).grow(40.0)
+	for neighborhood in region.neighborhoods:
+		var layout = neighborhood.street_layout
+		var plan = neighborhood.development_plan
+		if layout == null or plan == null or neighborhood.initially_developed or plan.completed_phase >= layout.phase_count():
+			continue
+		var corners: PackedVector2Array = _screen_polyline(PackedVector2Array([layout.bounds.position, Vector2(layout.bounds.end.x, layout.bounds.position.y), layout.bounds.end, Vector2(layout.bounds.position.x, layout.bounds.end.y)]))
+		var box := Rect2(corners[0], Vector2.ZERO)
+		for corner in corners:
+			box = box.expand(corner)
+		if not box.intersects(screen):
+			continue
+		var next: int = plan.completed_phase + 1
+		for edge_id in range(layout.edges.size()):
+			var phase: int = layout.phases[edge_id]
+			if phase < next or phase > next + 1 or layout.closed_edges.has(edge_id):
+				continue
+			var edge: Vector2 = layout.edges[edge_id]
+			var points: PackedVector2Array = layout.edge_paths.get(edge_id, PackedVector2Array([layout.nodes[int(edge.x)], layout.nodes[int(edge.y)]]))
+			var alpha: float = 0.55 if phase <= next else 0.28
+			_draw_dashed_polyline(pen, _screen_polyline(points), Color("8c6d2c", alpha), 1.5)
+
+
+## Where the town will grow next, in the Roads view: land enclosed by roads
+## still under construction ("when the road opens"). Once open, the next
+## streets show as previews (_draw_growth_previews).
+func _draw_growth_plots(pen) -> void:
+	if not preload("res://scripts/simulation/growth_director.gd").AUTO_DISTRICTS:
+		return
+	var font := get_theme_default_font()
+	for plot in DevelopmentAreasScript.pending_road_plots(region, false):
+		var days: int = maxi(0, int(plot.open_day_key) - region.current_day_key)
+		_draw_plot(pen, font, plot.polygon, "Road opens in %d day%s" % [days, "" if days == 1 else "s"] if days > 0 else "Road opening", Color("f2d786"), true)
+
+
+func _draw_plot(pen, font, polygon_km: PackedVector2Array, label: String, tint: Color, dashed: bool) -> void:
+	var outline: PackedVector2Array = _screen_polyline(polygon_km)
+	if outline.size() < 3:
+		return
+	var box := Rect2(outline[0], Vector2.ZERO)
+	for point in outline:
+		box = box.expand(point)
+	if not box.intersects(Rect2(Vector2.ZERO, size)) or box.size.x < 10.0 and box.size.y < 10.0:
+		return
+	if not Geometry2D.triangulate_polygon(outline).is_empty():
+		pen.draw_colored_polygon(outline, Color(tint, 0.13))
+	var closed := outline.duplicate()
+	closed.append(outline[0])
+	if dashed:
+		for index in range(closed.size() - 1):
+			pen.draw_dashed_line(closed[index], closed[index + 1], Color(tint, 0.9), 1.5, 7.0, true)
+	else:
+		pen.draw_polyline(closed, Color(tint, 0.75), 1.5, true)
+	if box.size.x < 90.0 or box.size.y < 26.0:
+		return
+	var label_size: Vector2 = font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, 12)
+	var middle: Vector2 = box.get_center()
+	pen.draw_rect(Rect2(middle - label_size * 0.5 - Vector2(5, 3), label_size + Vector2(10, 6)), Color("26363c", 0.78))
+	pen.draw_string(font, middle + Vector2(-label_size.x * 0.5, label_size.y * 0.5 - 3), label, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, tint)
+
+
+## While a road tool is active, junctions stay out of the way as in city
+## builders: only those near the cursor show, fading out with distance, plus
+## interchanges. The snapped junction is highlighted by the draft itself.
+func _draw_node_hints(pen) -> void:
+	var mouse: Vector2 = _world_to_screen(hover_world_position)
+	var reach_km: float = NODE_HINT_PX / maxf(0.001, _world_to_screen(hover_world_position + Vector2(1.0, 0.0)).distance_to(mouse))
+	var reach := Rect2(hover_world_position, Vector2.ZERO).grow(reach_km)
+	for node in region.road_nodes:
+		if node.is_urban_street or not reach.has_point(node.position_km) and not node.is_interchange:
+			continue
+		var at: Vector2 = _world_to_screen(node.position_km)
+		if not _screen_visible(at, 16.0):
+			continue
+		if node.is_interchange:
+			pen.draw_circle(at, 4.0, Color("f2d786", 0.9))
+			continue
+		var fade: float = clampf(1.0 - at.distance_to(mouse) / NODE_HINT_PX, 0.0, 1.0)
+		if fade <= 0.0:
+			continue
+		pen.draw_circle(at, 3.5, Color("091321", 0.5 * fade))
+		pen.draw_circle(at, 2.5, Color("e8eef2", 0.9 * fade))
+
+
 func _draw_road_preview(pen) -> void:
-	if planning_preview_start.is_finite():
-		var guide_color: Color = Color("9fc7f0") if planning_preview_kind == "Rail corridor" else Color("ecc679")
-		pen.draw_circle(_world_to_screen(planning_preview_start), 5.0, guide_color)
-		pen.draw_dashed_line(_world_to_screen(planning_preview_start), _world_to_screen(hover_world_position), guide_color, 2.0, 7.0, true)
-	if preview_start_node >= 0 or preview_start_position.is_finite():
-		var start:Vector2=region.road_nodes[preview_start_node].position_km if preview_start_node>=0 else preview_start_position
-		var points: PackedVector2Array = road_preview["points"] if road_preview.get("ok", false) else PackedVector2Array([start])
-		if not road_preview.get("ok", false):
-			var multi_curve: bool = road_draw_mode == RoadRouteBuilder.MULTIPOINT
-			var awaiting_guide: bool = multi_curve and preview_waypoints.size() % 2 == 0
-			if multi_curve and not preview_frozen_route.is_empty():
-				points = preview_frozen_route
-			var snap_guide: Dictionary = RoadPlanner.snap_guidance(region, preview_start_node, preview_waypoints, hover_world_position, road_tool, road_draw_mode, road_snap_enabled, road_length_snap_enabled) if preview_start_node>=0 and (road_snap_enabled or road_length_snap_enabled) else {}
-			var ghost: Vector2 = snap_guide.get("position", hover_world_position)
-			var guide_origin: Vector2 = preview_waypoints[-1] if not preview_waypoints.is_empty() else start
-			var ray: Vector2 = ghost - guide_origin
-			if ray.length() > 0.001:
-				pen.draw_dashed_line(_world_to_screen(guide_origin), _world_to_screen(ghost), Color("a9d4ee", 0.6), 1.0, 6.0, true)
-				if not snap_guide.is_empty():
-					if road_snap_enabled and snap_guide["has_reference"] and (preview_waypoints.is_empty() or multi_curve):
-						var reference: Vector2 = snap_guide["reference"]
-						pen.draw_line(_world_to_screen(guide_origin - reference * 0.12), _world_to_screen(guide_origin), Color("85d4ff"), 3.0, true)
-					pen.draw_string(get_theme_default_font(), _world_to_screen(ghost) + Vector2(10, -8), snap_guide["label"], HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("d1eaff"))
-			if (multi_curve and not awaiting_guide) or (road_draw_mode == RoadRouteBuilder.CURVED and not preview_waypoints.is_empty()):
-				var curved: PackedVector2Array
-				if preview_start_node<0:
-					curved=RoadRouteBuilder.build_player(region,start,ghost,road_tool,preview_waypoints,road_draw_mode)
-				else:
-					curved=RoadPlanner.multi_curve_preview(region,preview_start_node,preview_waypoints,ghost,road_tool,preview_frozen_route) if multi_curve else RoadPlanner.player_route(region,preview_start_node,ghost,road_tool,preview_waypoints,road_draw_mode)
-				if not curved.is_empty():
-					points = curved
-				elif not multi_curve:
-					points.append_array(preview_waypoints)
-					points.append(ghost)
-			elif not multi_curve:
-				points.append(ghost)
-		var preview_lanes: int = int(road_preview.get("lanes", 2 if road_tool == "Highway" else 1))
-		if road_preview.has("build_plan"):
-			for reused in road_preview.build_plan.reused_intervals:
-				pen.draw_polyline(_screen_polyline(reused.points),Color("91c9ac",.8),4.0,true)
-			for work in road_preview.build_plan.work:
-				_draw_dashed_road(pen,_screen_polyline(work.points),preview_lanes,work.road_class,Color("f4dd91"))
-			for action in road_preview.build_plan.junction_actions:
-				for node in road_preview.build_plan.nodes:
-					if node.id==action.node_id: pen.draw_arc(_world_to_screen(node.point),7.0,0,TAU,24,Color("f4dd91"),2.0,true)
-		else:
-			_draw_dashed_road(pen, _screen_polyline(points), preview_lanes, road_tool, Color("f4dd91"))
-		for span in road_preview.get("terrain_impact", {}).get("spans", []):
-			var color: Color = Color("8ed6e8") if span["kind"] == "Bridge" else (Color("bd9ee9") if span["kind"] == "Tunnel" else Color("e7b984"))
-			pen.draw_polyline(_screen_polyline(span["points"]), color, 5.0, true)
-		if road_draw_mode == RoadRouteBuilder.MULTIPOINT and not road_preview.get("ok", false):
-			for index in range(preview_waypoints.size()):
-				pen.draw_circle(_world_to_screen(preview_waypoints[index]), 4.0, Color("85d4ff") if index % 2 == 0 else Color("f4dd91"))
-		for crossing in road_preview.get("crossings", []):
-			var screen_point: Vector2 = _world_to_screen(crossing["point"])
-			pen.draw_circle(screen_point, 8.0, Color("20354b"))
-			pen.draw_string(get_theme_default_font(), screen_point + Vector2(12, 4), "Above" if crossing["above"] else "Below", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("fff0b0"))
+	if _drawing_roads():
+		_draw_road_draft(pen)
 	elif road_preview.get("ok", false) and road_preview.get("kind", "") == "Highway exit":
 		pen.draw_arc(_world_to_screen(road_preview["position_km"]), 10.0, 0.0, TAU, 24, Color("f4dd91"), 2.0, true)
 	elif road_preview.get("ok", false) and road_preview.get("kind", "") == "Demolish":
@@ -2000,25 +2063,79 @@ func _draw_road_preview(pen) -> void:
 				_draw_dashed_road(pen, _screen_polyline(link.points), link.lanes_per_direction, link.road_class, Color("f06464"))
 
 
-func _draw_road_corridors(pen) -> void:
-	for corridor in region.urban_corridors:
-		var line: PackedVector2Array = _screen_polyline(corridor["points"])
-		if line.size() >= 2 and _screen_visible((line[0] + line[-1]) * 0.5, line[0].distance_to(line[-1]) * 0.5 + 20.0):
-			_draw_dashed_polyline(pen, line, Color("ecc679", 0.9), 2.0)
+## The road being drawn: queued segments, the ghost under the cursor with its
+## length and estimated cost, and the junction or road it would join.
+func _draw_road_draft(pen) -> void:
+	var font := get_theme_default_font()
+	var lanes: int = Roads.default_lanes(road_draw.road_class)
+	_draw_enclosed_land(pen, font)
+	for segment in road_draw.sent + road_draw.pending:
+		_draw_dashed_road(pen, _screen_polyline(segment.points), lanes, segment.road_class, Color("f0b85a"))
+	var ghost: Dictionary = road_draw.ghost
+	if road_draw.active:
+		pen.draw_circle(_world_to_screen(road_draw.start), 5.0, Color("26363c"))
+		pen.draw_circle(_world_to_screen(road_draw.start), 3.5, Color.WHITE)
+	if road_draw.guide != Vector2.INF:
+		pen.draw_dashed_line(_world_to_screen(road_draw.start), _world_to_screen(road_draw.guide), Color("85d4ff", 0.8), 1.5, 6.0, true)
+		pen.draw_circle(_world_to_screen(road_draw.guide), 4.0, Color("85d4ff"))
+	if ghost.is_empty():
+		return
+	var color: Color = Color("7fd0a8") if ghost.ok else Color("e86a5f")
+	var points: PackedVector2Array = ghost.points
+	if points.size() >= 2:
+		if ghost.get("guide_only", false):
+			pen.draw_dashed_line(_world_to_screen(points[0]), _world_to_screen(points[-1]), Color("85d4ff", 0.8), 1.5, 6.0, true)
+		else:
+			pen.draw_polyline(_screen_polyline(points), Color(color, 0.85), maxf(4.0, _road_outer_half_width(lanes, road_draw.road_class) * 2.0), true)
+	var cursor: Vector2 = _world_to_screen(ghost.cursor)
+	match String(ghost.snap):
+		"node":
+			pen.draw_arc(cursor, 8.0, 0.0, TAU, 24, Color("26363c"), 3.0, true)
+			pen.draw_arc(cursor, 8.0, 0.0, TAU, 24, color, 2.0, true)
+		"road":
+			pen.draw_circle(cursor, 5.0, color)
+		"guide":
+			for line in ghost.get("guides", []):
+				var tint: Color = GUIDE_COLORS.get(line.kind, Color("85d4ff"))
+				# Guides reach well across the screen, as in city builders.
+				var heading: Vector2 = (_world_to_screen(line.to) - _world_to_screen(line.from)).normalized()
+				var from: Vector2 = _world_to_screen(line.from) if line.kind in ["angle", "extend"] else cursor - heading * GUIDE_REACH_PX
+				pen.draw_dashed_line(from, cursor + heading * GUIDE_REACH_PX, Color("26363c", 0.35), 3.5, 8.0, true)
+				pen.draw_dashed_line(from, cursor + heading * GUIDE_REACH_PX, tint, 1.5, 8.0, true)
+			if ghost.get("guides", []).size() >= 2:
+				pen.draw_arc(cursor, 6.0, 0.0, TAU, 16, Color("85d4ff"), 2.0, true)
+			pen.draw_circle(cursor, 3.0, color)
+		_:
+			pen.draw_circle(cursor, 3.0, color)
+	var label: String = String(ghost.get("label", ""))
+	if not label.is_empty():
+		var label_size: Vector2 = font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, 13)
+		var corner: Vector2 = cursor + Vector2(14, -26)
+		pen.draw_rect(Rect2(corner - Vector2(6, 2), label_size + Vector2(12, 8)), Color("26363c", 0.88))
+		pen.draw_string(font, corner + Vector2(0, label_size.y - 2), label, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color.WHITE if ghost.ok else Color("ffb4ab"))
 
 
-func _draw_transit_overlay(pen) -> void:
-	for corridor in region.rail_reservations:
-		var line: PackedVector2Array = _screen_polyline(corridor["points"])
-		if line.size() >= 2 and _screen_visible((line[0] + line[-1]) * 0.5, line[0].distance_to(line[-1]) * 0.5 + 20.0):
-			_draw_dashed_polyline(pen, line, Color("364f73", 0.9), 4.0)
-			_draw_dashed_polyline(pen, line, Color("a9d0f2"), 2.0)
-	for station in region.station_sites:
-		var marker: Vector2 = _world_to_screen(station["point"])
-		if _screen_visible(marker, 12.0):
-			pen.draw_circle(marker, 7.0, Color("364f73"))
-			pen.draw_circle(marker, 4.5, Color("a9d0f2"))
-			pen.draw_circle(marker, 1.5, Color("253c55"))
+## Land the road being drawn would enclose: the town fills it in with
+## streets like these once the road opens.
+func _draw_enclosed_land(pen, font) -> void:
+	for area in road_draw.enclosed:
+		var outline: PackedVector2Array = _screen_polyline(area.polygon)
+		if outline.size() < 3:
+			continue
+		if not Geometry2D.triangulate_polygon(outline).is_empty():
+			pen.draw_colored_polygon(outline, Color("f2d786", 0.20))
+		for line in area.lines:
+			pen.draw_polyline(_screen_polyline(line), Color("f2d786", 0.55), 1.0, true)
+		var closed := outline.duplicate()
+		closed.append(outline[0])
+		pen.draw_polyline(closed, Color("f2d786", 0.9), 2.0, true)
+		var middle := Vector2.ZERO
+		for point in outline:
+			middle += point / float(outline.size())
+		var label: String = "%d ha to build on" % roundi(float(area.area_km2) * 100.0)
+		var size: Vector2 = font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, 12)
+		pen.draw_rect(Rect2(middle - size * 0.5 - Vector2(5, 3), size + Vector2(10, 6)), Color("26363c", 0.8))
+		pen.draw_string(font, middle + Vector2(-size.x * 0.5, size.y * 0.5 - 3), label, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("f2d786"))
 
 
 func _draw_grade_crossings(pen) -> void:
@@ -2068,8 +2185,8 @@ func _draw_zoning_legend(pen) -> void:
 	var base := Vector2(18.0, size.y - 16.0)
 	pen.draw_rect(Rect2(base - Vector2(9, 60), Vector2(440, 81)), (Color(0.04, 0.09, 0.16, 0.90) if embedded_controls_enabled else Color("f7f8f3",.97)))
 	pen.draw_string(font, base + Vector2(0, -42), "ZONING · SUGGESTED DISTRICTS", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, (Color("d7e7f1") if embedded_controls_enabled else Color("344957")))
-	pen.draw_string(font, base + Vector2(0, -17), "Amber dots or outlines = suggested · Green = approved", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, (Color("aebfd0") if embedded_controls_enabled else Color("526d75")))
-	pen.draw_string(font, base + Vector2(0, 4), "Zoom toward a city, then click a suggestion to approve", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, (Color("aebfd0") if embedded_controls_enabled else Color("526d75")))
+	pen.draw_string(font, base + Vector2(0, -17), "Amber = land the town will grow into · Green = growing", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, (Color("aebfd0") if embedded_controls_enabled else Color("526d75")))
+	pen.draw_string(font, base + Vector2(0, 4), "Zoom toward a town, then click a growth site to see why it grows", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, (Color("aebfd0") if embedded_controls_enabled else Color("526d75")))
 
 
 func _draw_zoning_candidates(pen) -> void:
@@ -2202,6 +2319,9 @@ func _paint_level_borders(pen: Node2D) -> void:
 func _paint_info_fills(pen: Node2D) -> void:
 	if info_overlay.is_empty():
 		return
+	# Growth view: the town's land value heatmap, in world units.
+	if info_overlay.has("raster"):
+		pen.draw_texture_rect(info_overlay.raster.texture, info_overlay.raster.rect, false)
 	var canvas: RID = pen.get_canvas_item()
 	for fill in info_overlay.fills:
 		var id: int = int(fill.area_id)
@@ -2214,6 +2334,33 @@ func _paint_info_fills(pen: Node2D) -> void:
 		colors.resize(fill.polygon.size())
 		colors.fill(fill.color)
 		RenderingServer.canvas_item_add_triangle_array(canvas, indices, fill.polygon, colors)
+
+
+## Growth policy areas (G5): a tinted outline per policy with its name.
+func _draw_growth_policies(pen) -> void:
+	if region == null or region.growth_policies.is_empty():
+		return
+	var font := get_theme_default_font()
+	var colors := {"height_limit": Color("8a6bbf"), "high_rise": Color("c0503a"), "tod": Color("2b8fb0"), "financial": Color("4d5fc4"), "green_belt": Color("3f9a55"),
+		"office_park": Color("6f73a8"), "industrial": Color("8f8571"), "main_street": Color("d08a2c"), "historic": Color("9a6b4a"), "low_density": Color("c9a24a"), "parking_cap": Color("5b8a8a"), "affordable": Color("b0607a")}
+	for policy in region.growth_policies:
+		var outline: PackedVector2Array = _screen_polyline(policy.polygon)
+		if outline.size() < 3:
+			continue
+		var box := Rect2(outline[0], Vector2.ZERO)
+		for point in outline:
+			box = box.expand(point)
+		if not box.intersects(Rect2(Vector2.ZERO, size)):
+			continue
+		var color: Color = colors.get(policy.kind, Color("666666"))
+		if not Geometry2D.triangulate_polygon(outline).is_empty():
+			pen.draw_colored_polygon(outline, Color(color, 0.10))
+		var closed := outline.duplicate()
+		closed.append(outline[0])
+		pen.draw_polyline(closed, Color(color, 0.85), 2.0, true)
+		if box.size.x > 60.0:
+			var name: String = preload("res://scripts/simulation/growth_policies.gd").KINDS[policy.kind].name
+			pen.draw_string(font, Vector2(box.get_center().x - 60.0, box.position.y + 16.0), name, HORIZONTAL_ALIGNMENT_CENTER, 120.0, 12, color.darkened(0.3))
 
 
 ## Each stop's walking reach (transit info view), drawn live: a handful of circles.
@@ -3315,6 +3462,7 @@ func _zoom_at(screen_position: Vector2, factor: float) -> void:
 
 func _gui_input(event: InputEvent) -> void:
 	if _park_input(event): return
+	if _district_input(event): return
 	if event is InputEventMagnifyGesture:
 		_zoom_at(event.position, event.factor)
 		accept_event()
@@ -3353,6 +3501,12 @@ func _gui_input(event: InputEvent) -> void:
 					pointer_double_clicked = false
 					accept_event()
 					return
+				if pointer_down and not pointer_dragged and _drawing_roads():
+					road_draw_clicked.emit(_screen_to_world(mouse_button.position))
+					pointer_down = false
+					pointer_double_clicked = false
+					accept_event()
+					return
 				if pointer_down and not pointer_dragged:
 					if pointer_double_clicked and area_resolver.is_valid() and (map_mode != "Roads" or road_tool == "Inspect"):
 						var activated: int = area_resolver.call(_screen_to_world(mouse_button.position))
@@ -3362,6 +3516,11 @@ func _gui_input(event: InputEvent) -> void:
 							pointer_double_clicked = false
 							accept_event()
 							return
+					if policy_placing and map_mode == "Zoning":
+						policy_point_clicked.emit(_screen_to_world(mouse_button.position))
+						pointer_down = false
+						accept_event()
+						return
 					var clicked_label: int = _hit_jurisdiction_label(mouse_button.position)
 					if clicked_label >= 0:
 						jurisdiction_selected.emit(clicked_label)
@@ -3401,10 +3560,7 @@ func _gui_input(event: InputEvent) -> void:
 							if road_area_id >= 0:
 								jurisdiction_selected.emit(road_area_id)
 							else:
-								if pointer_double_clicked and road_tool in ["Arterial", "Highway"]:
-									road_empty_double_clicked.emit(_screen_to_world(mouse_button.position))
-								else:
-									road_empty_clicked.emit(_screen_to_world(mouse_button.position))
+								road_empty_clicked.emit(_screen_to_world(mouse_button.position))
 					else:
 						var neighborhood_id: int = _hit_test(mouse_button.position)
 						if neighborhood_id >= 0:
@@ -3456,8 +3612,11 @@ func _gui_input(event: InputEvent) -> void:
 			if new_hover != hovered_id:
 				hovered_id = new_hover
 				refresh_dynamic()
-			elif preview_start_node >= 0 or preview_start_position.is_finite() or planning_preview_start.is_finite():
+			elif _drawing_roads() and region != null:
+				road_draw.hover(region, hover_world_position, road_snap_tolerance_km())
 				refresh_dynamic()
+			elif map_mode == "Roads" and road_tool != "Inspect" and region != null:
+				refresh_dynamic() # junction hints follow the cursor
 
 
 func _hit_road_node(screen_position: Vector2) -> int:
@@ -3895,3 +4054,39 @@ func _draw_park_selection(pen) -> void:
 		pen.draw_colored_polygon(polygon,Color("69bd89",.6))
 		polygon.append(polygon[0])
 		pen.draw_polyline(polygon,Color("24865e"),2.0,true)
+
+
+func set_district_placing(template_id:String) -> void:
+	district_placing=template_id
+	district_ghost.clear()
+	refresh_dynamic()
+
+## Left click places, right click turns; dragging with the middle button pans.
+func _district_input(event:InputEvent) -> bool:
+	if map_mode!="Zoning" or district_placing.is_empty(): return false
+	if event is InputEventMouseMotion:
+		if event.button_mask&MOUSE_BUTTON_MASK_MIDDLE or event.button_mask&MOUSE_BUTTON_MASK_LEFT:
+			return false
+		district_hovered.emit(_screen_to_world(event.position))
+		return false
+	if event is InputEventMouseButton and event.pressed:
+		if event.button_index==MOUSE_BUTTON_RIGHT:
+			district_turned.emit(); accept_event(); return true
+	if event is InputEventMouseButton and not event.pressed and event.button_index==MOUSE_BUTTON_LEFT and pointer_down and not pointer_dragged:
+		pointer_down=false
+		district_clicked.emit(_screen_to_world(event.position))
+		accept_event(); return true
+	return false
+
+func _draw_district_ghost(pen) -> void:
+	if district_placing.is_empty() or district_ghost.is_empty(): return
+	var ok:bool=district_ghost.get("ok",false)
+	var outline:=_screen_polyline(district_ghost.polygon)
+	var tint:Color=Color("6fb7d6",.28)
+	if district_ghost.has("fill"):
+		tint={"Park":Color("6fbf86",.45),"Plaza":Color("d9c39a",.55),"Parking":Color("9aa3a8",.55)}.get(district_ghost.fill,tint)
+	pen.draw_colored_polygon(outline,tint if ok else Color("e07a6a",.28))
+	for street in district_ghost.get("streets",[]):
+		pen.draw_polyline(_screen_polyline(street),Color("f4f1e8",.85),1.5,true)
+	outline.append(outline[0])
+	pen.draw_polyline(outline,Color("1f6f95") if ok else Color("a33a2c"),2.5,true)

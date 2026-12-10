@@ -46,12 +46,23 @@ func copy():
 	return result
 
 
+## Construction phases: growth steps (scripts/simulation/growth_steps.gd).
+func phase_count() -> int:
+	return phase_costs.size()
+
+
 func total_cost() -> int:
-	return phase_costs[0] + phase_costs[1] + phase_costs[2]
+	var total := 0
+	for cost in phase_costs:
+		total += cost
+	return total
 
 
 func total_upkeep() -> float:
-	return phase_upkeep[0] + phase_upkeep[1] + phase_upkeep[2]
+	var total := 0.0
+	for upkeep in phase_upkeep:
+		total += upkeep
+	return total
 
 
 func local_upkeep(completed_phase: int, capacity_multiplier: float = 1.0) -> float:

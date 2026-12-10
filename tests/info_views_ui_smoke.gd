@@ -31,10 +31,8 @@ func _run() -> void:
 	_check(not main.map_view.info_overlay.is_empty() and main.map_view.info_overlay.fills.size() > 0, "the State view colours its regions (%d)" % main.map_view.info_overlay.get("fills", []).size())
 	_check(main.hud.info_legend.get_parent().visible and main.hud.info_buttons[InfoViews.COMMUTE].button_pressed, "the legend shows and the Commute button is lit")
 
-	var city_id: int = TransitLineSmoke.busiest_city(region)
+	var city_id: int = region.start_city_id # the player's town, where a new game opens
 	var city_area: int = region.city_jurisdiction_ids[city_id]
-	main._navigate_to(levels.ancestor_of_kind(city_area, "Region"))
-	await _settle()
 	main._navigate_to(city_area)
 	await _settle()
 	var fills: Array = main.map_view.info_overlay.get("fills", [])

@@ -44,6 +44,12 @@ static func junction_station(junctions: Array[Dictionary], node_id: int) -> floa
 	return -1.0
 
 
+## Lanes each way a new road of the class gets: highways and arterials two,
+## collectors and local streets one.
+static func default_lanes(link_class: String) -> int:
+	return 2 if link_class in [HIGHWAY, ARTERIAL] else 1
+
+
 static func construction_cost(link_class: String) -> float:
 	return CONSTRUCTION_COSTS.get(link_class, 600000.0)
 

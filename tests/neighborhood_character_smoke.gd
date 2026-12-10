@@ -29,27 +29,6 @@ func _run() -> void:
 		courtyard_buildings += parcel["buildings"].size()
 	_check(courtyard_buildings > courtyard.size(), "courtyard parcels must form several wings around open space")
 	_check(ParcelGeometry.parcels(block, "Residential", 1, Character.COURTYARD) == courtyard, "parcel geometry must be deterministic")
-	var region = Setup.build(42, 32, 0.1)["region"]
-	var candidate_id := -1
-	for candidate in region.development_candidates:
-		if int(candidate["neighborhood_id"]) < 0 and int(candidate["frontage_link_id"]) >= 0:
-			candidate_id = candidate["id"]
-			break
-	_check(candidate_id >= 0, "a road-frontage district must be available")
-	if candidate_id >= 0:
-		var key: String = region.development_candidates[candidate_id]["key"]
-		_check(Planner.set_candidate_character(region, candidate_id, Character.COURTYARD), "character override should be selectable")
-		Planner.refresh_candidates(region)
-		_check(region.development_candidate_keys.has(key), "character override district should survive a refresh")
-		if region.development_candidate_keys.has(key):
-			candidate_id = region.development_candidate_keys[key]
-			_check(region.development_candidates[candidate_id]["character_profile"] == Character.COURTYARD, "character override must survive candidate refresh")
-			var approval: Dictionary = Planner.set_approval(region, candidate_id, true)
-			_check(approval.get("ok", false), "character district should approve")
-			if approval.get("ok", false):
-				var neighborhood_id: int = region.development_candidates[candidate_id]["neighborhood_id"]
-				_check(region.neighborhoods[neighborhood_id].character_profile == Character.COURTYARD, "approved layout must retain the chosen character")
-				_check(Snapshot.copy_region(region).neighborhoods[neighborhood_id].character_profile == Character.COURTYARD, "worker snapshots must retain the chosen character")
 	if errors.is_empty():
 		print("Neighborhood character and parcel smoke checks passed.")
 	else:

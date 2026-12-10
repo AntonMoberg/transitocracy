@@ -18,7 +18,7 @@ func _run() -> void:
 	_check(main.main_menu.visible and main.region == null, "startup shows the main menu")
 	_check(not main.main_menu.continue_button.visible, "Continue is hidden before a state exists")
 	await _capture("main_menu")
-	main.map_size_selector.select(0)
+	main.large_scale_simulation = false
 	main.seed_input.value = 1729
 	main.main_menu.start_button.pressed.emit()
 	while main.generation_start_pending or main.generation_thread != null or main.generation_render_pending:

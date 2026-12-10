@@ -80,7 +80,9 @@ static func masks_for(region,layout,road_index:Dictionary={}) -> Array:
 		masks.append_array(Section.exclusion(path,layout.classes[edge_id]))
 	for reservation in region.road_reservations:
 		if reservation.bounds.intersects(extent):
-			for mask in reservation.get("clearance_masks",reservation.masks):
+			# The road's land (wide enough for its most lanes), not the
+			# building-site clearance used when a new road is cut through.
+			for mask in reservation.masks:
 				var bounds:=Geography._bounds(mask)
 				if not bounds.intersects(extent): continue
 				# A reservation may describe hundreds of kilometres of road.
@@ -99,18 +101,57 @@ static func zone_for(block:Dictionary,shares:Dictionary) -> String:
 		if choice<0: return zone
 	return "Residential"
 
-static func template(zone:String,density:int,character:String) -> Dictionary:
-	var kind:="Row house"
-	var floors:int=2 if density<2 else 4
-	var days:=7
-	if character=="Garden": kind="Detached house"; floors=1 if density==0 else 2
-	if density==2: kind="Apartment"; floors=4; days=14
-	if character=="Courtyard": kind="Courtyard apartment"; floors=[3,5,8][density]; days=21
-	if zone=="Commercial": kind="Shop"; floors=[1,2,3][density]; days=14
-	if zone=="Mixed": kind="Mixed use"; floors=[2,3,5][density]; days=14
-	if zone=="Office": kind="Office"; floors=[2,4,8][density]; days=30
-	if zone=="Industry": kind="Industry"; floors=1 if density<2 else 2; days=30
-	return {"type":kind,"floors":floors,"days":days}
+## Building levels (docs/organic_growth_plan.md §3.4, G3): a lot keeps its
+## footprint and grows taller as its land gets more valuable.
+const MAX_LEVEL:={"Residential":4,"Commercial":2,"Mixed":4,"Office":3,"Industry":1}
+## Land value (0–100, for the lot's use) a lot needs to reach each level.
+const LEVEL_VALUE:=[0.0,22.0,38.0,52.0,66.0]
+## Days a building stands before it can be rebuilt one level up.
+const MIN_AGE_DAYS:=60
+## Districts look at their lots for upgrades once every this many days.
+const DENSIFY_EVERY_DAYS:=7
+
+## What stands on a lot of a use at a level, in a district's character.
+static func template(zone:String,level:int,character:String) -> Dictionary:
+	level=clampi(level,0,MAX_LEVEL.get(zone,1))
+	match zone:
+		"Commercial":
+			return {"type":["Kiosk","Shop row","Shopping street"][level],"floors":[1,2,3][level],"days":14,"level":level}
+		"Mixed":
+			level=maxi(1,level)
+			return {"type":"Mixed use","floors":[2,2,3,5,8][level],"days":[14,14,14,21,30][level],"level":level}
+		"Office":
+			level=maxi(1,level)
+			return {"type":["Office","Office","Office block","Office tower"][level],"floors":[2,2,4,10][level],"days":[30,30,30,45][level],"level":level}
+		"Industry":
+			return {"type":"Industry","floors":[1,2][level],"days":30,"level":level}
+	var kinds:=["Detached house","Row house","Apartment","Mid-rise","Tower"]
+	var floors:=[1,2,4,7,14]
+	if character=="Garden" and level==1: kinds[1]="Detached house"
+	if character=="Courtyard": kinds[2]="Courtyard apartment"; floors[2]=5; kinds[3]="Courtyard apartment"; floors[3]=8
+	return {"type":kinds[level],"floors":floors[level],"days":[7,7,14,21,45][level],"level":level}
+
+## The level new lots start at: the district's starting density (set by the
+## town from land value, not by the player) in its character.
+static func start_level(zone:String,density:int,character:String) -> int:
+	match zone:
+		"Residential":
+			if character=="Garden": return 2 if density==2 else density
+			if character=="Courtyard": return [2,2,3][density]
+			return [1,1,2][density]
+		"Commercial": return density
+		"Mixed","Office": return density+1
+		"Industry": return 1 if density==2 else 0
+	return density
+
+## Homes and jobs of a building of a template on a footprint area (m²).
+static func capacity_for(zone:String,spec:Dictionary,area:float) -> Vector2i:
+	var residential_floors:int=spec.floors-(1 if zone=="Mixed" else 0)
+	var homes:=0
+	if zone in ["Residential","Mixed"]: homes=1 if spec.type in ["Row house","Detached house"] else maxi(2,floori(area*residential_floors*.8/80.0))
+	var jobs:=0
+	if zone!="Residential": jobs=floori(area*(1 if zone=="Mixed" else spec.floors)*.8/({"Office":15.0,"Industry":50.0}.get(zone,20.0)))
+	return Vector2i(homes,jobs)
 
 static func generate(n,terrain=null,masks:Array=[],shares:Dictionary={},densities:Dictionary={},timings:Dictionary={}) -> Array[Dictionary]:
 	var parcels_us:=0
@@ -148,7 +189,7 @@ static func generate(n,terrain=null,masks:Array=[],shares:Dictionary={},densitie
 			nearby_bounds.append(mask_bounds[mask_id])
 		var zone:=zone_for(block,shares)
 		var density:int=densities[zone]
-		var spec:=template(zone,density,n.character_profile)
+		var spec:=template(zone,start_level(zone,density,n.character_profile),n.character_profile)
 		var part_started:=Time.get_ticks_usec()
 		var parcels:=Parcels.parcels(block,zone,density,n.character_profile,terrain)
 		parcels_us+=Time.get_ticks_usec()-part_started
@@ -182,11 +223,9 @@ static func generate(n,terrain=null,masks:Array=[],shares:Dictionary={},densitie
 			part_started=Time.get_ticks_usec()
 			var area:=0.0
 			for piece in pieces: area+=Geography.polygon_area(piece)*1000000.0
-			var residential_floors:int=spec.floors-(1 if zone=="Mixed" else 0)
-			var homes:=0
-			if zone in ["Residential","Mixed"]: homes=1 if spec.type in ["Row house","Detached house"] else floori(area*residential_floors*.8/80.0)
-			var jobs:=0
-			if zone!="Residential": jobs=floori(area*(1 if zone=="Mixed" else spec.floors)*.8/({"Office":15.0,"Industry":50.0}.get(zone,20.0)))
+			var capacity:=capacity_for(zone,spec,area)
+			var homes:int=capacity.x
+			var jobs:int=capacity.y
 			if homes+jobs==0: continue
 			var identity:="%d:%d:%d" % [n.id,int(block.seed),hash(parcel.polygon)]
 			var phase:int=block.phase
@@ -197,8 +236,9 @@ static func generate(n,terrain=null,masks:Array=[],shares:Dictionary={},densitie
 					var distance:float=center.distance_squared_to(Geometry2D.get_closest_point_to_segment(center,edge.points[i-1],edge.points[i]))
 					if distance<nearest:
 						nearest=distance
-						phase=edge.phase
-			result.append({"id":identity,"block_id":block_id,"parcel":parcel.polygon,"footprints":pieces,"type":spec.type,"zone":zone,"floors":spec.floors,"housing":homes,"jobs":jobs,"occupied_homes":0,"occupied_jobs":0,"phase":phase,"days":spec.days,"state":"Planned","completion_day":-1})
+						# Built when both its block and the street it faces are open.
+						phase=maxi(int(block.phase),edge.phase)
+			result.append({"id":identity,"block_id":block_id,"parcel":parcel.polygon,"apron":parcel.get("apron",[]),"footprints":pieces,"type":spec.type,"zone":zone,"level":spec.level,"built_day":-1,"floors":spec.floors,"housing":homes,"jobs":jobs,"occupied_homes":0,"occupied_jobs":0,"phase":phase,"days":spec.days,"state":"Planned","completion_day":-1})
 			frontage_us+=Time.get_ticks_usec()-part_started
 	timings["parcels"]=parcels_us
 	timings["clearance"]=clearance_us
@@ -338,33 +378,166 @@ static func allocate_occupancy(n) -> void:
 		homes-=h; jobs-=j
 	if changed: n.building_occupancy_revision+=1
 
-static func advance_day(region,n,connected:bool) -> void:
+## Whether the district has planned buildings on streets that are open.
+static func has_open_plans(n) -> bool:
+	if n.development_plan==null: return false
+	for b in n.buildings:
+		if b.state=="Planned" and b.phase<=n.development_plan.completed_phase: return true
+	return false
+
+## Finishes buildings due today and starts planned ones on open streets, up
+## to the district's share of its town's growth budget (capacity units: a
+## home or two jobs; at least one building a day while there is budget).
+static func advance_day(region,n,connected:bool,allowance:float=0.0) -> void:
 	var changed:=false
 	for b in n.buildings:
 		if b.state=="Constructing" and b.completion_day<=region.current_day_key:
-			b.state="Complete"; changed=true
+			b.state="Complete"; b.built_day=region.current_day_key; changed=true
+		elif b.has("upgrade_day") and int(b.upgrade_day)<=region.current_day_key:
+			_finish_upgrade(n,b); changed=true
 	if changed:
 		n.building_geometry_revision+=1
 		refresh_capacity(n)
-	if not connected or not n.development_approved: return
-	var serviced_h:=0
-	var serviced_j:=0
-	var committed_h:=0
-	var committed_j:=0
-	for b in n.buildings:
-		if b.phase>n.development_plan.completed_phase: continue
-		serviced_h+=b.housing; serviced_j+=b.jobs
-		if b.state!="Planned": committed_h+=b.housing; committed_j+=b.jobs
-	var factor:float=(.02+.98*exp(-n.position_km.distance_to(region.cities[n.city_id].center_km)/12.0))*clampf(n.desirability/58.0,.3,1.0)
-	var desired_h:int=ceili((n.households+serviced_h*.01*factor*14)/.85)
-	var desired_j:int=ceili((n.jobs+serviced_j*.01*factor*14)/.80)
+	if not connected or not n.development_approved or allowance<=0.0: return
 	var funded:float=minf(1.0,n.development_plan.installed_multiplier/maxf(1.0,n.development_plan.capacity_multiplier))
-	desired_h=mini(desired_h,ceili(serviced_h*funded))
-	desired_j=mini(desired_j,ceili(serviced_j*funded))
+	if funded<1.0: allowance*=funded
+	# Earlier steps first: the front fills in behind itself.
+	var ready:Array=[]
+	var Policies=preload("res://scripts/simulation/growth_policies.gd")
+	var any_policy:bool=not region.growth_policies.is_empty()
 	for b in n.buildings:
-		if b.state!="Planned" or b.phase>n.development_plan.completed_phase: continue
-		if (b.housing==0 or committed_h>=desired_h) and (b.jobs==0 or committed_j>=desired_j): continue
+		if b.state=="Planned" and b.phase<=n.development_plan.completed_phase:
+			# A green belt (G5) keeps planned lots empty.
+			if any_policy and Policies.has_flag(Policies.at(region,Geography._bounds(b.parcel).get_center()),"no_growth"): continue
+			ready.append(b)
+	ready.sort_custom(func(x,y): return int(x.phase)<int(y.phase))
+	var spent:=0.0
+	for b in ready:
+		if spent>=allowance: break
 		b.state="Constructing"
 		b.completion_day=region.current_day_key+b.days
-		committed_h+=b.housing; committed_j+=b.jobs
+		spent+=float(b.housing)+float(b.jobs)*0.5
 		n.building_geometry_revision+=1
+
+## Share of the buildings on open streets that are started or done: the next
+## growth step opens when most of the current ones are taken.
+static func committed_share(n) -> float:
+	var total:=0
+	var committed:=0
+	for b in n.buildings:
+		if b.phase>n.development_plan.completed_phase: continue
+		total+=1
+		if b.state!="Planned": committed+=1
+	return 1.0 if total==0 else float(committed)/float(total)
+
+## After a district's unopened steps are re-ranked (GrowthSteps.rerank):
+## planned buildings take the step of their block and the street they face.
+static func refresh_planned_phases(n) -> void:
+	var layout=n.street_layout
+	if layout==null: return
+	var frontage_edges:Array=[]
+	var edge_bounds:Array[Rect2]=[]
+	for edge_id in range(layout.edges.size()):
+		if layout.closed_edges.has(edge_id) or layout.grade_separated_edges.has(edge_id): continue
+		var edge:Vector2=layout.edges[edge_id]
+		var path:PackedVector2Array=layout.edge_paths.get(edge_id,PackedVector2Array([layout.nodes[int(edge.x)],layout.nodes[int(edge.y)]]))
+		frontage_edges.append({"points":path,"phase":layout.phases[edge_id]})
+		edge_bounds.append(Geography._bounds(path).grow(.05))
+	var edge_index:=BoundsIndex.new(edge_bounds)
+	for b in n.buildings:
+		if b.state!="Planned" or int(b.block_id)<0 or int(b.block_id)>=layout.blocks.size() or b.footprints.is_empty(): continue
+		var block:Dictionary=layout.blocks[b.block_id]
+		var phase:int=int(block.phase)
+		var nearest:=INF
+		var center:=Geography._bounds(b.footprints[0]).get_center()
+		for edge_id in edge_index.query(Rect2(center,Vector2.ZERO).grow(.001)):
+			var edge:Dictionary=frontage_edges[edge_id]
+			for i in range(1,edge.points.size()):
+				var distance:float=center.distance_squared_to(Geometry2D.get_closest_point_to_segment(center,edge.points[i-1],edge.points[i]))
+				if distance<nearest:
+					nearest=distance
+					phase=maxi(int(block.phase),edge.phase)
+		b.phase=phase
+
+
+## Lots that densify (G3): every DENSIFY_EVERY_DAYS days a built district
+## looks for lots whose land is now worth a level more and rebuilds the best
+## of them one level up, as far as `allowance` (capacity units) allows. Lots
+## along busy streets slowly turn from homes to mixed use, and quiet
+## industry turns to homes. Returns the capacity units started.
+static func densify(region,n,allowance:float) -> float:
+	if allowance<=0.0 or n.street_layout==null or n.building_model_version<=0: return 0.0
+	if (region.current_day_key+n.id)%DENSIFY_EVERY_DAYS!=0: return 0.0
+	var LandValue=preload("res://scripts/simulation/land_value.gd")
+	if LandValue.field(region,n.city_id).is_empty(): return 0.0
+	var Policies=preload("res://scripts/simulation/growth_policies.gd")
+	var default_cap:int=Policies.default_cap(region,n.city_id)
+	var any_policy:bool=not region.growth_policies.is_empty()
+	var options:Array=[]
+	for b in n.buildings:
+		if b.state!="Complete" or b.has("upgrade_day"): continue
+		if int(b.get("built_day",-1))>=0 and region.current_day_key-int(b.built_day)<MIN_AGE_DAYS: continue
+		var center:=Geography._bounds(b.parcel).get_center()
+		var factors:Dictionary=LandValue.sample(region,n.city_id,center)
+		if factors.is_empty(): continue
+		var zone:String=b.zone
+		var level:int=int(b.get("level",1))
+		# Policies (G5) cap, freeze or steer what is rebuilt here.
+		var here:Array=Policies.at(region,center) if any_policy else []
+		if Policies.has_flag(here,"freeze"): continue
+		var cap:int=Policies.level_cap(here,default_cap)
+		var shift:float=Policies.threshold(here)
+		# Change of use first: homes on a busy street become shops below
+		# flats; a quiet industrial lot becomes flats.
+		var homes_value:float=LandValue.value(factors,"Residential")
+		var shops_value:float=LandValue.value(factors,"Commercial")
+		if not Policies.has_flag(here,"keep_use"):
+			var main_street:bool=Policies.has_flag(here,"mixed")
+			if zone=="Residential" and cap>=2 and shops_value>=(42.0 if main_street else 55.0) and shops_value>homes_value+(2.0 if main_street else 12.0):
+				options.append([shops_value-homes_value+(20.0 if main_street else 0.0),b,"Mixed",clampi(level,2,cap)])
+				continue
+			if zone=="Industry" and LandValue.value(factors,"Industry")<30.0 and homes_value>=45.0:
+				options.append([homes_value-30.0,b,"Residential",mini(2,cap)])
+				continue
+		var next:int=level+1
+		if next>mini(cap,MAX_LEVEL.get(zone,1)) or next>=LEVEL_VALUE.size(): continue
+		var worth:float=LandValue.value(factors,zone)
+		if worth<LEVEL_VALUE[next]+shift: continue
+		options.append([worth-LEVEL_VALUE[next]-shift,b,zone,next])
+	options.sort_custom(func(x,y): return x[0]>y[0])
+	var spent:=0.0
+	for option in options:
+		if spent>=allowance: break
+		var b:Dictionary=option[1]
+		var zone:String=option[2]
+		var spec:=template(zone,int(option[3]),n.character_profile)
+		var footprints:Array=_upgraded_footprints(b,spec)
+		var area:=0.0
+		for polygon in footprints: area+=Geography.polygon_area(polygon)*1000000.0
+		var capacity:=capacity_for(zone,spec,area)
+		var added:float=maxf(1.0,float(capacity.x-b.housing)+float(capacity.y-b.jobs)*0.5)
+		b["upgrade_day"]=region.current_day_key+int(spec.days)
+		b["upgrade"]={"zone":zone,"level":spec.level,"type":spec.type,"floors":spec.floors,"footprints":footprints,"housing":capacity.x,"jobs":capacity.y}
+		spent+=added
+	return spent
+
+## From houses to flats the building fills more of its lot.
+static func _upgraded_footprints(b:Dictionary,spec:Dictionary) -> Array:
+	if int(spec.level)<2 or int(b.get("level",1))>=2: return b.footprints
+	var built:=0.0
+	for polygon in b.footprints: built+=Geography.polygon_area(polygon)
+	for inset in Geometry2D.offset_polygon(b.parcel,-0.003,Geometry2D.JOIN_MITER):
+		if Geometry2D.is_polygon_clockwise(inset): continue
+		var area:float=Geography.polygon_area(inset)
+		# Only where the old building already used much of the lot: a lot cut
+		# by road clearance keeps its footprint.
+		if area>built and built>=area*0.4: return [inset]
+	return b.footprints
+
+static func _finish_upgrade(n,b:Dictionary) -> void:
+	var upgrade:Dictionary=b.upgrade
+	b.zone=upgrade.zone; b.level=upgrade.level; b.type=upgrade.type; b.floors=upgrade.floors
+	b.footprints=upgrade.footprints; b.housing=upgrade.housing; b.jobs=upgrade.jobs
+	b.built_day=int(b.upgrade_day)
+	b.erase("upgrade"); b.erase("upgrade_day")
+	n.building_geometry_revision+=1

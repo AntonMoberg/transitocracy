@@ -15,12 +15,17 @@ static func reserved(region,link_id:int) -> bool:
 		if project.build_plan.get("dependencies",{}).has(link_id): return true
 	return false
 
+## Roads a drawn road may join: the player's and country roads, and the
+## collectors of districts (their local streets stay the district's own).
+static func joinable(link) -> bool:
+	return link.managed_neighborhood_id<0 or link.road_class==Roads.COLLECTOR
+
 static func endpoint(region,node_id:int,point:Vector2,road_class:String) -> Dictionary:
 	if node_id>=0 and node_id<region.road_nodes.size():
 		return {"node":node_id,"point":region.road_nodes[node_id].position_km}
 	var best:Dictionary={}
 	for link in region.road_links:
-		if link.managed_neighborhood_id>=0: continue
+		if not joinable(link): continue
 		var near:=Topology.project(link.points,point)
 		if near.distance>0.05 or Topology.structured(link,near.point): continue
 		if best.is_empty() or near.distance<best.distance:
@@ -59,7 +64,7 @@ static func _pack(link) -> Dictionary:
 	return data
 
 static func preview(source,request:Dictionary,single:Callable,crossings_for_route:Callable) -> Dictionary:
-	var region=Snapshot.copy_region(source)
+	var region=Snapshot.copy_roads(source)
 	var road_class:String=request.road_class
 	var first:Dictionary=endpoint(region,request.from,request.get("start_position",Vector2.INF),road_class)
 	var last:Dictionary=endpoint(region,request.to,request.end_position,road_class)
@@ -71,7 +76,9 @@ static func preview(source,request:Dictionary,single:Callable,crossings_for_rout
 		return {"ok":false,"reason":"Choose two different road nodes."}
 	var from:int=_prepare(region,first)
 	var to:int=_prepare(region,last)
-	for id in [from,to]:
+	# Roads may continue from a road still under construction (drawing in one
+	# go); highways still wait, since their interchanges need open approaches.
+	for id in ([from,to] if road_class==Roads.HIGHWAY else []):
 		for project in source.road_projects:
 			if id in [project.from_node_id,project.to_node_id] and Topology.node_approaches(source,id).is_empty():
 				return {"ok":false,"reason":"Wait for this road to open before extending its endpoint."}

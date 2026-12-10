@@ -231,10 +231,22 @@ static func install(region, neighborhood, ensure_node: Callable) -> void:
 		region.city_border_seams[key] = link.id
 	for seam in layout.border_seams:
 		var anchor: int = int(seam["anchor"])
-		if anchor < 0 or not plan.core_node_ids.has(anchor):
+		if anchor < 0:
 			continue
-		var first: int = plan.core_node_ids[anchor]
 		var middle: Vector2 = (seam["from"] + seam["to"]) * 0.5
+		if not plan.core_node_ids.has(anchor):
+			# Water clipping can rebuild the core paths after planning; join
+			# the seam to the nearest collector junction that was built.
+			anchor = -1
+			var nearest := 0.48
+			for local_id in plan.core_node_ids:
+				var distance: float = layout.nodes[int(local_id)].distance_to(middle)
+				if distance < nearest:
+					nearest = distance
+					anchor = int(local_id)
+			if anchor < 0:
+				continue
+		var first: int = plan.core_node_ids[anchor]
 		var last: int = ensure_node.call(middle, neighborhood.city_id)
 		if first == last or Spatial.cache(region)["pairs"].has(Spatial.pair_key(first, last, Roads.COLLECTOR)):
 			continue

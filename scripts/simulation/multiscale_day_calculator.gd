@@ -3,6 +3,7 @@ extends RefCounted
 const RoadPlanner = preload("res://scripts/simulation/road_planner.gd")
 const DevelopmentPlanner = preload("res://scripts/simulation/development_planner.gd")
 const DevelopmentBudget = preload("res://scripts/simulation/development_budget.gd")
+const GrowthDirector = preload("res://scripts/simulation/growth_director.gd")
 const AccessibilityCalculator = preload("res://scripts/simulation/accessibility_calculator.gd")
 const NeighborhoodDynamics = preload("res://scripts/simulation/neighborhood_dynamics.gd")
 const RoadTrafficCalculator = preload("res://scripts/simulation/road_traffic_calculator.gd")
@@ -24,11 +25,13 @@ static func advance_day(region, day_key: int, previous_flow, previous_state) -> 
 	var project_roads_changed: bool = RoadPlanner.advance_day(region, day_key)
 	var changed_city_ids: Array[int] = []
 	var roads_changed: bool = DevelopmentBudget.advance_day(region, day_key, changed_city_ids) or project_roads_changed
+	roads_changed = GrowthDirector.advance_day(region, day_key, changed_city_ids) or roads_changed
 	if roads_changed:
 		var refresh_city_ids: Array[int] = []
 		if not project_roads_changed:
 			refresh_city_ids = changed_city_ids
 		DevelopmentPlanner.refresh_candidates(region, refresh_city_ids)
+		preload("res://scripts/simulation/development_areas.gd").pending_road_plots(region) # for the map
 		region.city_od_candidates.clear()
 		AccessibilityCalculator.recalculate(region)
 	elif previous_flow != null and previous_state != null:

@@ -13,7 +13,6 @@ const GameHUD = preload("res://scripts/ui/game_hud.gd")
 const FlowTimeline = preload("res://scripts/ui/flow_timeline.gd")
 const RoadNetworkGenerator = preload("res://scripts/simulation/road_network_generator.gd")
 const RoadPlanner = preload("res://scripts/simulation/road_planner.gd")
-const RoadPreviewJob = preload("res://scripts/simulation/road_preview_job.gd")
 const RoadGraph = preload("res://scripts/simulation/road_graph.gd")
 const RoadLinkData = preload("res://scripts/simulation/road_link_data.gd")
 const RegionSnapshot = preload("res://scripts/simulation/region_snapshot.gd")
@@ -25,11 +24,21 @@ const CompactHourPrecompute = preload("res://scripts/simulation/compact_hour_pre
 const RegionSetup = preload("res://scripts/simulation/region_setup.gd")
 const RoadRebuild = preload("res://scripts/simulation/road_rebuild.gd")
 const DevelopmentPlanner = preload("res://scripts/simulation/development_planner.gd")
+const DistrictTemplates = preload("res://scripts/simulation/district_templates.gd")
+const GapFill = preload("res://scripts/simulation/gap_fill.gd")
+## Fill colours for the shape bar's gap tools.
+const FILL_TINTS := {"Park": Color("a9d9b5"), "Plaza": Color("e8dcc6"), "Parking": Color("c7ccd0")}
+const GrowthDirector = preload("res://scripts/simulation/growth_director.gd")
+const LandValue = preload("res://scripts/simulation/land_value.gd")
+const GrowthPolicies = preload("res://scripts/simulation/growth_policies.gd")
+const JunctionTypes = preload("res://scripts/simulation/junction_types.gd")
 const DevelopmentBudget = preload("res://scripts/simulation/development_budget.gd")
-const DevelopmentControls = preload("res://scripts/ui/development_controls.gd")
 const RoadTrafficSummary = preload("res://scripts/simulation/road_traffic_summary.gd")
 const RoadRouteBuilder = preload("res://scripts/simulation/road_route_builder.gd")
+const RoadDrawTool = preload("res://scripts/simulation/road_draw_tool.gd")
+const CityUnlocks = preload("res://scripts/world/city_unlocks.gd")
 const MainMenu = preload("res://scripts/ui/main_menu.gd")
+const SaveGame = preload("res://scripts/game/save_game.gd")
 const SpeedControls = preload("res://scripts/ui/speed_controls.gd")
 const LevelStack = preload("res://scripts/levels/level_stack.gd")
 const Breadcrumb = preload("res://scripts/ui/breadcrumb.gd")
@@ -46,13 +55,13 @@ const ModeChoice = preload("res://scripts/simulation/mode_choice.gd")
 const TransitTool = preload("res://scripts/game/transit_tool.gd")
 const CityView3D = preload("res://scripts/ui/city_view_3d.gd")
 const TransitNetwork = preload("res://scripts/simulation/transit_network.gd")
-## Toolbar sections and road/planning tool indices offered at each level.
-## Tools: 1 Arterial, 2 Highway, 3 Growth corridor, 4 Rail corridor, 5 Station site,
-## 6 Junction, 7 Interchange, 8 Widen, 9 Demolish.
+## Toolbar sections and road tool indices offered at each level.
+## Tools: 1 Collector, 2 Arterial, 3 Highway, 4 Junction, 5 Interchange,
+## 6 Widen, 7 Demolish.
 const LEVEL_TOOLS = {
 	"State": [["Map", "Statistics"], []],
-	"Region": [["Roads", "Planning", "Map", "Statistics"], [1, 2, 3, 4, 5, 6, 7, 8, 9]],
-	"City": [["Roads", "Transit", "Zoning", "Planning", "Map", "Statistics"], [1, 3, 5, 6, 8, 9]],
+	"Region": [["Roads", "Map", "Statistics"], [1, 2, 3, 4, 5, 6, 7]],
+	"City": [["Roads", "Transit", "Zoning", "Map", "Statistics"], [1, 2, 4, 6, 7]],
 }
 ## Game speeds as (simulation mode, pace index). The mode is chosen for the player.
 const SPEED_PRESETS = [[MultiScaleTraffic.MINUTE, 1], [MultiScaleTraffic.HOUR, 0], [MultiScaleTraffic.DAY, 0]]
@@ -130,8 +139,10 @@ var world_info_label: Label
 var menu_resume_playing := false
 var seed_input: SpinBox
 var seed_generate_button: Button
+## The game simulates flows between towns compactly (scales to many towns);
+## tests may switch to the detailed simulation.
+var large_scale_simulation := true
 var generation_rng := RandomNumberGenerator.new()
-var map_size_selector: OptionButton
 var generate_button: Button
 var generation_progress
 var generation_overlay
@@ -149,10 +160,17 @@ var park_preview_serial:=0
 var park_status:Label
 var park_apply:Button
 var park_tool_selector:OptionButton
-var development_prepared: Dictionary = {}
-var development_preparation_request: Dictionary = {}
-var development_waiting_approval: Dictionary = {}
-var approving_keys: Dictionary = {}
+## The district shape buttons in the HUD's shape bar, by template id.
+var district_buttons: Dictionary = {}
+## The district settings: shape id → button, and the block and size controls.
+var district_settings: Dictionary = {}
+var district_block := [4, 2]
+var district_size := [4, 4, 2]
+var district_status: Label
+var district_quarter := 0
+var district_cursor := Vector2.INF
+## The info view before placing a district switched the map to Growth.
+var view_before_placing := "-"
 var last_road_rebuild_publish_us:int=0
 var last_road_rebuild_stages_us:Dictionary={}
 var discard_road_rebuild: bool = false
@@ -186,18 +204,27 @@ var suppress_urban_policy_input: bool = false
 var review_queue: ItemList
 var review_queue_label: Label
 var review_queue_keys: Array[String] = []
-var review_approve_button: Button
+## Growth policy tool (G5).
+var policy_controls: VBoxContainer
+var policy_kind_input: OptionButton
+var policy_area_input: OptionButton
+var policy_place_button: Button
+var policy_list: ItemList
+var policy_remove_button: Button
+var policy_status: Label
 var road_tool_selector: OptionButton
 var road_draw_selector: OptionButton
 var road_snap_toggle: CheckBox
-var road_length_snap_toggle: CheckBox
-var crossing_selector: OptionButton
-var crossing_level_selector: OptionButton
-var crossing_controls: HFlowContainer
-var road_impact_label: Label
+var road_draw = RoadDrawTool.new()
+var road_draw_notice := ""
+var join_city_button: Button
+## One-off message shown at the top of the next area inspector (e.g. a town joined).
+var inspector_notice := ""
+## Where Save and Load write and read (tests use their own file).
+var save_path: String = SaveGame.DEFAULT_PATH
 var road_build_button: Button
 var road_cancel_button: Button
-var zoning_tool_message: String = "Amber dots mark suggested districts. Zoom in and click one to review and approve it."
+var zoning_tool_message: String = "Place districts from the list above. They fill in by themselves, a few blocks at a time, as the town has demand."
 var toll_forward_input: SpinBox
 var toll_reverse_input: SpinBox
 var toll_label: Label
@@ -205,24 +232,11 @@ var toll_controls: VBoxContainer
 var suppress_toll_input: bool = false
 var road_status_label: Label
 var pending_road_preview: Dictionary = {}
-var road_start_node: int = -1
-var road_start_position := Vector2.INF
-var road_preview_thread: Thread
-var road_preview_job
-var road_preview_serial := 0
-var road_preview_request: Dictionary = {}
-var planning_start_point: Vector2 = Vector2.ZERO
-var planning_has_start: bool = false
-var road_waypoints: PackedVector2Array = PackedVector2Array()
-var road_last_guide_click: bool = false
-var road_last_click_position: Vector2 = Vector2.ZERO
 var selected_road_link_id: int = -1
 var selected_candidate_id: int = -1
 var selected_candidate_key: String = ""
 var zoning_controls: VBoxContainer
-var zoning_button: Button
 var zoning_status_label: Label
-var development_controls
 var last_process_us: int = 0
 var last_handoff_us: int = 0
 var last_advance_us: int = 0
@@ -238,12 +252,11 @@ func _ready() -> void:
 	get_window().min_size = Vector2i(1024, 700)
 	generation_rng.randomize()
 	_build_interface()
-	main_menu.open(false)
+	main_menu.open(false, SaveGame.exists(save_path))
 
 
 func _exit_tree() -> void:
 	if development_thread != null: development_thread.wait_to_finish()
-	if road_preview_thread != null: road_preview_thread.wait_to_finish()
 	if generation_thread != null:
 		generation_thread.wait_to_finish()
 	if road_rebuild_thread != null:
@@ -262,8 +275,8 @@ func _process(delta: float) -> void:
 	_poll_generation()
 	_turn_map_with_keys(delta)
 	_poll_road_rebuild()
+	_pump_road_draws()
 	_poll_development_job()
-	_poll_road_preview()
 	_reap_finished_day_threads()
 	_reap_finished_data_threads()
 	_poll_day_worker()
@@ -288,6 +301,9 @@ func _process(delta: float) -> void:
 		deferred_region_edits.clear()
 		for edit in edits:
 			edit.call()
+	if _region_snapshot_busy():
+		return
+	_explore_next()
 	if _region_snapshot_busy():
 		return
 	_start_development_job()
@@ -404,6 +420,10 @@ func _input(event: InputEvent) -> void:
 	if not event is InputEventKey:
 		return
 	var key_event := event as InputEventKey
+	if key_event.pressed and not key_event.echo and key_event.keycode == KEY_S and (key_event.ctrl_pressed or key_event.meta_pressed):
+		_save_game()
+		get_viewport().set_input_as_handled()
+		return
 	if key_event.pressed and not key_event.echo and key_event.keycode == KEY_Z and (key_event.ctrl_pressed or key_event.meta_pressed):
 		var focus := get_viewport().gui_get_focus_owner()
 		if not (focus is LineEdit or focus is TextEdit):
@@ -440,6 +460,10 @@ func _input(event: InputEvent) -> void:
 				index = [KEY_KP_4, KEY_KP_5, KEY_KP_6, KEY_KP_7].find(key_event.keycode)
 			var view: String = InfoViews.VIEWS[index]
 			set_info_view("" if view == info_view else view)
+		KEY_R:
+			if map_view == null or map_view.district_placing.is_empty():
+				return
+			_turn_district()
 		KEY_V:
 			if levels.level() == "City" and region != null:
 				set_3d_view(not city_tilted)
@@ -457,16 +481,18 @@ func _input(event: InputEvent) -> void:
 
 func _build_interface() -> void:
 	map_view = RegionMap.new()
+	map_view.road_draw = road_draw
 	map_view.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	map_view.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	map_view.neighborhood_selected.connect(_on_neighborhood_selected)
 	map_view.candidate_selected.connect(_on_candidate_selected)
+	map_view.policy_point_clicked.connect(_on_policy_point)
 	map_view.local_street_selected.connect(_on_local_street_selected)
 	map_view.jurisdiction_selected.connect(_on_map_jurisdiction_selected)
 	map_view.road_node_clicked.connect(_on_road_node_clicked)
 	map_view.road_link_clicked.connect(_on_road_link_clicked)
 	map_view.road_empty_clicked.connect(_on_road_empty_clicked)
-	map_view.road_empty_double_clicked.connect(_on_road_empty_double_clicked)
+	map_view.road_draw_clicked.connect(_on_road_draw_clicked)
 	map_view.road_cancel_requested.connect(_cancel_road_preview)
 	map_view.embedded_controls_enabled = false
 	add_child(map_view)
@@ -532,8 +558,9 @@ func _build_interface() -> void:
 	main_menu.start_requested.connect(_generate_region)
 	main_menu.continue_requested.connect(_close_main_menu)
 	main_menu.quit_requested.connect(_on_quit_pressed)
+	main_menu.save_requested.connect(_save_game)
+	main_menu.load_requested.connect(func(): _generate_region(0, save_path))
 	seed_input = main_menu.seed_input
-	map_size_selector = main_menu.map_size_selector
 	generate_button = main_menu.reroll_button
 	seed_generate_button = main_menu.start_button
 	var header: VBoxContainer = hud.slots.Menu
@@ -626,32 +653,28 @@ func _build_interface() -> void:
 	hud.add_child(map_mode_selector)
 	map_mode_selector.hide()
 	road_tool_selector = OptionButton.new()
-	for tool_name in ["Inspect", "Arterial", "Highway", "Growth corridor", "Rail corridor", "Station site", "Junction", "Interchange", "Widen", "Demolish"]:
+	for tool_name in ["Inspect", "Collector", "Arterial", "Highway", "Junction", "Interchange", "Widen", "Demolish"]:
 		road_tool_selector.add_item(tool_name)
 	road_tool_selector.item_selected.connect(_on_road_tool_selected)
 	hud.add_child(road_tool_selector)
 	road_tool_selector.hide()
 	for index in range(1,road_tool_selector.item_count):
 		var title: String = road_tool_selector.get_item_text(index)
-		hud.add_tool(title,index,"Planning" if index in [3,4,5] else "Roads",Callable(self,"_choose_hud_tool"))
+		hud.add_tool(title,index,"Roads",Callable(self,"_choose_hud_tool"))
 	hud.slots.Roads.move_child(hud.slots.RoadsTools,0)
 	road_draw_selector = OptionButton.new()
-	for mode_name in [RoadRouteBuilder.STRAIGHT, RoadRouteBuilder.CURVED, RoadRouteBuilder.MULTIPOINT]:
+	for mode_name in [RoadRouteBuilder.STRAIGHT, RoadRouteBuilder.CURVED]:
 		road_draw_selector.add_item(mode_name)
 	road_draw_selector.item_selected.connect(_on_road_draw_selected)
 	road_draw_selector.visible = false
 	road_controls.add_child(road_draw_selector)
 	road_snap_toggle = CheckBox.new()
-	road_snap_toggle.text = "Snap 5°"
+	road_snap_toggle.text = "Snapping"
+	road_snap_toggle.tooltip_text = "Join roads and junctions under the cursor and follow 15° guides"
+	road_snap_toggle.button_pressed = true
 	road_snap_toggle.toggled.connect(_on_road_snap_toggled)
 	road_snap_toggle.visible = false
 	road_controls.add_child(road_snap_toggle)
-	road_length_snap_toggle = CheckBox.new()
-	road_length_snap_toggle.text = "Snap 5 m"
-	road_length_snap_toggle.tooltip_text = "Snap the distance from the previous road point to 5 m steps"
-	road_length_snap_toggle.toggled.connect(_on_road_length_snap_toggled)
-	road_length_snap_toggle.visible = false
-	road_controls.add_child(road_length_snap_toggle)
 	road_build_button = Button.new()
 	road_build_button.text = "Build"
 	road_build_button.disabled = true
@@ -668,24 +691,6 @@ func _build_interface() -> void:
 	road_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	road_status_label.custom_minimum_size.y = 36
 	hud.slots.Roads.add_child(road_status_label)
-	crossing_controls = HFlowContainer.new()
-	crossing_controls.visible = false
-	hud.slots.Roads.add_child(crossing_controls)
-	var crossing_label := Label.new()
-	crossing_label.text = "Highway crossing"
-	crossing_controls.add_child(crossing_label)
-	crossing_selector = OptionButton.new()
-	crossing_selector.item_selected.connect(_on_crossing_selected)
-	crossing_controls.add_child(crossing_selector)
-	crossing_level_selector = OptionButton.new()
-	crossing_level_selector.add_item("Above")
-	crossing_level_selector.add_item("Below")
-	crossing_level_selector.item_selected.connect(_on_crossing_level_selected)
-	crossing_controls.add_child(crossing_level_selector)
-	road_impact_label = Label.new()
-	road_impact_label.clip_text = true
-	road_impact_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	crossing_controls.add_child(road_impact_label)
 	toll_controls = VBoxContainer.new()
 	toll_controls.add_theme_constant_override("separation", 8)
 	hud.inspector_body.add_child(toll_controls)
@@ -758,32 +763,18 @@ func _build_interface() -> void:
 	zoning_controls = VBoxContainer.new()
 	zoning_controls.visible = false
 	inspector_controls.add_child(zoning_controls)
-	zoning_button = Button.new()
-	zoning_button.pressed.connect(_on_zoning_pressed)
-	zoning_controls.add_child(zoning_button)
 	zoning_status_label = Label.new()
 	zoning_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	zoning_status_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	zoning_controls.add_child(zoning_status_label)
-	development_controls = DevelopmentControls.new()
-	development_controls.visible = false
-	development_controls.allocation_requested.connect(_on_development_allocation)
-	development_controls.zoning_requested.connect(_on_development_zoning)
-	development_controls.design_requested.connect(_on_development_design)
-	development_controls.character_requested.connect(_on_development_character)
-	development_controls.preparation_requested.connect(func() -> void:
-		if region != null and selected_candidate_id >= 0:
-			_request_development_preparation(region.development_candidates[selected_candidate_id]))
-	inspector_controls.add_child(development_controls)
-	zoning_controls.visibility_changed.connect(func() -> void: development_controls.visible = zoning_controls.visible)
+	_build_district_controls()
 	_build_park_controls()
 	review_queue_label = Label.new()
-	review_queue_label.text = "GROWTH REVIEW · select several to approve"
+	review_queue_label.text = "GROWTH · districts filling in"
 	review_queue_label.visible = false
 	hud.slots.Zoning.add_child(review_queue_label)
 	review_queue_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	review_queue = ItemList.new()
-	review_queue.select_mode = ItemList.SELECT_MULTI
 	review_queue.custom_minimum_size.y = 112
 	review_queue.visible = false
 	review_queue.item_activated.connect(func(index: int) -> void:
@@ -792,11 +783,7 @@ func _build_interface() -> void:
 			if candidate_id >= 0:
 				_on_candidate_selected(candidate_id))
 	hud.slots.Zoning.add_child(review_queue)
-	review_approve_button = Button.new()
-	review_approve_button.text = "Approve selected projects"
-	review_approve_button.visible = false
-	review_approve_button.pressed.connect(_approve_review_selection)
-	hud.slots.Zoning.add_child(review_approve_button)
+	_build_policy_controls()
 	growth_policy_controls = VBoxContainer.new()
 	growth_policy_controls.visible = false
 	inspector_controls.add_child(growth_policy_controls)
@@ -809,8 +796,8 @@ func _build_interface() -> void:
 		row.add_child(label)
 		var input := OptionButton.new()
 		for option in {
-			"growth_focus": ["Balanced", "Near center", "Road corridors"],
-			"block_design": ["Fine grid", "Long across", "Long along"],
+			"growth_focus": ["Balanced", "Near center"],
+			"block_design": ["Automatic", "Long across", "Long along"],
 			"land_use_focus": ["Local mix", "Homes", "Jobs", "Mixed use"],
 			"density": ["Low", "Medium", "High"],
 		}[field]:
@@ -852,6 +839,11 @@ func _build_interface() -> void:
 	open_area_button.tooltip_text = "Open this area • Enter or double-click it on the map"
 	open_area_button.pressed.connect(func(): _navigate_to(selected_jurisdiction_id))
 	inspector_controls.add_child(open_area_button)
+	join_city_button = Button.new()
+	join_city_button.visible = false
+	join_city_button.tooltip_text = "Make this town yours: you can edit it, and the towns around it are discovered"
+	join_city_button.pressed.connect(_on_join_city_pressed)
+	inspector_controls.add_child(join_city_button)
 	summaries = AreaSummaries.new()
 	summary_panel = SummaryPanel.new()
 	summary_panel.summaries = summaries
@@ -902,23 +894,18 @@ func _build_hud_map_controls() -> void:
 	hud.trips_toggle.toggled.connect(func(enabled): _on_map_mode_selected(1 if enabled else 0))
 	hud.slots.Statistics.add_child(hud.trips_toggle)
 	hud.slots.Statistics.move_child(hud.trips_toggle,2)
-	var zoning_hint := Label.new()
-	zoning_hint.text = "Amber: proposed · Green: approved. Select a district to review its plan."
-	zoning_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	hud.slots.Zoning.add_child(zoning_hint)
-	hud.slots.Zoning.move_child(zoning_hint,0)
 
 
 func _on_hud_section(value: String) -> void:
-	if value in ["Roads", "Zoning", "Planning"] and city_tilted:
+	if value in ["Roads", "Zoning"] and city_tilted:
 		set_3d_view(false)
 	if value != "Transit" and transit_tool.drawing:
 		transit_tool.cancel()
 	_on_map_mode_selected(2 if value=="Zoning" else 0)
 	_on_road_tool_selected(0)
 	var available: Array = LEVEL_TOOLS.get(levels.level() if region != null else "State", [[], []])[1]
-	if value in ["Roads", "Planning"]:
-		for index in ([1, 2, 6, 7, 8, 9] if value == "Roads" else [3, 4, 5]):
+	if value == "Roads":
+		for index in [1, 2, 3, 4, 5, 6, 7]:
 			if index in available or region == null:
 				_on_road_tool_selected(index)
 				break
@@ -926,7 +913,7 @@ func _on_hud_section(value: String) -> void:
 
 
 func _choose_hud_tool(index: int) -> void:
-	hud.select_section("Planning" if index in [3,4,5] else "Roads",false)
+	hud.select_section("Roads",false)
 	_on_map_mode_selected(0)
 	_on_road_tool_selected(index)
 
@@ -934,6 +921,9 @@ func _choose_hud_tool(index: int) -> void:
 func _dismiss_hud() -> void:
 	if map_view != null and not map_view.flow_trace.is_empty():
 		clear_flow_trace()
+		return
+	if map_view!=null and not map_view.district_placing.is_empty():
+		_choose_district("")
 		return
 	if map_view!=null and not map_view.park_mode.is_empty():
 		if not map_view.park_blocks.is_empty():
@@ -944,9 +934,12 @@ func _dismiss_hud() -> void:
 			park_tool_selector.select(0)
 			_set_park_tool(0)
 		return
-	if development_controls.zoning_popup.visible:
-		development_controls.zoning_popup.hide()
-	elif road_start_node!=-1 or road_start_position.is_finite() or planning_has_start or not pending_road_preview.is_empty():
+	if road_draw.active:
+		road_draw.back()
+		road_draw_notice = ""
+		map_view.refresh_dynamic()
+		_update_road_status()
+	elif not pending_road_preview.is_empty():
 		_cancel_road_preview()
 	elif not hud.section.is_empty():
 		hud.select_section("")
@@ -1038,7 +1031,7 @@ func _open_main_menu() -> void:
 	playing = false
 	hud.select_section("")
 	_show_speed_state()
-	main_menu.open(region != null)
+	main_menu.open(region != null, SaveGame.exists(save_path))
 
 
 func _close_main_menu() -> void:
@@ -1176,6 +1169,7 @@ func _on_jurisdiction_selected(area_id: int, show_panel: bool = true) -> void:
 	_refresh_growth_policy_controls()
 	var enterable: bool = levels.is_child(area_id)
 	open_area_button.visible = enterable
+	_refresh_join_button(area)
 	if enterable:
 		open_area_button.text = "Open %s  ›" % area.name
 	summary_panel.show_area(area_id)
@@ -1328,12 +1322,19 @@ func _show_jurisdiction_inspector(reset_scroll: bool = true) -> void:
 		return
 	var totals: Dictionary = region.get_jurisdiction_totals(area.id)
 	var lines := PackedStringArray()
+	if not inspector_notice.is_empty():
+		lines.append("[color=#287b88][b]%s[/b][/color]" % inspector_notice)
+		inspector_notice = ""
 	lines.append("[font_size=22][b]%s[/b][/font_size]" % area.name)
 	lines.append("[color=#667d83]%s[/color]" % area.kind)
 	if area.kind == "City":
-		lines.append("Development: %s" % region.city_development_state(area.id))
-	if area.kind in ["State", "Region", "County", "City"]:
-		lines.append("New development awaits approval in the growth review queue. City policies guide its proposed street and land-use plans.")
+		var city_id: int = region.city_jurisdiction_ids.find(area.id)
+		var status: String = CityUnlocks.status(region, city_id)
+		lines.append("[b]%s[/b]  •  Development: %s" % [status, region.city_development_state(area.id)])
+		if status == CityUnlocks.DISCOVERED:
+			lines.append("A neighbouring town: it grows on its own and trades commuters with yours. Join it to build and plan in it.")
+		elif status == CityUnlocks.HIDDEN:
+			lines.append("Unexplored land.")
 	lines.append("")
 	lines.append("Population: %s" % _format_count(totals["population"]))
 	lines.append("Households: %s / %s homes" % [_format_count(totals["households"]), _format_count(totals["housing_capacity"])])
@@ -1362,7 +1363,20 @@ func _show_jurisdiction_inspector(reset_scroll: bool = true) -> void:
 		inspector.get_v_scroll_bar().value = previous_scroll
 
 
-func _generate_region(seed_value: int) -> void:
+## Saves the published world (workers only read it). The game pauses for the
+## moment it takes (well under a second for a few towns).
+func _save_game() -> void:
+	if region == null or is_instance_valid(generation_overlay) or generation_thread != null:
+		return
+	var saved: Dictionary = SaveGame.save(region, calendar_clock.unix_seconds, save_path)
+	var text: String = "Saved at %s." % Time.get_time_string_from_system().left(5) if saved.ok else String(saved.reason)
+	main_menu.show_save_note(text)
+	inspector_notice = text
+	_refresh_inspector(false)
+
+
+## With a save path, loads that save instead of generating from the seed.
+func _generate_region(seed_value: int, load_path: String = "") -> void:
 	if generation_thread != null or generation_start_pending or generation_render_pending:
 		return
 	generation_start_pending=true
@@ -1375,14 +1389,12 @@ func _generate_region(seed_value: int) -> void:
 	generation_overlay=preload("res://scripts/ui/generation_overlay.gd").new()
 	generation_overlay.reporter=generation_progress
 	generation_overlay.can_return=region!=null
-	generation_overlay.retry_requested.connect(func():_generate_region(seed_value))
+	generation_overlay.retry_requested.connect(func():_generate_region(seed_value, load_path))
 	generation_overlay.back_requested.connect(_dismiss_generation_failure)
 	add_child(generation_overlay)
 	discard_road_rebuild = road_rebuild_thread != null
 	if development_job != null: development_job.cancel()
 	development_dirty_cities.clear()
-	development_prepared.clear()
-	development_preparation_request.clear()
 	park_preparation_request.clear()
 	park_preview.clear()
 	park_preview_serial+=1
@@ -1390,22 +1402,22 @@ func _generate_region(seed_value: int) -> void:
 	if park_tool_selector!=null:
 		park_tool_selector.select(0)
 		_set_park_tool(0)
-	development_waiting_approval.clear()
-	approving_keys.clear()
-	seed_input.set_value_no_signal(seed_value)
+	if load_path.is_empty(): seed_input.set_value_no_signal(seed_value)
 	main_menu.set_busy(true)
 	main_menu.hide()
-	var city_count: int = map_size_selector.get_selected_id()
-	summary_label.text = "Generating %s…" % map_size_selector.get_item_text(map_size_selector.selected)
+	summary_label.text = "Generating a new world…" if load_path.is_empty() else "Loading the saved state…"
 	# Show the loading interface before starting CPU work. Drain old workers
 	# asynchronously so generation cannot race their shared routing helpers.
 	await get_tree().process_frame
 	await get_tree().process_frame
-	while not retired_day_threads.is_empty() or road_rebuild_thread!=null or road_preview_thread!=null or development_thread!=null:
+	while not retired_day_threads.is_empty() or road_rebuild_thread!=null or development_thread!=null:
 		await get_tree().process_frame
 	generation_start_pending=false
 	var worker := Thread.new()
-	var task := Callable(RegionSetup, "build").bind(seed_value, city_count, tax_input.value / 100.0,generation_progress)
+	var task := Callable(RegionSetup, "build").bind(seed_value, tax_input.value / 100.0, generation_progress, large_scale_simulation)
+	if not load_path.is_empty():
+		generation_progress.report("Loading the saved state")
+		task = Callable(SaveGame, "load_game").bind(load_path)
 	if worker.start(task, Thread.PRIORITY_NORMAL) != OK:
 		main_menu.set_busy(false)
 		push_error("Could not start region generation worker.")
@@ -1433,8 +1445,8 @@ func _poll_generation() -> void:
 		_generation_failed("Generation returned no data. Please retry.")
 		return
 	if not result.get("errors",PackedStringArray()).is_empty():
-		push_error("Invalid generated region: "+str(result.errors))
-		_generation_failed("The generated world failed validation. Try another seed or retry.")
+		if not result.get("load_failed", false): push_error("Invalid generated region: "+str(result.errors))
+		_generation_failed(String(result.errors[0]) if result.get("load_failed", false) else "The generated world failed validation. Try another seed or retry.")
 		_retire_simulation_data(result)
 		return
 	_apply_generated_region(result)
@@ -1456,7 +1468,7 @@ func _dismiss_generation_failure() -> void:
 	if is_instance_valid(generation_overlay): generation_overlay.queue_free()
 	playing=generation_previous_playing
 	if region!=null: _refresh_region_summary()
-	else: main_menu.open(false)
+	else: main_menu.open(false, SaveGame.exists(save_path))
 
 
 func _apply_generated_region(result: Dictionary) -> void:
@@ -1483,13 +1495,8 @@ func _apply_generated_region(result: Dictionary) -> void:
 		inspector.text = "[color=#b13f3f]Region generation failed validation.[/color]"
 		return
 	next_day_profile = null
-	road_preview_serial+=1
-	road_preview_request.clear()
-	road_start_position=Vector2.INF
-	road_start_node = -1
-	planning_has_start = false
-	road_waypoints.clear()
-	road_last_guide_click = false
+	road_draw = RoadDrawTool.new()
+	map_view.road_draw = road_draw
 	pending_road_preview.clear()
 	selected_road_link_id = -1
 	selected_candidate_id = -1
@@ -1517,15 +1524,16 @@ func _apply_generated_region(result: Dictionary) -> void:
 	undo_stack.clear()
 	summaries.clear()
 	last_day_traffic_profile = null
-	_navigate_to(0, false)
+	_navigate_to(levels.home_area(), false)
 	_sync_clock_view()
 	playing = true
-	world_info_label.text = "%s  •  seed %d  •  %s" % [region.state_name, region.generation_seed, map_size_selector.get_item_text(map_size_selector.selected).get_slice(" · ", 0)]
+	world_info_label.text = "%s  •  seed %d" % [region.state_name, region.generation_seed]
 	_show_speed_state()
 	simulation_credit = 0.0
 
 
 func _refresh_region_summary(prepared_stats: Dictionary = {}) -> void:
+	_refresh_demand()
 	var totals: Dictionary = prepared_stats if not prepared_stats.is_empty() else region.get_region_totals()
 	summary_label.text = "%s  •  %d regions  •  %d counties  •  %d cities  •  %d neighborhoods  •  %s people  •  %s jobs" % [
 		region.state_name, region.region_ids.size(), region.county_ids.size(), region.cities.size(), region.neighborhoods.size(),
@@ -1599,7 +1607,6 @@ func _retire_simulation_data(payload: Dictionary) -> void:
 
 
 func _ensure_compact_hour_worker() -> void:
-	if not development_waiting_approval.is_empty(): return
 	if simulation_mode != MultiScaleTraffic.HOUR or region == null or not region.is_large_scale or traffic_state == null:
 		return
 	if traffic_state.unix_seconds >= (traffic_state.day_key + 1) * 86400:
@@ -1663,7 +1670,6 @@ func _reap_finished_data_threads() -> void:
 
 
 func _ensure_week_worker() -> void:
-	if not development_waiting_approval.is_empty(): return
 	if week_thread != null and not week_thread.is_alive():
 		week_thread.wait_to_finish()
 		week_thread = null
@@ -1688,7 +1694,6 @@ func _ensure_week_worker() -> void:
 
 
 func _region_snapshot_busy() -> bool:
-	if road_preview_thread != null and not road_preview_job.snapshot_ready(): return true
 	if road_rebuild_thread != null:
 		return true
 	for index in range(active_snapshot_buffers.size() - 1, -1, -1):
@@ -1728,7 +1733,6 @@ func _effective_day_rate(target_rate: float) -> float:
 
 
 func _queue_next_day(current_day_key: int) -> void:
-	if not development_waiting_approval.is_empty(): return
 	if traffic_state == null or traffic_state.unix_seconds < (current_day_key + 1) * 86400:
 		return
 	if simulation_mode == MultiScaleTraffic.DAY:
@@ -1956,7 +1960,7 @@ func _on_neighborhood_selected(neighborhood_id: int, reset_scroll: bool = true) 
 	text_lines.append("[color=#667d83]Developable area: %.0f ha[/color]" % neighborhood.developable_area_ha)
 	if neighborhood.development_plan != null:
 		text_lines.append("[url=development:%d]Manage development budget and zoning[/url]" % neighborhood_id)
-		text_lines.append("Plan: %s • Phase %d/3 • Reserved $%d" % [neighborhood.development_plan.status, neighborhood.development_plan.completed_phase, neighborhood.development_plan.reserved])
+		text_lines.append("Plan: %s • Step %d/%d • Reserved $%d" % [neighborhood.development_plan.status, neighborhood.development_plan.completed_phase, neighborhood.street_layout.phase_count(), neighborhood.development_plan.reserved])
 	text_lines.append("")
 	text_lines.append("[color=#287b88][b]NEIGHBORHOOD[/b][/color]")
 	text_lines.append("Development: %s" % neighborhood.development_state)
@@ -2000,9 +2004,12 @@ func _on_neighborhood_selected(neighborhood_id: int, reset_scroll: bool = true) 
 	text_lines.append("[color=#667d83]Rent • wealth • vacancy • tax[/color]")
 	text_lines.append("[color=#667d83]Access • local amenities[/color]")
 	text_lines.append("")
-	text_lines.append("[color=#287b88][b]ZONING · SHARE / DENSITY[/b][/color]")
+	text_lines.append("[color=#287b88][b]LAND USE · SHARE[/b][/color]")
 	for zone in RegionData.ZONE_TYPES:
-		text_lines.append("%s: %d%% / %s" % [zone, neighborhood.zone_shares[zone], RegionData.DENSITY_NAMES[neighborhood.zone_density[zone]]])
+		text_lines.append("%s: %d%%" % [zone, neighborhood.zone_shares[zone]])
+	var mix: String = _building_mix(neighborhood)
+	if not mix.is_empty():
+		text_lines.append("Buildings: %s" % mix)
 	text_lines.append("")
 	text_lines.append("[color=#287b88][b]JOBS BY SKILL[/b][/color]")
 	for skill in ["Entry", "Skilled", "Professional"]:
@@ -2094,7 +2101,6 @@ func _show_candidate_inspector(reset_scroll: bool = true) -> void:
 	var candidate: Dictionary = region.development_candidates[selected_candidate_id]
 	growth_policy_controls.visible = false
 	var neighborhood_id: int = candidate["neighborhood_id"]
-	var approved: bool = neighborhood_id >= 0 and region.neighborhoods[neighborhood_id].development_approved
 	var city_id: int = candidate["city_id"]
 	var center: Vector2 = candidate["center_km"]
 	var distance: float = center.distance_to(region.cities[city_id]["center_km"])
@@ -2102,22 +2108,13 @@ func _show_candidate_inspector(reset_scroll: bool = true) -> void:
 	zoning_controls.visible = true
 	state_tax_controls.visible = false
 	jurisdiction_policy_controls.visible = false
-	zoning_button.text = "Withdraw approval" if approved else "Approve development"
-	zoning_button.disabled = not approved and neighborhood_id < 0 and int(candidate["frontage_link_id"]) < 0
-	zoning_status_label.text = "Road access lost" if int(candidate["frontage_link_id"]) < 0 else "Funding and zoning update daily"
-	development_controls.show_plan(region, candidate, reset_scroll)
-	if approving_keys.has(candidate.key):
-		zoning_button.disabled = true
-		zoning_status_label.text = "Approving…"
-	_request_development_preparation(candidate)
+	zoning_status_label.text = GrowthDirector.describe(region, candidate)
 	var lines := PackedStringArray()
-	lines.append("[font_size=22][b]Connected growth proposal[/b][/font_size]")
+	lines.append("[font_size=22][b]%s[/b][/font_size]" % ("Growing district" if neighborhood_id >= 0 else "Land the town will grow into"))
 	lines.append("[color=#667d83]%s City  •  %.0f ha[/color]" % [region.get_city_name(city_id), hectares])
 	lines.append("Distance to city center: %.1f km" % distance)
-	lines.append("Zoning: %s" % ("Approved" if approved else "Awaiting approval"))
-	lines.append("Preview streets: %d segments  •  Full cost: $%d" % [candidate["layout"].edges.size(), candidate["layout"].total_cost()])
-	if candidate.has("design_variant") and not approved:
-		lines.append("Design %d of 3. Compare the street designs in the development panel before approval." % [int(candidate["design_variant"]) + 1])
+	lines.append("Land value for homes: %d / 100" % roundi(LandValue.polygon_value(region, city_id, candidate["polygon"])))
+	lines.append("Streets: %d segments  •  Full cost: $%d" % [candidate["layout"].edges.size(), candidate["layout"].total_cost()])
 	lines.append("Character: %s%s" % [candidate["character_profile"], " (Auto)" if neighborhood_id < 0 and candidate.get("character_override", "Auto") == "Auto" else ""])
 	if neighborhood_id >= 0:
 		var neighborhood = region.neighborhoods[neighborhood_id]
@@ -2126,21 +2123,24 @@ func _show_candidate_inspector(reset_scroll: bool = true) -> void:
 		lines.append("Desirability: %.1f / 100" % neighborhood.desirability)
 		if neighborhood.development_plan != null:
 			var plan = neighborhood.development_plan
-			lines.append("Plan: %s • Phase %d / 3" % [plan.status, plan.completed_phase])
+			lines.append("Plan: %s • Step %d / %d" % [plan.status, plan.completed_phase, neighborhood.street_layout.phase_count() if neighborhood.street_layout != null else 3])
 			lines.append("Reserved $%d • Spent $%d" % [plan.reserved, plan.spent])
 			lines.append("Remaining construction $%d" % DevelopmentBudget.remaining_cost(neighborhood))
 		lines.append("")
-		lines.append("[color=#287b88][b]CURRENT LAND USE · SHARE / DENSITY[/b][/color]")
+		lines.append("[color=#287b88][b]CURRENT LAND USE · SHARE[/b][/color]")
 		for zone in RegionData.ZONE_TYPES:
-			lines.append("%s: %d%% / %s" % [zone, neighborhood.zone_shares[zone], RegionData.DENSITY_NAMES[neighborhood.zone_density[zone]]])
+			lines.append("%s: %d%%" % [zone, neighborhood.zone_shares[zone]])
+		var mix: String = _building_mix(neighborhood)
+		if not mix.is_empty():
+			lines.append("Buildings: %s" % mix)
 	else:
 		var defaults: Dictionary = RegionGenerator.zone_defaults(region, city_id, candidate["grid"])
 		lines.append("")
-		lines.append("[color=#287b88][b]DEFAULT LAND USE · SHARE / DENSITY[/b][/color]")
+		lines.append("[color=#287b88][b]DEFAULT LAND USE · SHARE[/b][/color]")
 		for zone in RegionData.ZONE_TYPES:
-			lines.append("%s: %d%% / %s" % [zone, defaults["shares"][zone], RegionData.DENSITY_NAMES[defaults["density"][zone]]])
+			lines.append("%s: %d%%" % [zone, defaults["shares"][zone]])
 	lines.append("")
-	lines.append("Dev Mode funds construction automatically. Paid construction finishes and existing buildings remain." if region.dev_mode else "Approval reserves city funds. Infrastructure opens in phases before residents arrive. Cancellation returns unspent funds; paid construction finishes and existing buildings remain.")
+	lines.append("Place a district here to grow it. Streets open a few blocks at a time as the town has demand; buildings grow taller as land gains value.")
 	var previous_scroll: float = inspector.get_v_scroll_bar().value
 	inspector.text = "\n".join(lines)
 	if reset_scroll:
@@ -2149,104 +2149,9 @@ func _show_candidate_inspector(reset_scroll: bool = true) -> void:
 		inspector.get_v_scroll_bar().value = previous_scroll
 
 
-func _on_zoning_pressed() -> void:
-	if region == null or selected_candidate_id < 0:
-		return
-	var candidate: Dictionary = region.development_candidates[selected_candidate_id]
-	var neighborhood_id: int = candidate["neighborhood_id"]
-	var approved: bool = neighborhood_id >= 0 and region.neighborhoods[neighborhood_id].development_approved
-	_apply_candidate_approval(selected_candidate_id, not approved, roundi(development_controls.allocation_input.value), development_controls.shares(), development_controls.densities())
-
-
-func _on_development_design(candidate_id: int, variant: int) -> void:
-	if region == null or candidate_id != selected_candidate_id:
-		return
-	if _region_snapshot_busy():
-		deferred_region_edits.append(Callable(self, "_on_development_design").bind(candidate_id, variant))
-		return
-	if not DevelopmentPlanner.set_candidate_design(region, candidate_id, variant):
-		zoning_status_label.text = "That street design cannot connect to the existing network."
-		return
-	development_controls.show_plan(region, region.development_candidates[candidate_id], false)
-	_show_candidate_inspector(false)
-	map_view.queue_redraw()
-
-
-func _on_development_character(candidate_id: int, profile: String) -> void:
-	if region == null or candidate_id != selected_candidate_id:
-		return
-	if _region_snapshot_busy():
-		deferred_region_edits.append(Callable(self, "_on_development_character").bind(candidate_id, profile))
-		return
-	if DevelopmentPlanner.set_candidate_character(region, candidate_id, profile):
-		development_controls.show_plan(region, region.development_candidates[candidate_id], false)
-		_show_candidate_inspector(false)
-		map_view.queue_redraw()
-
-
-func _apply_candidate_approval(candidate_id: int, approved: bool, allocation: int, shares: Dictionary, density: Dictionary) -> void:
-	if region == null or candidate_id < 0 or candidate_id >= region.development_candidates.size():
-		return
-	var key: String = region.development_candidates[candidate_id].key
-	if approving_keys.has(key): return
-	if _region_snapshot_busy() or not development_waiting_approval.is_empty():
-		# Candidate indices are rebuilt after every approval. Preserve the
-		# selected district's stable key while another transaction is running.
-		zoning_button.disabled = true
-		zoning_status_label.text = "Approving…" if approved else "Withdrawing approval…"
-		deferred_region_edits.append(Callable(self, "_apply_candidate_approval_key").bind(String(region.development_candidates[candidate_id].key), approved, allocation, shares.duplicate(), density.duplicate()))
-		return
-	var candidate: Dictionary = region.development_candidates[candidate_id]
-	var neighborhood_id: int = candidate["neighborhood_id"]
-	var current: bool = neighborhood_id >= 0 and region.neighborhoods[neighborhood_id].development_approved
-	if current == approved:
-		return
-	approving_keys[key] = true
-	zoning_button.disabled = true
-	zoning_status_label.text = "Approving…" if approved else "Withdrawing approval…"
-	_discard_pending_day()
-	var request := {"kind":"approval","candidate_id":candidate_id,"key":key,"approved":approved,"allocation":allocation,"shares":shares.duplicate(),"density":density.duplicate()}
-	if approved and development_thread != null and development_job.request.kind == "prepare" and development_job.request.key == key:
-		development_waiting_approval = request
-		return
-	request["prepared"] = development_prepared
-	if development_job != null: development_job.cancel()
-	_start_region_edit(request)
-
-
-func _apply_candidate_approval_key(key:String,approved:bool,allocation:int,shares:Dictionary,density:Dictionary) -> void:
-	_apply_candidate_approval(int(region.development_candidate_keys.get(key,-1)),approved,allocation,shares,density)
-
-
-func _on_development_allocation(neighborhood_id: int, amount: int) -> void:
-	if _region_snapshot_busy():
-		deferred_region_edits.append(Callable(self, "_on_development_allocation").bind(neighborhood_id, amount))
-		return
-	var result: Dictionary = DevelopmentBudget.allocate(region, neighborhood_id, amount)
-	if not result["ok"]:
-		zoning_status_label.text = result["reason"]
-		development_controls.editor_status_label.text = result["reason"]
-		return
-	_discard_pending_day()
-	_refresh_region_summary()
-	_queue_next_day(last_dynamics_day_key)
-	_show_candidate_inspector(false)
-
-
-func _on_development_zoning(neighborhood_id: int, shares: Dictionary, density: Dictionary) -> void:
-	if _region_snapshot_busy():
-		deferred_region_edits.append(Callable(self, "_on_development_zoning").bind(neighborhood_id, shares.duplicate(), density.duplicate()))
-		return
-	var result: Dictionary = DevelopmentBudget.queue_zoning(region, neighborhood_id, shares, density, _current_day_key())
-	if not result["ok"]:
-		zoning_status_label.text = result["reason"]
-		return
-	_discard_pending_day()
-	_queue_next_day(last_dynamics_day_key)
-	zoning_status_label.text = "Zoning applies next day"
-
-
 func _on_map_mode_selected(index: int) -> void:
+	if index!=2 and map_view!=null and not map_view.district_placing.is_empty():
+		_choose_district("")
 	if index!=2 and map_view!=null and not map_view.park_mode.is_empty():
 		park_tool_selector.select(0)
 		_set_park_tool(0)
@@ -2257,11 +2162,10 @@ func _on_map_mode_selected(index: int) -> void:
 	hud.trips_toggle.set_pressed_no_signal(index==1)
 	map_view.set_map_mode(["Roads", "Trips", "Zoning"][index])
 	road_tool_selector.visible = false
-	road_draw_selector.visible = index == 0 and road_tool_selector.get_item_text(road_tool_selector.selected) in ["Arterial", "Highway"]
+	road_draw_selector.visible = index == 0 and road_tool_selector.get_item_text(road_tool_selector.selected) in ["Collector", "Arterial", "Highway"]
 	road_snap_toggle.visible = road_draw_selector.visible
-	road_length_snap_toggle.visible = road_draw_selector.visible
-	road_build_button.visible = index == 0
-	road_cancel_button.visible = index == 0
+	road_build_button.visible = index == 0 and not road_draw_selector.visible
+	road_cancel_button.visible = index == 0 and not road_draw_selector.visible
 	flow_detail_label.visible = hud.section == "Statistics"
 	flow_detail_separator.visible = hud.section == "Statistics"
 	_cancel_road_preview()
@@ -2276,7 +2180,7 @@ func _on_map_mode_selected(index: int) -> void:
 		zoning_controls.visible = false
 		map_view.set_selected_candidate(-1)
 	if index == 2:
-		zoning_tool_message = "Amber dots mark suggested districts. Zoom in and click one to review and approve it."
+		zoning_tool_message = "Place districts from the list above. They fill in by themselves, a few blocks at a time, as the town has demand."
 	_refresh_inspector(false)
 	_update_road_status()
 
@@ -2322,7 +2226,7 @@ func _on_urban_policy_selected(value: int, field: String) -> void:
 	policy[field] = value
 	city["urban_policy"] = policy
 	region.cities[city_id] = city
-	DevelopmentPlanner.refresh_candidates(region)
+	DevelopmentPlanner.refresh_candidates(region, [city_id])
 	_refresh_inspector(false)
 	map_view.queue_redraw()
 
@@ -2335,54 +2239,17 @@ func _on_map_jurisdiction_selected(area_id: int) -> void:
 func _on_road_tool_selected(index: int) -> void:
 	road_tool_selector.select(index)
 	hud.mark_tool(index)
-	var status_parent: Control = hud.slots.Planning if index in [3,4,5] else hud.slots.Roads
+	var status_parent: Control = hud.slots.Roads
 	if road_status_label.get_parent()!=status_parent: road_status_label.reparent(status_parent)
 	map_view.set_road_tool(road_tool_selector.get_item_text(index))
-	road_draw_selector.visible = road_tool_selector.get_item_text(index) in ["Arterial", "Highway"]
+	road_draw_selector.visible = road_tool_selector.get_item_text(index) in ["Collector", "Arterial", "Highway"]
 	road_snap_toggle.visible = road_draw_selector.visible
-	road_length_snap_toggle.visible = road_draw_selector.visible
 	road_build_button.text = "Demolish" if road_tool_selector.get_item_text(index) == "Demolish" else "Build"
+	road_build_button.visible = not road_draw_selector.visible
+	road_cancel_button.visible = not road_draw_selector.visible
 	_cancel_road_preview()
+	_update_road_snapping()
 	_update_road_status()
-
-
-func _on_planning_point(point: Vector2) -> void:
-	if _region_snapshot_busy():
-		deferred_region_edits.append(Callable(self, "_on_planning_point").bind(point))
-		return
-	var city_id: int = region.city_id_at_point(point)
-	if city_id < 0:
-		road_status_label.text = "Place planning guides inside a city."
-		return
-	var tool_name: String = road_tool_selector.get_item_text(road_tool_selector.selected)
-	if tool_name == "Station site":
-		region.station_sites.append({"city_id": city_id, "point": point})
-		map_view.set_transit_overlay(true)
-		road_status_label.text = "Station site reserved for %s." % region.get_city_name(city_id)
-	elif not planning_has_start:
-		planning_start_point = point
-		planning_has_start = true
-		map_view.set_planning_preview(point, tool_name)
-		_update_road_status()
-		return
-	else:
-		var start_city: int = region.city_id_at_point(planning_start_point)
-		if start_city != city_id or point.distance_to(planning_start_point) < 0.1:
-			road_status_label.text = "Choose a second point at least 100 m away in the same city."
-			return
-		var guide: Dictionary = {"city_id": city_id, "points": PackedVector2Array([planning_start_point, point])}
-		if tool_name == "Growth corridor":
-			region.urban_corridors.append(guide)
-			road_status_label.text = "Growth corridor added for %s." % region.get_city_name(city_id)
-		else:
-			region.rail_reservations.append(guide)
-			map_view.set_transit_overlay(true)
-			road_status_label.text = "Rail corridor reserved for %s." % region.get_city_name(city_id)
-		planning_has_start = false
-		map_view.set_planning_preview(Vector2.INF)
-	DevelopmentPlanner.refresh_candidates(region)
-	_refresh_inspector(false)
-	map_view.queue_redraw()
 
 
 func _on_road_draw_selected(_index: int) -> void:
@@ -2394,48 +2261,30 @@ func _on_road_snap_toggled(_enabled: bool) -> void:
 	_update_road_snapping()
 
 
-func _on_road_length_snap_toggled(_enabled: bool) -> void:
-	_update_road_snapping()
-
-
 func _update_road_snapping() -> void:
-	map_view.set_road_input_mode(_road_draw_mode(), road_snap_toggle.button_pressed, road_length_snap_toggle.button_pressed)
+	road_draw.road_class = _road_class()
+	road_draw.mode = _road_draw_mode()
+	road_draw.snapping = road_snap_toggle.button_pressed
+	map_view.set_road_input_mode(_road_draw_mode(), road_snap_toggle.button_pressed)
 
 
 func _road_draw_mode() -> String:
 	return road_draw_selector.get_item_text(road_draw_selector.selected)
 
 
-func _road_required_guides() -> int:
-	return 1 if _road_draw_mode() in [RoadRouteBuilder.CURVED, RoadRouteBuilder.MULTIPOINT] else 0
-
-
 func _road_class() -> String:
-	return RoadLinkData.HIGHWAY if road_tool_selector.get_item_text(road_tool_selector.selected) == "Highway" else RoadLinkData.ARTERIAL
+	match road_tool_selector.get_item_text(road_tool_selector.selected):
+		"Highway":
+			return RoadLinkData.HIGHWAY
+		"Collector":
+			return RoadLinkData.COLLECTOR
+	return RoadLinkData.ARTERIAL
 
 
 func _on_road_node_clicked(node_id: int) -> void:
 	map_view.selected_local_street = Vector2i(-1, -1)
 	var tool_name: String = road_tool_selector.get_item_text(road_tool_selector.selected)
-	if tool_name in ["Growth corridor", "Rail corridor", "Station site"]:
-		_on_planning_point(region.road_nodes[node_id].position_km)
-		return
 	match tool_name:
-		"Arterial", "Highway":
-			if road_start_node == -1 or not pending_road_preview.is_empty():
-				_cancel_road_preview()
-				road_start_node = node_id
-				road_start_position = Vector2.INF
-				road_waypoints.clear()
-				road_last_guide_click = false
-				pending_road_preview.clear()
-				map_view.set_road_preview(road_start_node, road_waypoints, {},road_start_position)
-			else:
-				if road_waypoints.size() < _road_required_guides() or (_road_draw_mode() == RoadRouteBuilder.MULTIPOINT and road_waypoints.size() % 2 == 0):
-					road_status_label.text = "Place a curve guide before choosing the end." if _road_draw_mode() == RoadRouteBuilder.MULTIPOINT else "Add a curve guide before choosing the end."
-					return
-				_request_road_preview(node_id,region.road_nodes[node_id].position_km)
-			_refresh_crossing_controls()
 		"Interchange":
 			pending_road_preview = RoadPlanner.interchange_preview(region, node_id, -1, Vector2.ZERO, _current_day_key())
 			map_view.set_road_preview(-1, PackedVector2Array(), pending_road_preview)
@@ -2446,7 +2295,10 @@ func _on_road_node_clicked(node_id: int) -> void:
 			else:
 				selected_road_link_id = -1
 				hud.show_inspector()
+				var control: String = JunctionTypes.at(region, node_id)
 				inspector.text = "[font_size=21][b]%s[/b][/font_size]\n\nNode %d  •  %.1f, %.1f km\nHighway access: %s" % [node.display_name(), node_id, node.position_km.x, node.position_km.y, "yes" if node.is_interchange else "no"]
+				if control != "":
+					inspector.text += "\n[b]%s[/b] (set by the roads that meet here)\n%s" % [control, JunctionTypes.DESCRIPTION[control]]
 	_update_road_status()
 
 
@@ -2455,26 +2307,6 @@ func _on_road_link_clicked(link_id: int, world_position: Vector2) -> void:
 		deferred_region_edits.append(Callable(self, "_on_road_link_clicked").bind(link_id, world_position))
 		return
 	var tool_name: String = road_tool_selector.get_item_text(road_tool_selector.selected)
-	if tool_name in ["Growth corridor", "Rail corridor", "Station site"]:
-		_on_planning_point(world_position)
-		return
-	if tool_name in ["Arterial","Highway"]:
-		if road_start_node == -1 or not pending_road_preview.is_empty():
-			_cancel_road_preview()
-			road_start_node=-2
-			var index:int=RoadGraph.link_index(region,link_id)
-			if index<0: return
-			road_start_position=RoadPlanner.closest_point(region.road_links[index].points,world_position)
-			road_waypoints.clear()
-			pending_road_preview.clear()
-			map_view.set_road_preview(road_start_node,road_waypoints,{},road_start_position)
-		else:
-			if road_waypoints.size()<_road_required_guides() or _road_draw_mode()==RoadRouteBuilder.MULTIPOINT and road_waypoints.size()%2==0:
-				road_status_label.text="Place a curve guide before choosing the end."
-				return
-			_request_road_preview(-1,world_position)
-		_update_road_status()
-		return
 	if tool_name != "Junction":
 		hud.show_inspector()
 		map_view.selected_local_street = Vector2i(-1, -1)
@@ -2510,104 +2342,47 @@ func _on_road_empty_clicked(world_position: Vector2) -> void:
 		deferred_region_edits.append(Callable(self, "_on_road_empty_clicked").bind(world_position))
 		return
 	var tool_name: String = road_tool_selector.get_item_text(road_tool_selector.selected)
-	if tool_name in ["Growth corridor", "Rail corridor", "Station site"]:
-		_on_planning_point(world_position)
-		return
 	if tool_name == "Junction":
 		var result: Dictionary = RoadPlanner.add_junction(region, world_position)
 		road_status_label.text = "Junction added." if result["ok"] else result["reason"]
 		if result["ok"]:
 			_rebuild_after_road_change()
-	elif (tool_name == "Arterial" or tool_name == "Highway") and road_start_node != -1:
-		if _road_draw_mode() == RoadRouteBuilder.STRAIGHT or (_road_draw_mode() == RoadRouteBuilder.CURVED and road_waypoints.size() >= 1):
-			road_status_label.text = "Double click empty land to finish the arterial, or choose an existing node."
-			return
-		var point: Vector2 = RoadPlanner.snap_position(region, road_start_node, road_waypoints, world_position, _road_class(), _road_draw_mode(), road_snap_toggle.button_pressed, road_length_snap_toggle.button_pressed) if road_start_node>=0 and (road_snap_toggle.button_pressed or road_length_snap_toggle.button_pressed) else world_position
-		var placing_guide: bool = _road_draw_mode() == RoadRouteBuilder.MULTIPOINT and road_waypoints.size() % 2 == 0
-		if placing_guide:
-			var curve_start: Vector2 = road_waypoints[-1] if not road_waypoints.is_empty() else _road_start_world()
-			if point.distance_to(curve_start) < 0.02:
-				road_status_label.text = "Move the curve guide away from its start."
-				return
-		if _road_draw_mode() == RoadRouteBuilder.MULTIPOINT and road_waypoints.size() % 2 == 1:
-			if (RoadPlanner.player_route(region, road_start_node, point, _road_class(), road_waypoints, RoadRouteBuilder.MULTIPOINT) if road_start_node>=0 else RoadRouteBuilder.build_player(region,road_start_position,point,_road_class(),road_waypoints,RoadRouteBuilder.MULTIPOINT)).is_empty():
-				road_status_label.text = "This curve cannot be placed here. Adjust its guide or end."
-				return
-		road_waypoints.append(point)
-		road_last_guide_click = placing_guide
-		road_last_click_position = world_position
-		map_view.set_road_preview(road_start_node, road_waypoints, {},road_start_position)
-		_update_road_status()
 
 
-func _on_road_empty_double_clicked(world_position: Vector2) -> void:
-	if road_start_node == -1 or _road_class() != RoadLinkData.ARTERIAL:
+## Road drawing: every click starts the road, bends a curve or queues a
+## segment, and the road carries on from there (see RoadDrawTool).
+func _on_road_draw_clicked(world_position: Vector2, tolerance_km: float = -1.0) -> void:
+	if region == null:
 		return
-	var guides: PackedVector2Array = road_waypoints.duplicate()
-	var endpoint: Vector2 = world_position
-	if _road_draw_mode() == RoadRouteBuilder.MULTIPOINT:
-		if road_last_guide_click and guides.size() % 2 == 1 and road_last_click_position.distance_to(world_position) < 0.02:
-			guides.remove_at(guides.size() - 1)
-		if guides.size() % 2 == 0 and not guides.is_empty():
-			endpoint = guides[-1]
-			guides.remove_at(guides.size() - 1)
-		if guides.is_empty() or guides.size() % 2 == 0:
-			road_status_label.text = "Place a curve guide and end before finishing."
-			return
-	elif guides.size() < _road_required_guides():
-		road_status_label.text = "Add %d curve guide%s first." % [_road_required_guides(), "s" if _road_required_guides() != 1 else ""]
-		return
-	if endpoint == world_position and road_start_node>=0 and (road_snap_toggle.button_pressed or road_length_snap_toggle.button_pressed):
-		endpoint = RoadPlanner.snap_position(region, road_start_node, guides, world_position, _road_class(), _road_draw_mode(), road_snap_toggle.button_pressed, road_length_snap_toggle.button_pressed)
-	_request_road_preview(-1,endpoint,{},guides)
+	_update_road_snapping()
+	var result: Dictionary = road_draw.click(region, world_position, tolerance_km if tolerance_km > 0.0 else map_view.road_snap_tolerance_km())
+	match result.kind:
+		"error":
+			road_draw_notice = result.reason
+		"segment":
+			road_draw_notice = ""
+			_pump_road_draws()
+		_:
+			road_draw_notice = ""
+	map_view.refresh_dynamic()
 	_update_road_status()
 
 
-func _on_crossing_selected(index: int) -> void:
-	if index < 0 or index >= pending_road_preview.get("crossings", []).size():
+## Hand placed segments to the background builder, batching whatever was
+## clicked while it was busy.
+func _pump_road_draws() -> void:
+	if road_draw.pending.is_empty() or road_rebuild_thread != null or region == null:
 		return
-	crossing_level_selector.select(0 if pending_road_preview["crossings"][index]["above"] else 1)
-
-
-func _on_crossing_level_selected(index: int) -> void:
-	if pending_road_preview.is_empty() or crossing_selector.selected < 0:
+	if _region_snapshot_busy():
 		return
-	var choices: Dictionary = {}
-	for crossing in pending_road_preview["crossings"]:
-		choices[crossing["key"]] = crossing["above"]
-	var selected_crossing: Dictionary = pending_road_preview["crossings"][crossing_selector.selected]
-	choices[selected_crossing["key"]] = index == 0
-	_request_road_preview(pending_road_preview["to"],pending_road_preview["end_position"],choices,pending_road_preview["waypoints"])
-	_update_road_status()
+	_start_region_edit({"kind": "road_segments", "segments": road_draw.take_pending(), "day_key": _current_day_key()})
 
 
-func _refresh_crossing_controls() -> void:
-	var crossings: Array = pending_road_preview.get("crossings", [])
-	var selected_index: int = maxi(0, crossing_selector.selected)
-	crossing_controls.visible = pending_road_preview.get("kind", "") == "New road" and pending_road_preview.get("ok", false)
-	crossing_controls.get_child(0).visible = not crossings.is_empty()
-	crossing_selector.visible = not crossings.is_empty()
-	crossing_level_selector.visible = not crossings.is_empty()
-	crossing_selector.clear()
-	for index in range(crossings.size()):
-		crossing_selector.add_item("Crossing %d" % (index + 1))
-	if not crossings.is_empty():
-		selected_index = mini(selected_index, crossings.size() - 1)
-		crossing_selector.select(selected_index)
-		_on_crossing_selected(selected_index)
-	var impact: Dictionary = pending_road_preview.get("land_impact", {})
-	road_impact_label.text = "Land %.1f ha  •  Construction $%s  •  Structures $%s  •  Acquisition $%s  •  Demolition/site $%s  •  Local streets $%s" % [
-		float(impact.get("land_ha", 0.0)), _format_count(int(pending_road_preview.get("construction_cost", 0))),
-		_format_count(int(pending_road_preview.get("structure_cost", 0)) + int(pending_road_preview.get("terrain_impact",{}).get("cost",0)) + int(impact.get("local_bridge_cost", 0))), _format_count(int(impact.get("land_cost", 0))),
-		_format_count(int(impact.get("home_cost", 0)) + int(impact.get("job_cost", 0)) + int(impact.get("site_cost", 0))),
-		_format_count(int(impact.get("street_cost", 0)))]
+
 
 
 func _on_road_build_pressed() -> void:
-	if road_preview_thread!=null or not road_preview_request.is_empty():
-		road_status_label.text="Preparing road connection…"
-		return
-	if _region_snapshot_busy() or not development_waiting_approval.is_empty():
+	if _region_snapshot_busy():
 		deferred_region_edits.append(Callable(self, "_on_road_build_pressed"))
 		return
 	_start_region_edit({"kind":"road","preview":pending_road_preview.duplicate(true),"day_key":_current_day_key()})
@@ -2618,30 +2393,18 @@ func _start_region_edit(request:Dictionary) -> void:
 	var task:=Callable(RoadRebuild,"edit").bind(region,traffic_state,calendar_clock.unix_seconds,flow_profile,request)
 	if worker.start(task,Thread.PRIORITY_NORMAL)!=OK:
 		road_status_label.text="Could not start construction planning. Please retry."
-		approving_keys.clear()
-		zoning_button.disabled = false
 		return
 	road_rebuild_thread=worker
 	road_build_button.disabled=true
 	discard_road_rebuild=false
 	_discard_pending_day()
 	road_status_label.text="Preparing construction and road access…"
-	if request.kind in ["approval","approvals"]: zoning_status_label.text="Preparing development…"
 
 
 func _cancel_road_preview() -> void:
-	road_preview_serial+=1
-	road_preview_request.clear()
-	road_start_position=Vector2.INF
-	road_start_node = -1
-	planning_has_start = false
-	if map_view != null:
-		map_view.set_planning_preview(Vector2.INF)
-	road_waypoints.clear()
-	road_last_guide_click = false
+	road_draw.reset()
+	road_draw_notice = ""
 	pending_road_preview.clear()
-	if crossing_controls != null:
-		crossing_controls.visible = false
 	if map_view != null:
 		map_view.set_road_preview(-1, PackedVector2Array(), {})
 	_update_road_status()
@@ -2650,16 +2413,12 @@ func _cancel_road_preview() -> void:
 func _update_road_status() -> void:
 	if road_status_label == null or region == null:
 		return
-	if road_rebuild_thread!=null:
+	if road_rebuild_thread!=null and not road_draw_selector.visible:
 		road_build_button.disabled=true
 		road_status_label.text="Preparing construction and road access…"
 		return
 	if map_view != null and map_view.map_mode == "Zoning":
 		road_status_label.text = zoning_tool_message
-		return
-	if road_preview_thread!=null or not road_preview_request.is_empty():
-		road_build_button.disabled=true
-		road_status_label.text="Preparing road connection…"
 		return
 	var owner_id: int = int(pending_road_preview.get("owner_id", 0))
 	road_build_button.disabled = pending_road_preview.is_empty() or not pending_road_preview.get("ok", false) or (not region.dev_mode and region.jurisdictions[owner_id].treasury < float(pending_road_preview.get("cost", 0)))
@@ -2683,66 +2442,25 @@ func _update_road_status() -> void:
 			road_status_label.text += "  •  %.1f km tunnel" % float(terrain_impact["tunnel_km"])
 		if float(terrain_impact.get("earthwork_km", 0.0)) > 0.0:
 			road_status_label.text += "  •  %.1f km grading" % float(terrain_impact["earthwork_km"])
-	elif road_start_node != -1:
-		if _road_draw_mode() == RoadRouteBuilder.MULTIPOINT:
-			if _road_class() == RoadLinkData.HIGHWAY:
-				road_status_label.text = "Click a curve guide, then its end. Repeat to continue; choose an interchange to finish. Esc cancels." if road_waypoints.size() % 2 == 0 else "Click the curve end to lock it, or choose an interchange to finish. Esc cancels."
-			else:
-				road_status_label.text = "Click a curve guide, then its end. Repeat to continue; double click an end to finish. Esc cancels." if road_waypoints.size() % 2 == 0 else "Click the curve end to lock it, or double click there to finish. Esc cancels."
-		elif _road_draw_mode() == RoadRouteBuilder.CURVED:
-			road_status_label.text = "Click a curve guide, then choose an interchange to finish. Esc cancels." if _road_class() == RoadLinkData.HIGHWAY else "Click a curve guide, then choose a node or double click empty land to finish. Esc cancels."
+	elif road_draw_selector.visible:
+		var queued: int = road_draw.pending.size() + road_draw.sent.size()
+		var queued_text: String = "  •  Preparing %d segment%s" % [queued, "s" if queued != 1 else ""] if queued > 0 else ""
+		if not road_draw_notice.is_empty():
+			road_status_label.text = road_draw_notice + queued_text
+		elif not road_draw.active:
+			road_status_label.text = ("Click an interchange or road to start the highway" if _road_class() == RoadLinkData.HIGHWAY else "Click a road or junction to start") + queued_text
+		elif road_draw.mode == RoadRouteBuilder.CURVED and road_draw.guide == Vector2.INF:
+			road_status_label.text = "Click where the curve should bend  •  Esc stops" + queued_text
 		else:
-			road_status_label.text = "Choose an interchange to finish. Esc cancels." if _road_class() == RoadLinkData.HIGHWAY else "Choose a road node, or double click empty land to finish. Esc cancels."
+			road_status_label.text = "Click to place the next point  •  Esc or right click stops" + queued_text
 	elif road_tool_selector.get_item_text(road_tool_selector.selected) == "Demolish":
 		road_status_label.text = "Click an open road to preview demolition."
-	elif road_tool_selector.get_item_text(road_tool_selector.selected) in ["Growth corridor", "Rail corridor"]:
-		road_status_label.text = "Choose the other end of the planning corridor. Esc cancels." if planning_has_start else "Click the first corridor point. This guide shapes future development suggestions."
-	elif road_tool_selector.get_item_text(road_tool_selector.selected) == "Station site":
-		road_status_label.text = "Click a station site. Nearby districts receive higher growth priority."
 	else:
 		road_status_label.text = region.road_project_notice if not region.road_project_notice.is_empty() else "Draw between roads or nodes  •  Connections are included in the preview"
 
 
-func _road_start_world() -> Vector2:
-	return region.road_nodes[road_start_node].position_km if road_start_node>=0 else road_start_position
 
 
-func _request_road_preview(to:int,end:Vector2,choices:Dictionary={},guides:PackedVector2Array=PackedVector2Array()) -> void:
-	road_preview_serial+=1
-	road_preview_request={"from":road_start_node if road_start_node>=0 else -1,"to":to,"road_class":_road_class(),"waypoints":road_waypoints.duplicate() if guides.is_empty() else guides.duplicate(),"day_key":_current_day_key(),"draw_mode":_road_draw_mode(),"end_position":end,"crossing_choices":choices.duplicate(),"start_position":_road_start_world()}
-	_start_road_preview()
-	_update_road_status()
-
-
-func _start_road_preview() -> void:
-	if road_preview_thread!=null or road_preview_request.is_empty(): return
-	road_preview_job=RoadPreviewJob.new()
-	road_preview_job.source=region
-	road_preview_job.request=road_preview_request
-	road_preview_job.serial=road_preview_serial
-	road_preview_request={}
-	var worker:=Thread.new()
-	if worker.start(road_preview_job.run,Thread.PRIORITY_NORMAL)==OK:
-		road_preview_thread=worker
-	else:
-		pending_road_preview={"ok":false,"reason":"Could not prepare road preview. Try the endpoint again."}
-
-
-func _poll_road_preview() -> void:
-	if road_preview_thread==null: return
-	if road_preview_thread.is_alive(): return
-	var result:Dictionary=road_preview_thread.wait_to_finish()
-	road_preview_thread=null
-	if result.get("serial",-1)==road_preview_serial and region!=null:
-		if result.seed==region.generation_seed and result.revision==region.road_geometry_revision:
-			pending_road_preview=result.preview
-		else:
-			pending_road_preview={"ok":false,"reason":"Road network changed. Choose the endpoint again to refresh its preview."}
-		map_view.set_road_preview(road_start_node,road_waypoints,pending_road_preview,road_start_position)
-		_refresh_crossing_controls()
-		_update_road_status()
-	_start_road_preview()
-	_update_road_status()
 
 
 func _rebuild_after_road_change(changed_city_ids: Array[int] = [], new_district_only: bool = false) -> void:
@@ -2785,34 +2503,39 @@ func _poll_road_rebuild() -> void:
 	road_rebuild_thread = null
 	if discard_road_rebuild:
 		discard_road_rebuild = false
+		road_draw.finish_sent()
 		return
-	approving_keys.clear()
+	if result.get("edit_kind","")=="road_segments":
+		road_draw.finish_sent()
+		var failures: Array = result.get("edit_outcome",{}).get("failures",[])
+		road_draw_notice = "" if failures.is_empty() else "%d segment%s not built: %s" % [failures.size(), "s" if failures.size() != 1 else "", failures[0].reason]
 	if result.get("edit_failed",false):
-		zoning_button.disabled = false
 		_update_road_status()
 		road_status_label.text=result.reason
-		if result.edit_kind in ["approval","approvals"]: zoning_status_label.text=result.reason
+		if result.edit_kind=="join_city" and selected_jurisdiction_id >= 0:
+			_refresh_join_button(region.jurisdictions[selected_jurisdiction_id])
+			join_city_button.text = result.reason
+		if result.edit_kind in ["place_district", "fill_gap"]:
+			district_status.text=result.reason
 		if result.edit_kind=="parks":
 			_request_park_preview()
 			park_status.text=result.reason+"\nRefreshing park preview…"
 		return
 	if result.is_empty() or not result["errors"].is_empty():
 		push_error("Road recalculation failed.")
-		zoning_button.disabled = false
-		zoning_status_label.text = "Could not apply development. Please retry."
 		return
 	var publish_started:=Time.get_ticks_usec()
 	last_road_rebuild_stages_us=result.get("stages_us",{})
 	var old_data: Dictionary = {"region": region, "flow": flow_profile, "traffic_state": traffic_state, "traffic_profile": traffic_profile}
 	region = result["region"]
 	region.dev_mode = dev_mode_enabled
-	development_prepared.clear()
 	for city_id in result.get("refresh_cities", []):
 		if not development_dirty_cities.has(int(city_id)): development_dirty_cities.append(int(city_id))
 	flow_profile = result["flow"]
 	traffic_state = result["traffic_state"]
 	traffic_profile = traffic_state.profile
 	map_view.region = region
+	map_view.refresh_terrain()
 	if result.get("edit_kind","")=="parks":
 		map_view.park_blocks.clear()
 		park_preview.clear()
@@ -2824,15 +2547,24 @@ func _poll_road_rebuild() -> void:
 			selected_road_link_id=-1
 			map_view.set_selected_road_link(-1)
 	var edit_kind: String = result.get("edit_kind","")
-	if edit_kind in ["road", "parks", "approval", "approvals"]:
+	if edit_kind == "fill_gap":
+		_update_district_ghost()
+		district_status.text = "Built %s for $%s." % [region.neighborhoods[int(result.edit_outcome.neighborhood_id)].name, _format_count(result.edit_outcome.cost)]
+	if edit_kind == "place_district":
+		_update_district_ghost()
+		district_status.text = "District placed. Its streets open as the town grows."
+	if edit_kind in ["road", "road_segments", "parks", "join_city", "place_district", "fill_gap"]:
 		undo_stack.push_region(_edit_label(result), old_data["region"], traffic_state.day_key)
-	if levels.area_id >= region.jurisdictions.size():
+	if levels.area_id >= region.jurisdictions.size() or not levels.can_enter(levels.area_id) and levels.area_id != levels.home_area():
 		levels.reset()
 	_refresh_navigation()
-	if result.get("edit_kind","")=="approval": zoning_status_label.text="Development updated."
-	if result.get("edit_kind","")=="approvals":
-		zoning_tool_message="%d projects approved. %s"%[result.edit_outcome.approved,result.edit_outcome.reason]
-		zoning_status_label.text=zoning_tool_message
+	if result.get("edit_kind","")=="join_city":
+		inspector_notice = "%s joined. Exploring around it…" % region.cities[result.edit_outcome.joined].name
+		_on_jurisdiction_selected(region.city_jurisdiction_ids[result.edit_outcome.joined])
+	if result.get("edit_kind","")=="explore":
+		var found: Array = result.edit_outcome.get("discovered", [])
+		var names: Array = found.map(func(id): return region.cities[id].name)
+		inspector_notice = "Explored around %s. Discovered: %s." % [region.cities[result.edit_outcome.explored].name, ", ".join(names) if not names.is_empty() else "no new towns"]
 	map_view.set_hour_carry_summary({})
 	map_view.set_flow_profile(flow_profile)
 	map_view.set_traffic_profile(traffic_profile)
@@ -2883,9 +2615,15 @@ func _refresh_review_queue() -> void:
 	if review_queue == null:
 		return
 	var showing: bool = region != null and map_view.map_mode == "Zoning" and map_view.park_mode.is_empty()
-	review_queue_label.visible = showing
-	review_queue.visible = showing
-	review_approve_button.visible = showing
+	# Growth sites exist only while towns start districts by themselves.
+	review_queue_label.visible = showing and GrowthDirector.AUTO_DISTRICTS
+	review_queue.visible = review_queue_label.visible
+	if policy_controls != null:
+		policy_controls.visible = showing
+		if not showing and policy_place_button.button_pressed:
+			policy_place_button.button_pressed = false
+		elif showing and policy_list.item_count != region.growth_policies.size():
+			_refresh_policy_list()
 	if not showing:
 		return
 	var selected_keys: Dictionary = {}
@@ -2895,9 +2633,9 @@ func _refresh_review_queue() -> void:
 	review_queue.clear()
 	review_queue_keys.clear()
 	var city_filter: int = region.city_jurisdiction_ids.find(selected_jurisdiction_id)
-	review_queue_label.text = "GROWTH REVIEW · %s" % ("city projects" if city_filter >= 0 else "top 80 state projects; select a city for more")
+	review_queue_label.text = "GROWTH · districts filling in (%s)" % ("this city" if city_filter >= 0 else "top 80; select a city for more")
 	for candidate in region.development_candidates:
-		if int(candidate["neighborhood_id"]) >= 0 or not candidate.has("urban_sector"):
+		if int(candidate["neighborhood_id"]) >= 0 or not candidate.has("area_piece"):
 			continue
 		if city_filter >= 0 and int(candidate["city_id"]) != city_filter:
 			continue
@@ -2905,33 +2643,10 @@ func _refresh_review_queue() -> void:
 			break
 		var key: String = candidate["key"]
 		var city_name: String = region.cities[int(candidate["city_id"])]["name"]
-		review_queue.add_item("%s · %.0f ha · $%s" % [city_name, StateGeography.polygon_area(candidate["polygon"]) * 100.0, _format_count(candidate["layout"].total_cost())])
+		review_queue.add_item("%s · %.0f ha · $%s · %s" % [city_name, StateGeography.polygon_area(candidate["polygon"]) * 100.0, _format_count(candidate["layout"].total_cost()), GrowthDirector.describe(region, candidate)])
 		review_queue_keys.append(key)
 		if selected_keys.has(key):
 			review_queue.select(review_queue_keys.size() - 1, false)
-	review_approve_button.disabled = review_queue_keys.is_empty()
-
-
-func _approve_review_selection() -> void:
-	if region == null:
-		return
-	var keys: Array[String] = []
-	for index in review_queue.get_selected_items():
-		if index < review_queue_keys.size():
-			keys.append(review_queue_keys[index])
-	if keys.is_empty():
-		return
-	if _region_snapshot_busy():
-		deferred_region_edits.append(Callable(self, "_approve_review_keys").bind(keys))
-		return
-	_approve_review_keys(keys)
-
-
-func _approve_review_keys(keys: Array[String]) -> void:
-	if _region_snapshot_busy() or not development_waiting_approval.is_empty():
-		deferred_region_edits.append(Callable(self, "_approve_review_keys").bind(keys))
-		return
-	_start_region_edit({"kind":"approvals","keys":keys.duplicate()})
 
 
 func _refresh_toll_controls() -> void:
@@ -3030,35 +2745,14 @@ func _format_count(value: int) -> String:
 	return digits + formatted
 
 
-func _request_development_preparation(candidate: Dictionary) -> void:
-	if int(candidate.neighborhood_id) >= 0:
-		development_preparation_request.clear()
-		return
-	var shares: Dictionary = development_controls.shares()
-	var density: Dictionary = development_controls.densities()
-	var stamp := DevelopmentPlanner.preparation_stamp(region, candidate, shares, density)
-	if development_prepared.get("stamp", -1) == stamp: return
-	if development_job != null and development_job.request.kind == "prepare" and development_job.request.get("stamp", -1) == stamp: return
-	development_preparation_request = {"kind":"prepare", "key":candidate.key, "shares":shares, "density":density, "stamp":stamp}
-
-
 func _start_development_job() -> void:
 	if region == null or development_thread != null or road_rebuild_thread != null or _region_snapshot_busy(): return
 	if generation_start_pending or generation_thread != null or generation_render_pending: return
-	if not development_waiting_approval.is_empty():
-		var approval := development_waiting_approval
-		development_waiting_approval = {}
-		approval["prepared"] = development_prepared
-		_start_region_edit(approval)
-		return
 	if not deferred_region_edits.is_empty(): return
 	var request: Dictionary
 	if not park_preparation_request.is_empty():
 		request=park_preparation_request
 		park_preparation_request={}
-	elif not development_preparation_request.is_empty():
-		request = development_preparation_request
-		development_preparation_request = {}
 	elif not development_dirty_cities.is_empty():
 		request = {"kind":"suggestions", "cities":development_dirty_cities.duplicate()}
 	else: return
@@ -3086,22 +2780,199 @@ func _poll_development_job() -> void:
 		if result.serial==park_preview_serial:
 			park_preview=result.packet
 			_show_park_preview()
-	elif result.get("kind", "") == "prepare":
-		development_prepared = result.packet
 	elif region != null and preload("res://scripts/simulation/development_job.gd").publish_suggestions(region, result):
 		development_dirty_cities.clear()
 		_refresh_inspector(false)
 		map_view.queue_redraw()
-	if not development_waiting_approval.is_empty() and not _region_snapshot_busy():
-		var request := development_waiting_approval
-		development_waiting_approval = {}
-		request["prepared"] = development_prepared
-		_start_region_edit(request)
+
+
+# --- Placed districts ------------------------------------------------------------
+
+func _build_district_controls() -> void:
+	district_status = hud.shape_status
+	district_status.text = "Pick a district shape, then click the map to place it."
+	for shape in DistrictTemplates.SHAPES:
+		var shape_id: String = shape.id
+		var button: Button = hud.add_shape_button(shape.name, "", PackedVector2Array(), [])
+		button.pressed.connect(func() -> void: _choose_district("" if _placing_shape() == shape_id else _district_id(shape_id)))
+		district_buttons[shape_id] = button
+	var labels: Array = []
+	for block in DistrictTemplates.BLOCK_SIZES:
+		labels.append("%d×%d m" % [block[0] * 40, block[1] * 40])
+	district_settings = hud.add_shape_settings(labels, DistrictTemplates.MAX_BLOCKS)
+	district_settings.block.select(DistrictTemplates.BLOCK_SIZES.find(district_block))
+	district_settings.width.value = district_size[0]
+	district_settings.depth.value = district_size[1]
+	district_settings.arm.value = district_size[2]
+	district_settings.block.item_selected.connect(func(index: int) -> void:
+		district_block = DistrictTemplates.BLOCK_SIZES[index]
+		_district_settings_changed())
+	district_settings.width.value_changed.connect(func(value: float) -> void:
+		district_size[0] = int(value)
+		_district_settings_changed())
+	district_settings.depth.value_changed.connect(func(value: float) -> void:
+		district_size[1] = int(value)
+		_district_settings_changed())
+	district_settings.arm.value_changed.connect(func(value: float) -> void:
+		district_size[2] = int(value)
+		_district_settings_changed())
+	_refresh_shape_glyphs()
+	hud.shape_row.add_child(VSeparator.new())
+	# Gap fills: an irregular gap between districts.
+	var gap := PackedVector2Array([Vector2(0, 0), Vector2(0.6, 0.05), Vector2(1.0, 0), Vector2(0.95, 0.5), Vector2(1.0, 0.8), Vector2(0.45, 0.75), Vector2(0.05, 0.8), Vector2(0.1, 0.4)])
+	for kind in GapFill.ORDER:
+		var spec: Dictionary = GapFill.KINDS[kind]
+		var button: Button = hud.add_shape_button(spec.name, "%s\n%s\nClick a gap between districts. $%s a hectare." % [spec.name, spec.about, _format_count(spec.cost_per_ha)], gap, [], FILL_TINTS[kind])
+		var fill_id: String = "fill:" + kind
+		button.pressed.connect(func() -> void: _choose_district("" if map_view.district_placing == fill_id else fill_id))
+		district_buttons[fill_id] = button
+	map_view.district_hovered.connect(func(point: Vector2) -> void:
+		district_cursor = point
+		_update_district_ghost())
+	map_view.district_turned.connect(_turn_district)
+	map_view.district_clicked.connect(_place_district)
+
+
+## The template id for `shape` at the current block and district size.
+func _district_id(shape: String) -> String:
+	return DistrictTemplates.make_id(shape, district_block, district_size)
+
+
+## The shape being placed, or "" (also for a gap fill).
+func _placing_shape() -> String:
+	if map_view == null or map_view.district_placing.is_empty() or map_view.district_placing.begins_with("fill:"):
+		return ""
+	return map_view.district_placing.get_slice(":", 0)
+
+
+## Shape glyphs and tooltips for the current settings.
+func _refresh_shape_glyphs() -> void:
+	for shape in DistrictTemplates.SHAPES:
+		var template: Dictionary = DistrictTemplates.by_id(_district_id(shape.id))
+		var at_origin := {"template": template.id, "origin": Vector2.ZERO, "axis": Vector2.RIGHT}
+		var size: Vector2 = DistrictTemplates.size_km(template) * 1000.0
+		var button: Button = district_buttons[shape.id]
+		hud.set_shape_glyph(button, DistrictTemplates.outline(at_origin), DistrictTemplates.preview_streets(at_origin))
+		button.tooltip_text = "%s\n%d × %d m" % [template.name, roundi(size.x), roundi(size.y)]
+
+
+func _district_settings_changed() -> void:
+	_refresh_shape_glyphs()
+	var shape: String = _placing_shape()
+	district_settings.arm.editable = shape != "rect"
+	if not shape.is_empty():
+		map_view.set_district_placing(_district_id(shape))
+		_update_district_ghost()
+
+
+## Starts placing a district shape, or stops with "".
+func _choose_district(template_id: String) -> void:
+	var pressed: String = template_id if template_id.begins_with("fill:") else template_id.get_slice(":", 0)
+	if not district_settings.is_empty():
+		# Rectangles have no arm.
+		district_settings.arm.editable = pressed != "rect"
+	for id in district_buttons:
+		district_buttons[id].set_pressed_no_signal(id == pressed and not template_id.is_empty())
+	if not template_id.is_empty() and park_tool_selector != null and park_tool_selector.selected != 0:
+		park_tool_selector.select(0)
+		_set_park_tool(0)
+	map_view.set_district_placing(template_id)
+	# While placing, the map shows where land is worth most (where the town
+	# wants to grow); the previous view returns afterwards.
+	if not template_id.is_empty() and view_before_placing == "-":
+		view_before_placing = info_view
+		set_info_view(InfoViews.GROWTH)
+	elif template_id.is_empty() and view_before_placing != "-":
+		set_info_view(view_before_placing)
+		view_before_placing = "-"
+	_refresh_demand()
+	district_status.text = _district_hint() if not template_id.is_empty() else "Pick a district shape, then click the map to place it."
+	if not template_id.is_empty():
+		_update_district_ghost()
+
+
+func _refresh_demand() -> void:
+	if region == null or hud == null:
+		return
+	var city_id: int = region.city_jurisdiction_ids.find(selected_jurisdiction_id)
+	if city_id < 0:
+		city_id = region.start_city_id
+	if city_id >= 0:
+		hud.set_demand(GrowthDirector.demand(region, city_id))
+
+
+func _district_hint() -> String:
+	if map_view != null and map_view.district_placing.begins_with("fill:"):
+		return "Click a gap between districts to fill it · Esc stops."
+	return "Click to place · R or right-click turns · Esc stops. Snaps to districts and main roads."
+
+
+func _turn_district() -> void:
+	district_quarter = (district_quarter + 1) % 4
+	_update_district_ghost()
+
+
+func _district_city(point: Vector2) -> int:
+	var city_id: int = region.city_id_at_point(point)
+	return city_id if city_id >= 0 else region.start_city_id
+
+
+func _update_district_ghost() -> void:
+	if region == null or map_view.district_placing.is_empty() or district_cursor == Vector2.INF:
+		return
+	var city_id: int = _district_city(district_cursor)
+	if map_view.district_placing.begins_with("fill:"):
+		_update_fill_ghost(city_id, map_view.district_placing.substr(5))
+		return
+	var placement: Dictionary = DistrictTemplates.snap(region, city_id, map_view.district_placing, district_cursor, district_quarter)
+	if placement.is_empty():
+		return
+	var reason: String = DistrictTemplates.check(region, city_id, placement)
+	map_view.district_ghost = {"placement": placement, "city_id": city_id, "polygon": DistrictTemplates.outline(placement), "streets": DistrictTemplates.preview_streets(placement), "ok": reason.is_empty(), "reason": reason}
+	var worth: Array = InfoViews.why_here(region, city_id, StateGeography._bounds(map_view.district_ghost.polygon).get_center())
+	var snapped: Array = placement.get("snapped", [])
+	var to: String = "" if snapped.is_empty() else "  •  Snapped to " + " and ".join(snapped.map(func(kind): return "a district" if kind == "district" else "a main road"))
+	if road_rebuild_thread == null:
+		district_status.text = (reason if not reason.is_empty() else "Click to place") + to + ("\n%s · %s" % [worth[0], String(worth[1]).to_lower()] if worth.size() >= 2 else "")
+	map_view.refresh_dynamic()
+
+
+func _update_fill_ghost(city_id: int, kind: String) -> void:
+	var gap: Dictionary = GapFill.find(region, city_id, district_cursor)
+	if not gap.has("polygon"):
+		map_view.district_ghost = {}
+		if road_rebuild_thread == null:
+			district_status.text = gap.reason
+		map_view.refresh_dynamic()
+		return
+	var price: int = GapFill.cost(kind, gap.area_km2)
+	var affordable: bool = region.dev_mode or region.jurisdictions[region.city_jurisdiction_ids[city_id]].treasury >= price
+	map_view.district_ghost = {"fill": kind, "point": district_cursor, "city_id": city_id, "polygon": gap.polygon, "streets": [], "ok": affordable, "reason": "" if affordable else "Not enough money."}
+	if road_rebuild_thread == null:
+		district_status.text = "%s · %.1f ha · $%s%s" % [GapFill.KINDS[kind].name, gap.area_km2 * 100.0, _format_count(price), "" if affordable else " · not enough money"]
+	map_view.refresh_dynamic()
+
+
+func _place_district(point: Vector2) -> void:
+	district_cursor = point
+	_update_district_ghost()
+	var ghost: Dictionary = map_view.district_ghost
+	if ghost.is_empty() or not ghost.ok:
+		return
+	if _region_snapshot_busy():
+		district_status.text = "Still building the last change…"
+		return
+	if ghost.has("fill"):
+		district_status.text = "Building the %s…" % String(GapFill.KINDS[ghost.fill].name).to_lower()
+		_start_region_edit({"kind": "fill_gap", "city_id": ghost.city_id, "point": ghost.point, "fill": ghost.fill})
+		return
+	district_status.text = "Laying out the district's streets…"
+	_start_region_edit({"kind": "place_district", "city_id": ghost.city_id, "placement": ghost.placement})
 
 
 func _build_park_controls() -> void:
 	park_tool_selector=OptionButton.new()
-	for title in ["Development districts","Create park","Return park to zoning"]: park_tool_selector.add_item(title)
+	for title in ["Parks…","Create park","Return park to zoning"]: park_tool_selector.add_item(title)
 	park_tool_selector.item_selected.connect(_set_park_tool)
 	hud.slots.Zoning.add_child(park_tool_selector)
 	park_status=Label.new()
@@ -3138,6 +3009,8 @@ func _show_park_preview() -> void:
 	park_status.tooltip_text="Parks provide up to +8 desirability within 500 m.\nInterior local streets close; perimeter, collector and arterial roads remain.\nCreation costs $100,000/ha plus clearing and displacement.\nPark upkeep is $50/ha/day; closed streets stop incurring upkeep.\nReturning a park to zoning restores its local streets and enables future construction, with no refund or immediate occupancy."
 
 func _set_park_tool(index:int) -> void:
+	if index>0 and map_view!=null and not map_view.district_placing.is_empty():
+		_choose_district("")
 	map_view.set_park_mode(["","Create","Remove"][index])
 	park_status.visible=index>0
 	park_apply.visible=index>0
@@ -3163,7 +3036,7 @@ func _apply_park_packet(packet:Dictionary) -> void:
 func _navigate_to(area_id: int, animate: bool = true) -> void:
 	if region == null or area_id < 0 or area_id >= region.jurisdictions.size():
 		return
-	if area_id != 0 and not levels.can_enter(area_id):
+	if area_id != levels.home_area() and not levels.can_enter(area_id):
 		return
 	levels.area_id = area_id
 	var area = region.jurisdictions[area_id]
@@ -3216,8 +3089,44 @@ func _focus_bounds(area) -> Rect2:
 	return developed.grow(maxf(1.5, maxf(developed.size.x, developed.size.y) * 0.25))
 
 
+## Join appears on a discovered town; it explains what is still missing.
+func _refresh_join_button(area) -> void:
+	var city_id: int = region.city_jurisdiction_ids.find(area.id) if area.kind == "City" else -1
+	join_city_button.visible = city_id >= 0 and CityUnlocks.status(region, city_id) == CityUnlocks.DISCOVERED
+	if not join_city_button.visible:
+		return
+	var requirement: Dictionary = CityUnlocks.join_requirement(region, city_id)
+	join_city_button.disabled = not requirement.ok or road_rebuild_thread != null
+	join_city_button.text = "Join %s" % area.name if requirement.ok else "Join %s: %s" % [area.name, requirement.reason]
+
+
+## Exploring around a joined town (founding the towns beyond, growing the
+## world) runs in the background after the join, as its own region edit. It
+## is not an undo step: undoing the join undoes both.
+func _explore_next() -> void:
+	# The player's own queued roads go first.
+	if region == null or road_rebuild_thread != null or not road_draw.pending.is_empty():
+		return
+	var city_id: int = CityUnlocks.awaiting_exploration(region)
+	if city_id >= 0:
+		_start_region_edit({"kind": "explore", "city_id": city_id})
+		road_status_label.text = "Exploring around %s…" % region.cities[city_id].name
+
+
+func _on_join_city_pressed() -> void:
+	var city_id: int = region.city_jurisdiction_ids.find(selected_jurisdiction_id)
+	if city_id < 0 or not CityUnlocks.join_requirement(region, city_id).ok:
+		return
+	if _region_snapshot_busy():
+		deferred_region_edits.append(Callable(self, "_on_join_city_pressed"))
+		return
+	join_city_button.disabled = true
+	join_city_button.text = "Joining %s…" % region.cities[city_id].name
+	_start_region_edit({"kind": "join_city", "city_id": city_id})
+
+
 func _navigate_up() -> void:
-	if region != null and levels.parent_area() >= 0:
+	if region != null and levels.parent_area() >= 0 and levels.can_enter(levels.parent_area()):
 		_navigate_to(levels.parent_area())
 
 
@@ -3241,6 +3150,14 @@ func _on_minimap_point(world_point: Vector2) -> void:
 
 func _on_area_hovered(area_id: int, screen_position: Vector2) -> void:
 	var drawing: bool = road_tool_selector.selected > 0 or not map_view.park_mode.is_empty()
+	# Growth view: "Why here?" for the land under the cursor.
+	if info_view == InfoViews.GROWTH and region != null and not drawing:
+		var city_id: int = int(map_view.info_overlay.get("city_id", -1))
+		var lines: Array = InfoViews.why_here(region, city_id, map_view._screen_to_world(screen_position)) if city_id >= 0 else []
+		if not lines.is_empty():
+			hover_card_area_id = -1
+			hover_card.show_at(screen_position, lines[0], lines[1], lines[2], lines[3])
+			return
 	if region == null or area_id < 0 or area_id == levels.area_id or drawing:
 		hover_card.hide()
 		hover_card_area_id = -1
@@ -3277,10 +3194,17 @@ func _edit_label(result: Dictionary) -> String:
 			if outcome.has("project"):
 				return "Fund %s" % str(outcome.project.kind).to_lower()
 			return "Road change"
+		"place_district":
+			return "Place district"
+		"fill_gap":
+			return "Fill gap"
+		"join_city":
+			return "Join %s" % region.cities[int(outcome.get("joined", 0))].name if outcome.has("joined") else "Join town"
+		"road_segments":
+			var built: int = int(outcome.get("built", 0))
+			return "Build %d road segment%s" % [built, "s" if built != 1 else ""]
 		"parks":
 			return "Park changes"
-		"approvals":
-			return "Approve %d projects" % int(outcome.get("approved", 0))
 	return "Development change"
 
 
@@ -3462,6 +3386,139 @@ func clear_flow_trace() -> void:
 	transit_tool.refresh_lines()
 
 
+## The district's buildings by kind, most common first ("812 row houses,
+## 40 apartments, 3 mid-rises"); lots grow taller by themselves (G3).
+func _building_mix(neighborhood) -> String:
+	var counts: Dictionary = {}
+	for b in neighborhood.buildings:
+		if b.state == "Complete":
+			counts[b.type] = int(counts.get(b.type, 0)) + 1
+	var kinds: Array = counts.keys()
+	kinds.sort_custom(func(a, b): return counts[a] > counts[b])
+	var parts: Array = []
+	for kind in kinds.slice(0, 4):
+		parts.append("%d %s%s" % [counts[kind], String(kind).to_lower(), "" if counts[kind] == 1 else "s"])
+	return ", ".join(parts)
+
+
+# --- Growth policies (G5) -------------------------------------------------------
+
+func _build_policy_controls() -> void:
+	policy_controls = VBoxContainer.new()
+	policy_controls.visible = false
+	hud.slots.Zoning.add_child(policy_controls)
+	var heading := Label.new()
+	heading.text = "POLICIES · steer what grows where"
+	policy_controls.add_child(heading)
+	var row := HBoxContainer.new()
+	policy_controls.add_child(row)
+	policy_kind_input = OptionButton.new()
+	for kind in GrowthPolicies.ORDER:
+		policy_kind_input.add_item(GrowthPolicies.KINDS[kind].name)
+	policy_kind_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	policy_kind_input.item_selected.connect(func(_index: int) -> void: _refresh_policy_areas())
+	row.add_child(policy_kind_input)
+	policy_area_input = OptionButton.new()
+	row.add_child(policy_area_input)
+	policy_place_button = Button.new()
+	policy_place_button.text = "Place on map"
+	policy_place_button.toggle_mode = true
+	policy_place_button.tooltip_text = "Then click a district, a stop, a road or any spot, depending on the area"
+	policy_place_button.toggled.connect(func(on: bool) -> void:
+		map_view.policy_placing = on
+		policy_status.text = _policy_hint() if on else "")
+	policy_controls.add_child(policy_place_button)
+	policy_status = Label.new()
+	policy_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	policy_controls.add_child(policy_status)
+	policy_list = ItemList.new()
+	policy_list.custom_minimum_size.y = 72
+	policy_list.item_selected.connect(_show_policy_card)
+	policy_controls.add_child(policy_list)
+	policy_remove_button = Button.new()
+	policy_remove_button.text = "Remove policy"
+	policy_remove_button.pressed.connect(_remove_selected_policy)
+	policy_controls.add_child(policy_remove_button)
+	_refresh_policy_areas()
+
+
+func _selected_policy_kind() -> String:
+	return GrowthPolicies.ORDER[maxi(0, policy_kind_input.selected)]
+
+
+func _refresh_policy_areas() -> void:
+	policy_area_input.clear()
+	for area in GrowthPolicies.KINDS[_selected_policy_kind()].areas:
+		policy_area_input.add_item(area)
+	var spec: Dictionary = GrowthPolicies.KINDS[_selected_policy_kind()]
+	policy_kind_input.tooltip_text = "%s\nTrade-off: %s\nCost: $%d" % [spec.effect, spec.tradeoff, spec.cost]
+	if policy_place_button != null and policy_place_button.button_pressed:
+		policy_status.text = _policy_hint()
+
+
+func _policy_hint() -> String:
+	match policy_area_input.get_item_text(maxi(0, policy_area_input.selected)):
+		"District": return "Click a district."
+		"Stop radius": return "Click a transit stop."
+		"Corridor": return "Click an arterial or collector."
+	return "Click the centre of the area."
+
+
+func _on_policy_point(world: Vector2) -> void:
+	if region == null:
+		return
+	if _region_snapshot_busy():
+		deferred_region_edits.append(Callable(self, "_on_policy_point").bind(world))
+		return
+	var area: Dictionary = GrowthPolicies.area_at(region, policy_area_input.get_item_text(maxi(0, policy_area_input.selected)), world)
+	var result: Dictionary = GrowthPolicies.add(region, _selected_policy_kind(), area)
+	if not result.ok:
+		policy_status.text = result.reason
+		return
+	_discard_pending_day()
+	policy_status.text = "%s set %s. It acts on future growth and rebuilding." % [GrowthPolicies.KINDS[result.policy.kind].name, result.policy.label]
+	policy_place_button.button_pressed = false
+	_refresh_policy_list()
+	_refresh_region_summary()
+	refresh_info_view()
+	map_view.refresh_static()
+	map_view.queue_redraw()
+
+
+func _refresh_policy_list() -> void:
+	if policy_list == null or region == null:
+		return
+	policy_list.clear()
+	for policy in region.growth_policies:
+		policy_list.add_item("%s · %s" % [GrowthPolicies.KINDS[policy.kind].name, policy.label])
+	policy_remove_button.disabled = true
+
+
+func _show_policy_card(index: int) -> void:
+	if region == null or index < 0 or index >= region.growth_policies.size():
+		return
+	policy_remove_button.disabled = false
+	var lines: PackedStringArray = GrowthPolicies.card(region, region.growth_policies[index])
+	inspector.text = "[font_size=22][b]Policy[/b][/font_size]\n" + "\n".join(lines)
+	inspector.scroll_to_line(0)
+
+
+func _remove_selected_policy() -> void:
+	if region == null or policy_list.get_selected_items().is_empty():
+		return
+	if _region_snapshot_busy():
+		deferred_region_edits.append(Callable(self, "_remove_selected_policy"))
+		return
+	var index: int = policy_list.get_selected_items()[0]
+	if index >= region.growth_policies.size():
+		return
+	_discard_pending_day()
+	GrowthPolicies.remove(region, int(region.growth_policies[index].id))
+	_refresh_policy_list()
+	refresh_info_view()
+	map_view.queue_redraw()
+
+
 # --- Info views ---------------------------------------------------------------
 
 ## Colour the current level's areas by one figure (InfoViews), or "" for none.
@@ -3503,7 +3560,7 @@ func set_3d_view(on: bool) -> void:
 		return
 	city_tilted = on
 	if on:
-		if hud.section in ["Roads", "Zoning", "Planning"]:
+		if hud.section in ["Roads", "Zoning"]:
 			hud.select_section("")
 		var center: Vector2 = map_view._screen_to_world(map_view.size * 0.5)
 		var width_km: float = map_view.size.x / maxf(0.001, map_view._map_scale() * map_view.zoom)
@@ -3554,6 +3611,9 @@ func _on_city_view_clicked(world: Vector2, double_click: bool) -> void:
 		else:
 			transit_tool.add_point(world)
 		return
+	if map_view._drawing_roads():
+		_on_road_draw_clicked(world, _city_view_tolerance_km(world))
+		return
 	var area_id: int = levels.area_at(world)
 	if double_click:
 		_on_area_activated(area_id)
@@ -3567,7 +3627,16 @@ func _on_city_view_hovered(world: Vector2, screen_position: Vector2) -> void:
 	if transit_tool.drawing:
 		transit_tool.hover(world)
 		return
+	if map_view._drawing_roads():
+		road_draw.hover(region, world, _city_view_tolerance_km(world))
+		return
 	_on_area_hovered(levels.area_at(world), screen_position)
+
+
+## The road tool's snapping reach in the tilted view: 14 px on the ground.
+func _city_view_tolerance_km(world: Vector2) -> float:
+	var screen: Vector2 = city_view.screen_of(world)
+	return maxf(0.005, city_view.world_at(screen + Vector2(14, 0)).distance_to(world))
 
 
 ## Q/E turn the 2D map and Home faces north again (the 3D view handles its own).

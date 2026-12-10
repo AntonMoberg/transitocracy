@@ -24,7 +24,7 @@ func _run_checks() -> void:
 		await process_frame
 		max_frame_ms = maxf(max_frame_ms, float(Time.get_ticks_usec() - frame_start) / 1000.0)
 	_check(main.last_dynamics_day_key == old_day_key + 1, "clock must advance after the aggregate traffic day")
-	_check(max_frame_ms < 100.0, "the aggregate day handoff must not block the UI")
+	_check(max_frame_ms < 100.0, "the aggregate day handoff must not block the UI (%.0f ms)" % max_frame_ms)
 	_check(main.traffic_state.next_bin >= 1 and main.map_view._is_recorded_time(), "midnight must arrive with the first traffic bin ready to display")
 	var cleanup_start: int = Time.get_ticks_msec()
 	while (not main.retired_data_threads.is_empty() or not main.retired_data_backlog.is_empty()) and Time.get_ticks_msec() - cleanup_start < 10000:

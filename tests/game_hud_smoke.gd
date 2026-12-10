@@ -28,13 +28,18 @@ func _run() -> void:
 		var pixels: float = map._map_scale()*map.zoom
 		var map_size: Vector2 = map.size
 		await _capture("hud_%d_overview" % resolution.x)
-		for section in ["Roads","Planning","Zoning","Map","Statistics","Menu"]:
+		for section in ["Roads","Zoning","Map","Statistics","Menu"]:
 			hud.section_buttons[section].pressed.emit()
 			for step in range(3): await process_frame
-			_check(hud.section==section and hud.drawers[section].visible,"Toolbar did not open "+section)
+			# Zoning opens its district shapes bar; its drawer (parks and
+			# policies) opens from there.
+			var panel: Control = hud.shape_bar if section=="Zoning" else hud.drawers[section]
+			_check(hud.section==section and panel.visible,"Toolbar did not open "+section)
+			if section=="Zoning":
+				_check(not hud.drawers.Zoning.visible,"The Zoning drawer must stay closed until asked for")
 			_check(map.size==map_size,"Opening "+section+" resized the map")
 			_check(map._screen_to_world(map.size*.5).distance_to(center)<.0001 and absf(map._map_scale()*map.zoom-pixels)<.001,"Opening "+section+" changed the camera")
-			var drawer: Rect2 = hud.drawers[section].get_global_rect()
+			var drawer: Rect2 = panel.get_global_rect()
 			_check(drawer.position.x>=0 and drawer.end.x<=main.size.x+.1 and drawer.end.y<hud.footer.position.y,"Drawer does not fit: "+section)
 			# Clicking a panel's padding must not select or build underneath it.
 			await _click(drawer.position+Vector2(3,3))
@@ -47,15 +52,11 @@ func _run() -> void:
 		_check(map_clicks==0,"Toolbar click reached the map")
 	# Road palettes and the shared selector must drive the same tool state.
 	hud.section_buttons.Roads.pressed.emit()
-	hud.tool_buttons[2].pressed.emit()
-	_check(map.road_tool=="Highway" and main.road_tool_selector.selected==2,"Highway palette is not wired")
-	main.road_start_node = 0
+	hud.tool_buttons[3].pressed.emit()
+	_check(map.road_tool=="Highway" and main.road_tool_selector.selected==3,"Highway palette is not wired")
+	main.road_draw.active = true
 	main._dismiss_hud()
-	_check(main.road_start_node==-1 and hud.section=="Roads","Escape must cancel the unfinished route before closing its tools")
-	main._dismiss_hud()
-	hud.section_buttons.Planning.pressed.emit()
-	hud.tool_buttons[5].pressed.emit()
-	_check(map.road_tool=="Station site","Planning palette is not wired")
+	_check(not main.road_draw.active and hud.section=="Roads","Escape must stop the road being drawn before closing its tools")
 	main._dismiss_hud()
 	hud.section_buttons.Map.pressed.emit()
 	hud.map_buttons.Traffic.button_pressed = true
@@ -110,11 +111,6 @@ func _run() -> void:
 		main._on_candidate_selected(candidate_id)
 		await Fixture.settle_map(self,map)
 		await _capture("hud_zoning")
-		main.development_controls.zoning_popup.popup_centered(Vector2i(380,0))
-		await process_frame
-		await _capture("hud_development")
-		main._dismiss_hud()
-		_check(not main.development_controls.zoning_popup.visible and hud.inspector_panel.visible,"Escape did not dismiss the zoning popup before its inspector")
 		hud.select_section("Roads")
 		await _capture("hud_roads")
 	if not failures.is_empty(): push_error("; ".join(failures))

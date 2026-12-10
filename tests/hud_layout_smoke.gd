@@ -16,9 +16,9 @@ func _run() -> void:
 		root.size = resolution
 		for step in range(5): await process_frame
 		_check(main.map_view.position==Vector2.ZERO and main.map_view.size==main.size,"Map must fill the window")
-		_check(main.hud.footer.get_rect().end.x<=main.size.x+.1,"Toolbar overflow")
+		_check(main.hud.footer.get_rect().end.x<=main.size.x+.1,"Toolbar overflow at %s: footer ends at %.0f px" % [resolution, main.hud.footer.get_rect().end.x])
 		_check(main.hud.footer.size.y<=81,"Toolbar must stay compact")
-		for section in ["Roads","Zoning","Planning","Map","Statistics","Menu"]:
+		for section in ["Roads","Zoning","Map","Statistics","Menu"]:
 			main.hud.select_section(section,false)
 			main.hud.show_inspector()
 			for step in range(3): await process_frame

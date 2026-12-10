@@ -22,6 +22,8 @@ func cancel() -> void:
 static func publish_suggestions(region, result: Dictionary) -> bool:
 	if result.get("kind", "") != "suggestions" or result.stamp != Planner.planning_stamp(region): return false
 	for field in result.payload: region.set(field, result.payload[field])
+	# Countdowns live on the main region, so the player's latest pause or
+	# reject decisions are kept; only new suggestions get a countdown.
 	return true
 
 func run() -> Dictionary:
@@ -35,14 +37,10 @@ func run() -> Dictionary:
 	var stamp := Planner.planning_stamp(region)
 	if request.kind == "parks_preview":
 		return {"kind":"parks_preview","serial":request.serial,"packet":load("res://scripts/simulation/municipal_parks.gd").preview(region,request.selection,request.remove)}
-	if request.kind == "prepare":
-		var id: int = int(region.development_candidate_keys.get(request.key, -1))
-		var packet := Planner.prepare_approval(region, id, request.shares, request.density)
-		return {"kind": "prepare", "key": request.key, "packet": packet}
 	var cities: Array[int] = []
 	cities.assign(request.cities)
 	Planner.refresh_candidates(region, cities)
 	var payload := {}
-	for field in ["development_candidates", "development_candidate_keys", "development_candidate_cells", "development_candidate_city_ids", "urban_grid_domains", "urban_district_cells", "urban_sector_merges", "urban_sector_merge_members", "city_border_seams"]:
+	for field in ["development_candidates", "development_candidate_keys", "development_candidate_cells", "development_candidate_city_ids", "city_border_seams", "development_area_cache"]:
 		payload[field] = region.get(field)
 	return {"kind": "suggestions", "stamp": stamp, "payload": payload}

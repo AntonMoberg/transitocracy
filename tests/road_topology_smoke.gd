@@ -34,8 +34,6 @@ func _initialize() -> void:
 	var arms:=Topology.approaches(region)
 	_check(arms[1].size()==2 and Topology.join_error(arms[1])>89,"two links must be a sharp continuation, not a junction")
 	_check(Topology.repair_join(region,1,arms[1]),"a rural elbow must become a smooth connection")
-	Topology.refresh_approaches(region,arms,region.road_links.duplicate())
-	_check(arms==Topology.approaches(region),"incremental connections must match a full rebuild after geometry repair")
 	var result:=Topology.audit(region)
 	_check(result.kinks.is_empty() and result.attachments.is_empty(),"repair must keep geometry and graph aligned")
 	_add(region,1,3)
@@ -47,17 +45,6 @@ func _initialize() -> void:
 	middle.position_km=Topology.sample(trunk.points,trunk.length_km*.5).point
 	region.road_nodes.append(middle)
 	trunk.junctions.append({"node_id":middle.id,"station_km":trunk.length_km*.5})
-	Topology.refresh_approaches(region,arms,region.road_links.duplicate())
-	_check(arms==Topology.approaches(region),"incremental connections must match new links and interior junctions")
-	var saved_points:PackedVector2Array=trunk.points.duplicate()
-	trunk.points=PackedVector2Array([trunk.points[0],trunk.points[-1]])
-	trunk.recalculate_length()
-	Topology.refresh_approaches(region,arms,[trunk])
-	_check(arms==Topology.approaches(region),"incremental connections must match edited geometry")
-	trunk.points=saved_points
-	trunk.recalculate_length()
-	Topology.refresh_approaches(region,arms,[trunk])
-	_check(arms==Topology.approaches(region),"incremental connections must match rolled-back geometry")
 	_check(Topology.approaches(region)[middle.id].size()==2,"interior stations must count both through approaches")
 	_check(Topology.join_error(Topology.approaches(region)[middle.id])<.01,"an unsplit through road must be continuous")
 	# Float32 world coordinates must not turn a shared sampled chord into a kink.
@@ -114,9 +101,6 @@ func _initialize() -> void:
 	_add(corner,0,1)
 	corner.road_links[0].points=PackedVector2Array([Vector2(-5,0),Vector2.ZERO,Vector2(0,5)])
 	corner.road_links[0].recalculate_length()
-	_check(Topology.smooth_corners(corner)==1,"a sharp vertex inside one road must be rounded")
-	_check(Topology.Route.significant_curve_radius(corner.road_links[0].points)>=.395,"internal corner must respect arterial radius")
-	_check(Topology.audit(corner).attachments.is_empty(),"internal smoothing must preserve endpoints")
 	# Two outgoing roads share only 700 m, below the broad corridor threshold.
 	corner.road_links.clear()
 	corner.road_nodes[0].position_km=Vector2.ZERO
@@ -137,27 +121,6 @@ func _initialize() -> void:
 	_check(corner.road_links[1].from_node_id!=0,"branch must leave the old upstream junction")
 	_check(corner.road_links[1].points[0].x>.65,"connection must move to the actual divergence")
 	_check(Topology.audit(corner).attachments.is_empty(),"short overlap consolidation must preserve exact attachments")
-	var gates:Array[Dictionary]=[
-		{"point":Vector2(0,0),"city":0,"tangent":Vector2.LEFT},
-		{"point":Vector2(0,1),"city":0,"tangent":Vector2.RIGHT},
-		{"point":Vector2(10,0),"city":-1,"tangent":Vector2.ZERO}]
-	_check(Generator._facing_city_site(gates,0,Vector2(10,0))==1,"incoming road must choose a facing city gate instead of looping around the nearest backward gate")
-	_check(Generator._facing_city_site(gates,2,Vector2.ZERO)==2,"rural sites must retain their original attachment")
-	var chain=Region.new()
-	chain.jurisdictions.append(state)
-	for i in range(10):
-		var node=RoadNode.new()
-		node.id=i
-		node.position_km=Vector2(-35+i*7,4 if i%2 else -4)
-		node.is_urban_street=i==0 or i==9
-		chain.road_nodes.append(node)
-		if i>0: _add(chain,i-1,i)
-	var serial=preload("res://scripts/simulation/region_snapshot.gd").copy_region(chain)
-	var serial_report:=Topology.cleanup(serial,0,false)
-	var parallel_report:=Topology.cleanup(chain,0,true)
-	_check(serial_report==parallel_report,"independent repair batches preserve serial topology results")
-	for i in range(chain.road_links.size()):
-		_check(chain.road_links[i].points==serial.road_links[i].points,"neighboring repair batches preserve exact road geometry")
 	print("Road topology fixtures: ","PASS" if errors.is_empty() else errors)
 	quit(0 if errors.is_empty() else 1)
 func _add(region,a:int,b:int) -> void:

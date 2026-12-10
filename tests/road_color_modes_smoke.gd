@@ -10,7 +10,7 @@ func _initialize() -> void:
 
 
 func _run() -> void:
-	var main = await UiFixture.attach(self, 1)
+	var main = await UiFixture.attach(self, 1729, true)
 	var deadline: int = Time.get_ticks_msec() + 300000
 	while main.region == null and Time.get_ticks_msec() < deadline:
 		await process_frame
@@ -130,7 +130,7 @@ func _run() -> void:
 	if Vector2(stale_day_sample.x, stale_day_sample.y).distance_to(main.traffic_state.last_served[0]) > 0.001:
 		_fail("Day mode reused a stale daily estimate after the calendar moved on")
 		return
-	main.map_size_selector.select(0)
+	main.large_scale_simulation = false
 	main._generate_region(1729)
 	deadline = Time.get_ticks_msec() + 300000
 	while (main.generation_start_pending or main.generation_thread != null or main.generation_render_pending) and Time.get_ticks_msec() < deadline:

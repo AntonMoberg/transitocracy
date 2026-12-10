@@ -30,7 +30,7 @@ static func get_script_static():
 static func _single_preview(region, from_id: int, to_id: int, road_class: String, waypoints: PackedVector2Array, day_key: int, draw_mode: String = RoadRouteBuilder.AUTO, end_position: Vector2 = Vector2.ZERO, crossing_choices: Dictionary = {}) -> Dictionary:
 	if from_id < 0 or from_id >= region.road_nodes.size() or to_id < -1 or to_id >= region.road_nodes.size() or from_id == to_id or (to_id < 0 and (road_class == RoadLinkData.HIGHWAY or draw_mode == RoadRouteBuilder.AUTO)):
 		return {"ok": false, "reason": "Choose two different road nodes."}
-	if road_class != RoadLinkData.ARTERIAL and road_class != RoadLinkData.HIGHWAY:
+	if road_class not in [RoadLinkData.COLLECTOR, RoadLinkData.ARTERIAL, RoadLinkData.HIGHWAY]:
 		return {"ok": false, "reason": "Unknown road class."}
 	if road_class == RoadLinkData.HIGHWAY and (not region.road_nodes[from_id].is_interchange or not region.road_nodes[to_id].is_interchange):
 		return {"ok": false, "reason": "Highways can connect only at active interchanges."}
@@ -38,7 +38,7 @@ static func _single_preview(region, from_id: int, to_id: int, road_class: String
 		return {"ok": false, "reason": "Keep the end junction inside the region."}
 	if to_id < 0:
 		for node in region.road_nodes:
-			if node.position_km.distance_to(end_position) < 0.2:
+			if node.position_km.distance_to(end_position) < 0.025:
 				return {"ok": false, "reason": "Use the nearby existing node to finish this road."}
 	for link in region.road_links:
 		if link.road_class == road_class and ((link.from_node_id == from_id and link.to_node_id == to_id) or (link.from_node_id == to_id and link.to_node_id == from_id)):
@@ -68,7 +68,7 @@ static func _single_preview(region, from_id: int, to_id: int, road_class: String
 	var length := _length(points)
 	if length < 0.1:
 		return {"ok": false, "reason": "Road is too short."}
-	var lanes := 2 if road_class == RoadLinkData.HIGHWAY else 1
+	var lanes := RoadLinkData.default_lanes(road_class)
 	var terrain_impact: Dictionary = RoadTerrain.preview(region, points, road_class)
 	if not terrain_impact["ok"]:
 		return terrain_impact
@@ -92,7 +92,7 @@ static func widen_preview(region, link_id: int, day_key: int) -> Dictionary:
 	var link = region.road_links[index]
 	if link.managed_neighborhood_id >= 0:
 		return {"ok": false, "reason": "This street is managed by its neighborhood development plan."}
-	var maximum := 5 if link.road_class == RoadLinkData.HIGHWAY else 3
+	var maximum: int = preload("res://scripts/simulation/street_cross_section.gd").max_lanes(link.road_class)
 	if link.lanes_per_direction >= maximum:
 		return {"ok": false, "reason": "This road is already at its lane limit."}
 	for project in region.road_projects:
@@ -735,138 +735,6 @@ static func _point_near_polyline(points: PackedVector2Array, point: Vector2) -> 
 		if Geometry2D.get_closest_point_to_segment(point, points[index - 1], points[index]).distance_to(point) < 0.002:
 			return true
 	return false
-
-
-static func snap_position(region, start_id: int, anchors: PackedVector2Array, point: Vector2, road_class: String, mode: String = RoadRouteBuilder.STRAIGHT, snap_angle: bool = true, snap_length: bool = false) -> Vector2:
-	return snap_guidance(region, start_id, anchors, point, road_class, mode, snap_angle, snap_length)["position"]
-
-
-static func snap_guidance(region, start_id: int, anchors: PackedVector2Array, point: Vector2, road_class: String, mode: String = RoadRouteBuilder.STRAIGHT, snap_angle: bool = true, snap_length: bool = false) -> Dictionary:
-	if start_id < 0 or start_id >= region.road_nodes.size():
-		return {"position": point, "reference": Vector2.RIGHT, "has_reference": false, "label": ""}
-	var origin: Vector2 = anchors[-1] if not anchors.is_empty() else region.road_nodes[start_id].position_km
-	var delta: Vector2 = point - origin
-	if delta.length_squared() < 0.000001:
-		return {"position": point, "reference": Vector2.RIGHT, "has_reference": false, "label": ""}
-	var connection := Vector2.ZERO
-	var reference_axis := Vector2.RIGHT
-	if mode == RoadRouteBuilder.MULTIPOINT and anchors.size() >= 2:
-		var last_end_index: int = anchors.size() - 1 if anchors.size() % 2 == 0 else anchors.size() - 2
-		reference_axis = (anchors[last_end_index] - anchors[last_end_index - 1]).normalized()
-	elif mode == RoadRouteBuilder.MULTIPOINT and anchors.size() == 1:
-		connection = road_connection_reference(region, start_id, anchors[0], road_class)
-		reference_axis = connection if connection != Vector2.ZERO else (anchors[0] - region.road_nodes[start_id].position_km).normalized()
-	elif not anchors.is_empty():
-		var previous: Vector2 = anchors[-2] if anchors.size() > 1 else region.road_nodes[start_id].position_km
-		reference_axis = (anchors[-1] - previous).normalized()
-	else:
-		connection = road_connection_reference(region, start_id, point, road_class)
-		if connection != Vector2.ZERO:
-			reference_axis = connection
-	if reference_axis.length_squared() < 0.000001:
-		reference_axis = Vector2.RIGHT
-	var relative: float = reference_axis.angle_to(delta)
-	var direction: Vector2 = reference_axis.rotated(roundf(relative / deg_to_rad(5.0)) * deg_to_rad(5.0)) if snap_angle else delta.normalized()
-	var length_km: float = roundf(delta.length() / 0.005) * 0.005 if snap_length else delta.length()
-	var position: Vector2 = origin + direction * length_km
-	var has_reference: bool = not anchors.is_empty() or connection != Vector2.ZERO
-	var display_angle: int = roundi(rad_to_deg(reference_axis.angle_to(direction)) / 5.0) * 5
-	var label: String = "Bearing %d°" % (roundi(rad_to_deg(direction.angle()) / 5.0) * 5)
-	if has_reference:
-		label = "%+d°" % display_angle if display_angle != 0 else "0°"
-	if snap_length:
-		label = "%s  ·  %d m" % [label, roundi(length_km * 1000.0)] if snap_angle else "%d m" % roundi(length_km * 1000.0)
-	return {"position": position, "reference": reference_axis, "has_reference": has_reference, "label": label, "length_m": roundi(length_km * 1000.0)}
-
-
-static func frozen_multi_curve(region, start_id: int, anchors: PackedVector2Array, road_class: String) -> PackedVector2Array:
-	var completed_count: int = anchors.size() - anchors.size() % 2
-	if completed_count < 2:
-		return PackedVector2Array()
-	var guides: PackedVector2Array = anchors.slice(0, completed_count)
-	var last: Vector2 = guides[-1]
-	guides.remove_at(guides.size() - 1)
-	return player_route(region, start_id, last, road_class, guides, RoadRouteBuilder.MULTIPOINT)
-
-
-static func multi_curve_preview(region, start_id: int, anchors: PackedVector2Array, end: Vector2, road_class: String, frozen: PackedVector2Array) -> PackedVector2Array:
-	if anchors.is_empty() or anchors.size() % 2 == 0:
-		return PackedVector2Array()
-	if anchors.size() == 1:
-		return player_route(region, start_id, end, road_class, anchors, RoadRouteBuilder.MULTIPOINT)
-	if frozen.is_empty():
-		return PackedVector2Array()
-	var incoming: Vector2 = (anchors[-2] - anchors[-3]).normalized()
-	var segment: PackedVector2Array = RoadRouteBuilder.build_player(region, anchors[-2], end, road_class, PackedVector2Array([anchors[-1]]), RoadRouteBuilder.CURVED, incoming)
-	if segment.is_empty():
-		return PackedVector2Array()
-	var route: PackedVector2Array = frozen.duplicate()
-	for index in range(1, segment.size()):
-		route.append(segment[index])
-	return route
-
-
-static func snap_reference(region, start_id: int, anchors: PackedVector2Array, point: Vector2, road_class: String, mode: String = RoadRouteBuilder.STRAIGHT) -> Vector2:
-	return snap_guidance(region, start_id, anchors, point, road_class, mode)["reference"]
-
-
-static func road_connection_reference(region, node_id: int, toward: Vector2, road_class: String) -> Vector2:
-	if node_id < 0 or node_id >= region.road_nodes.size():
-		return Vector2.ZERO
-	var preferred: Vector2 = toward - region.road_nodes[node_id].position_km
-	if preferred.length_squared() < 0.000001:
-		return Vector2.ZERO
-	preferred = preferred.normalized()
-	var best := Vector2.ZERO
-	var best_class_match := false
-	var best_score := -INF
-	var best_id := 2147483647
-	for link in region.road_links:
-		if link.points.size() < 2:
-			continue
-		var direction := Vector2.ZERO
-		if link.from_node_id == node_id:
-			direction = (link.points[0] - link.points[1]).normalized()
-		elif link.to_node_id == node_id:
-			direction = (link.points[-1] - link.points[-2]).normalized()
-		if direction == Vector2.ZERO:
-			continue
-		var class_match: bool = link.road_class == road_class
-		var score: float = direction.dot(preferred)
-		if best == Vector2.ZERO or (class_match and not best_class_match) or (class_match == best_class_match and (score > best_score + 0.000001 or (absf(score - best_score) <= 0.000001 and link.id < best_id))):
-			best = direction
-			best_class_match = class_match
-			best_score = score
-			best_id = link.id
-	return best
-
-
-static func arterial_continuation(region, node_id: int, toward: Vector2) -> Vector2:
-	if node_id < 0 or node_id >= region.road_nodes.size():
-		return Vector2.ZERO
-	var preferred: Vector2 = toward - region.road_nodes[node_id].position_km
-	if preferred.length_squared() < 0.000001:
-		return Vector2.ZERO
-	preferred = preferred.normalized()
-	var best := Vector2.ZERO
-	var best_score := -INF
-	var best_id := 2147483647
-	for link in region.road_links:
-		if link.road_class != RoadLinkData.ARTERIAL or link.points.size() < 2:
-			continue
-		var direction := Vector2.ZERO
-		if link.from_node_id == node_id:
-			direction = (link.points[0] - link.points[1]).normalized()
-		elif link.to_node_id == node_id:
-			direction = (link.points[-1] - link.points[-2]).normalized()
-		if direction == Vector2.ZERO:
-			continue
-		var score: float = direction.dot(preferred)
-		if score > best_score + 0.000001 or (absf(score - best_score) <= 0.000001 and link.id < best_id):
-			best = direction
-			best_score = score
-			best_id = link.id
-	return best
 
 
 static func player_route(region, start_id: int, end: Vector2, road_class: String, guides: PackedVector2Array, mode: String, end_id: int = -1) -> PackedVector2Array:

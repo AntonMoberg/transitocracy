@@ -43,31 +43,32 @@ func _run() -> void:
 	await _wait_for_mode(main, true)
 	var road_result: Dictionary = RoadPlanner.commit(main.region, preview, main._current_day_key())
 	_check(road_result.get("ok", false) and is_equal_approx(owner.treasury, -100.0), "Dev Mode must fund a road without debiting its owner.")
-	var candidate_id := -1
-	for candidate in main.region.development_candidates:
-		if candidate["neighborhood_id"] < 0 and candidate["frontage_link_id"] >= 0 and candidate.has("urban_sector"):
-			candidate_id = candidate["id"]
-			break
-	_check(candidate_id >= 0, "An arterial frontage candidate must be available for development.")
-	if candidate_id >= 0:
-		var candidate: Dictionary = main.region.development_candidates[candidate_id]
-		var city = main.region.jurisdictions[main.region.city_jurisdiction_ids[candidate["city_id"]]]
-		city.treasury = -200.0
-		var approval: Dictionary = DevelopmentPlanner.set_approval(main.region, candidate_id, true)
-		_check(approval.get("ok", false), "Dev Mode must approve development with an empty city treasury.")
-		if approval.get("ok", false):
-			var neighborhood = main.region.neighborhoods[candidate["neighborhood_id"]]
-			var plan = neighborhood.development_plan
-			_check(plan.reserved == 0 and is_equal_approx(city.treasury, -200.0), "Dev Mode approval must avoid creating a refundable reserve or debiting the city.")
-			main.dev_mode_button.button_pressed = false
-			await _wait_for_mode(main, false)
-			DevelopmentBudget.advance_day(main.region, main.region.current_day_key + 1)
-			_check(plan.constructing_phase == 0 and plan.status == "Awaiting funds", "Normal funding rules must return when Dev Mode is turned off.")
-			main.dev_mode_button.button_pressed = true
-			await _wait_for_mode(main, true)
-			DevelopmentBudget.advance_day(main.region, main.region.current_day_key + 1)
-			_check(plan.constructing_phase == 1 and plan.spent > 0 and plan.reserved == 0 and is_equal_approx(city.treasury, -200.0), "Dev Mode must fund construction phases automatically without spending city money.")
-			_check(RegionSnapshot.copy_region(main.region).dev_mode, "Worker snapshots must retain Dev Mode.")
+	# Place a district with an empty treasury.
+	var city_id: int = main.region.start_city_id
+	var city = main.region.jurisdictions[main.region.city_jurisdiction_ids[city_id]]
+	city.treasury = -200.0
+	var Templates = load("res://scripts/simulation/district_templates.gd")
+	var approval: Dictionary = {}
+	for template_id in Templates.PRESETS:
+		var placement: Dictionary = Templates.first_fit(main.region, city_id, template_id, main.region.cities[city_id].center_km)
+		if not placement.is_empty():
+			approval = Templates.apply(main.region, city_id, placement)
+			if approval.get("ok", false):
+				break
+	_check(approval.get("ok", false), "Dev Mode must place a district with an empty city treasury (%s)." % approval.get("reason", "no spot"))
+	if approval.get("ok", false):
+		var neighborhood = main.region.neighborhoods[-1]
+		var plan = neighborhood.development_plan
+		_check(plan.reserved == 0 and is_equal_approx(city.treasury, -200.0), "Dev Mode approval must avoid creating a refundable reserve or debiting the city.")
+		main.dev_mode_button.button_pressed = false
+		await _wait_for_mode(main, false)
+		DevelopmentBudget.advance_day(main.region, main.region.current_day_key + 1)
+		_check(plan.constructing_phase == 0 and plan.status == "Awaiting funds", "Normal funding rules must return when Dev Mode is turned off.")
+		main.dev_mode_button.button_pressed = true
+		await _wait_for_mode(main, true)
+		DevelopmentBudget.advance_day(main.region, main.region.current_day_key + 1)
+		_check(plan.constructing_phase == 1 and plan.spent > 0 and plan.reserved == 0 and is_equal_approx(city.treasury, -200.0), "Dev Mode must fund construction phases automatically without spending city money.")
+		_check(RegionSnapshot.copy_region(main.region).dev_mode, "Worker snapshots must retain Dev Mode.")
 	var large = RegionData.new()
 	large.is_large_scale = true
 	large.dev_mode = true

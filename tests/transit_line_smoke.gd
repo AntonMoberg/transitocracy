@@ -107,7 +107,7 @@ static func busiest_city(region) -> int:
 
 ## Stop positions spread across a city's built-up neighborhoods, edge to edge,
 ## each snapped onto the nearest street.
-static func stop_points_across(region, city_id: int, count: int) -> Array:
+static func stop_points_across(region, city_id: int, count: int, mode: String = TransitNetwork.BUS) -> Array:
 	var places: Array = []
 	for neighborhood_id in region.cities[city_id]["neighborhood_ids"]:
 		if region.neighborhoods[neighborhood_id].street_layout != null:
@@ -123,9 +123,15 @@ static func stop_points_across(region, city_id: int, count: int) -> Array:
 	for place in places:
 		if place.distance_to(first) > last.distance_to(first):
 			last = place
+	# Trams keep to main streets: run along the town's founding cross.
+	var city: Dictionary = region.cities[city_id]
+	if mode == TransitNetwork.TRAM and city.has("frame_km"):
+		var reach: float = maxf(0.4, city.frame_km.size.x * 0.5 - 0.7)
+		first = city.center_km - city.street_axis * reach
+		last = city.center_km + city.street_axis * reach
 	var points: Array = []
 	for step in range(count):
-		var stop: Dictionary = TransitNetwork.snap_stop(region, first.lerp(last, float(step) / float(count - 1)), city_id)
+		var stop: Dictionary = TransitNetwork.snap_stop(region, first.lerp(last, float(step) / float(count - 1)), city_id, mode)
 		if not stop.is_empty():
 			points.append(stop.point)
 	return points
@@ -146,7 +152,7 @@ static func local_street_midpoints(region, city_id: int) -> Array:
 			if layout.edge_paths.has(edge_id) or layout.nodes[int(edge.x)].distance_to(layout.nodes[int(edge.y)]) < 0.08:
 				continue
 			var middle: Vector2 = layout.nodes[int(edge.x)].lerp(layout.nodes[int(edge.y)], 0.5)
-			if found.is_empty() or middle.distance_to(found[0]) > 1.5:
+			if found.is_empty() or middle.distance_to(found[0]) > 0.8:
 				found.append(middle)
 				break
 		if found.size() == 2:

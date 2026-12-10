@@ -16,12 +16,11 @@ func _initialize() -> void:
 	AccessibilityCalculator.recalculate(repeat)
 	AccessibilityCalculator.recalculate(other)
 
-	var expected_total: int=first.cities.size()-first.starting_city_ids.size()
-	for city_id in first.starting_city_ids: expected_total+=int(first.cities[city_id].initial_neighborhood_count)
-	_check(first.region_ids.size() == 4 and first.county_ids.size() == 8 and first.cities.size() == 32 and first.neighborhoods.size() == expected_total, "a state must generate all five administrative tiers")
+	# Towns are founded with their streets (scripts/world/town_founding.gd);
+	# before that every town has its one seed district.
+	_check(first.region_ids.size() >= 1 and first.county_ids.size() >= 3 and first.cities.size() >= 8 and first.neighborhoods.size() == first.cities.size(), "a state must generate all five administrative tiers")
 	for city in first.cities:
-		var expected_count: int = int(city.get("initial_neighborhood_count", 1)) if first.starting_city_ids.has(city["id"]) else 1
-		_check(city["neighborhood_ids"].size() == expected_count and (expected_count >= 1 and expected_count <= 48 if first.starting_city_ids.has(city["id"]) else expected_count == 1), "only inhabited cities should start with developed neighborhood clusters")
+		_check(city["neighborhood_ids"].size() == 1, "every town starts with one seed district")
 	for neighborhood in first.neighborhoods:
 		_check(first.jurisdictions[0].contains_point(neighborhood.position_km), "generated neighborhoods must stay on playable land")
 		_check(first.jurisdiction_for_neighborhood(neighborhood.id, "State").id == 0 and first.jurisdiction_for_neighborhood(neighborhood.id, "County") != null, "every neighborhood must have state and county parents")

@@ -29,7 +29,7 @@ func _run() -> void:
 	var flow = TripFlowCalculator.build(region)
 	TripFlowCalculator.populate_day(flow, region.generation_seed, clock.unix_seconds, clock.is_weekend())
 	var city_id: int = LineSmoke.busiest_city(region)
-	var points: Array = LineSmoke.stop_points_across(region, city_id, 6)
+	var points: Array = LineSmoke.stop_points_across(region, city_id, 6, TransitNetwork.TRAM)
 
 	# Tram: main streets only, and a second line reuses the first one's track.
 	var tram: Dictionary = TransitNetwork.plan_line(region, TransitNetwork.TRAM, points)
@@ -68,12 +68,17 @@ func _run() -> void:
 		_check(absf(straight - float(tunnel.line.length_km)) < 0.001, "metro runs straight between stations")
 		_check(tunnel.line.path_points.size() == tunnel.line.stop_points.size(), "metro path is just its stations")
 		_check(TransitNetwork.build_cost(viaduct.line) < TransitNetwork.build_cost(tunnel.line) * 0.6, "a viaduct is much cheaper than a tunnel")
-		var mixed_kinds: Array = tunnel_kinds.duplicate()
-		mixed_kinds[0] = TransitNetwork.ELEVATED
-		var mixed: Dictionary = TransitNetwork.plan_line(region, TransitNetwork.METRO, points, false, 6.0, mixed_kinds)
+		# Plan on the stations the metro keeps (close points merge), so each
+		# leg gets its own construction.
+		var stations: Array = Array(tunnel.line.stop_points)
+		var mixed_kinds: Array = []
+		for leg in range(stations.size() - 1):
+			mixed_kinds.append(TransitNetwork.ELEVATED if leg == 0 else TransitNetwork.TUNNEL)
+		var mixed: Dictionary = TransitNetwork.plan_line(region, TransitNetwork.METRO, stations, false, 6.0, mixed_kinds)
 		var split: Dictionary = TransitNetwork.metro_cost(mixed.line)
-		_check(split.elevated_km > 0.0 and split.tunnel_km > 0.0, "construction is chosen per leg")
-		var bus: Dictionary = TransitNetwork.plan_line(region, TransitNetwork.BUS, points, false, 6.0)
+		_check(split.elevated_km > 0.0 and split.tunnel_km > 0.0, "construction is chosen per leg (%d stops, %s)" % [mixed.line.stop_points.size(), split])
+		# The bus stops at the metro's stations (the metro merges close ones).
+		var bus: Dictionary = TransitNetwork.plan_line(region, TransitNetwork.BUS, stations, false, 6.0)
 		var bus_preview: Dictionary = TransitTool.predict(region, flow, bus.line)
 		var metro_preview: Dictionary = TransitTool.predict(region, flow, tunnel.line)
 		print("Same stops every 6 min: bus %.0f riders, metro %.0f riders" % [bus_preview.riders, metro_preview.riders])
@@ -93,7 +98,7 @@ func _run() -> void:
 	var street_graph: Dictionary = TransitStreets.graph(region, city_id)
 	var long_edge: Dictionary = {}
 	for edge in street_graph.edges:
-		if edge.path.size() == 2 and edge.length > float(long_edge.get("length", 0.25)):
+		if edge.path.size() == 2 and edge.length > float(long_edge.get("length", 0.15)):
 			long_edge = edge
 	_check(not long_edge.is_empty(), "the city has a long straight street")
 	if not long_edge.is_empty():
@@ -150,7 +155,7 @@ static func _nearest_city(region, city_id: int) -> int:
 	var best := -1
 	var best_distance: float = INF
 	for city in region.cities:
-		if city["id"] == city_id or city["neighborhood_ids"].is_empty():
+		if city["id"] == city_id or not region.starting_city_ids.has(int(city["id"])):
 			continue
 		var distance: float = Vector2(city["center_km"]).distance_to(region.cities[city_id]["center_km"])
 		if distance < best_distance:

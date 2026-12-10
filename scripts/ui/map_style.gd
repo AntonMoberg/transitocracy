@@ -8,6 +8,29 @@ const OPEN = Color("f2efe3")
 const ROCK = Color("e8e1ce")
 const URBAN = Color("f3f2f1")
 const PARK = Color("b5e7cc")
+## Sidewalks and the paved fronts of lots: warm concrete,
+## apart from the lawns and the blue-grey roads.
+const SIDEWALK = Color("dcd7cc")
+## The kerb edge between a street and its sidewalk: the road's casing
+## (map_line.gdshader).
+static func kerb_color(style: int) -> Color:
+	return ROAD_COLORS[clampi(style, 0, ROAD_COLORS.size() - 1)].lerp(Color(0.48, 0.57, 0.65), 0.28)
+## Paved gap fills (GapFill): plazas and parking lots.
+const PLAZA = Color("e9dfcc")
+const PARKING = Color("cdd1d4")
+
+
+## Block ground outside the lots (the grass verges along the sidewalks, a
+## deep block's courtyard): grass, greener than the yards.
+const COURTYARD = Color("c6dcb4")
+
+
+## The ground colour of a block: courtyard lawn, park, plaza or parking.
+static func block_color(block: Dictionary) -> Color:
+	match String(block.get("fill", "")):
+		"Plaza": return PLAZA
+		"Parking": return PARKING
+	return PARK if block.get("park", false) else COURTYARD
 const WATER = Color("94d9e8")
 
 static func road_style(link) -> int:

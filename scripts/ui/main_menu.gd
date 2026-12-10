@@ -4,23 +4,22 @@ extends Control
 signal start_requested(seed_value: int)
 signal continue_requested
 signal quit_requested
+signal save_requested
+signal load_requested
 
 const GameHUD = preload("res://scripts/ui/game_hud.gd")
 const MAX_SEED = 9999999
-const DETAIL_OPTIONS = [
-	["Light · 32 municipalities", 32],
-	["Standard · 256 municipalities", 256],
-	["Rich · 768 municipalities", 768],
-]
 ## Mini-map-style line colors for the decorative backdrop.
 const LINE_COLORS = [Color("e0644f"), Color("287b88"), Color("e3a33b"), Color("6c8f3f"), Color("8a6bb8")]
 
 var seed_input: SpinBox
-var map_size_selector: OptionButton
 var reroll_button: Button
 var start_button: Button
 var continue_button: Button
 var replace_note: Label
+var save_button: Button
+var load_button: Button
+var save_note: Label
 var can_continue := false
 var rng := RandomNumberGenerator.new()
 var _lines: Array = []
@@ -62,15 +61,26 @@ func _ready() -> void:
 	continue_button = _primary("Continue")
 	continue_button.pressed.connect(func(): continue_requested.emit())
 	column.add_child(continue_button)
+	var save_row := HBoxContainer.new()
+	save_row.add_theme_constant_override("separation", 6)
+	column.add_child(save_row)
+	save_button = Button.new()
+	save_button.text = "Save state"
+	save_button.tooltip_text = "Save this state, as it has grown, to continue it later (Ctrl+S)"
+	save_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	save_button.pressed.connect(func(): save_requested.emit())
+	save_row.add_child(save_button)
+	load_button = Button.new()
+	load_button.text = "Load saved state"
+	load_button.tooltip_text = "Continue the state saved last"
+	load_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	load_button.pressed.connect(func(): load_requested.emit())
+	save_row.add_child(load_button)
+	save_note = _caption("")
+	save_note.visible = false
+	column.add_child(save_note)
 
 	column.add_child(_section("NEW STATE"))
-	column.add_child(_caption("World detail"))
-	map_size_selector = OptionButton.new()
-	for option in DETAIL_OPTIONS:
-		map_size_selector.add_item(option[0], option[1])
-	map_size_selector.select(1)
-	map_size_selector.tooltip_text = "How many municipalities the state is divided into. The land area stays the same."
-	column.add_child(map_size_selector)
 	column.add_child(_caption("Seed"))
 	var seed_row := HBoxContainer.new()
 	seed_row.add_theme_constant_override("separation", 6)
@@ -82,7 +92,7 @@ func _ready() -> void:
 	seed_input.rounded = true
 	seed_input.value = rng.randi_range(1, MAX_SEED)
 	seed_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	seed_input.tooltip_text = "The same seed and detail always create the same state"
+	seed_input.tooltip_text = "The same seed always creates the same world"
 	seed_row.add_child(seed_input)
 	reroll_button = Button.new()
 	reroll_button.text = "Random"
@@ -105,8 +115,9 @@ func _ready() -> void:
 	_build_backdrop()
 
 
-func open(allow_continue: bool) -> void:
+func open(allow_continue: bool, can_load: bool = false) -> void:
 	set_can_continue(allow_continue)
+	load_button.visible = can_load
 	show()
 	(continue_button if allow_continue else start_button).grab_focus()
 
@@ -117,13 +128,21 @@ func set_can_continue(value: bool) -> void:
 		return
 	continue_button.visible = value
 	replace_note.visible = value
+	save_button.visible = value
+
+
+## A line under the save buttons ("Saved at 21:04", or why saving failed).
+func show_save_note(text: String) -> void:
+	save_note.text = text
+	save_note.visible = not text.is_empty()
 
 
 func set_busy(busy: bool) -> void:
 	seed_input.editable = not busy
-	map_size_selector.disabled = busy
 	reroll_button.disabled = busy
 	start_button.disabled = busy
+	save_button.disabled = busy
+	load_button.disabled = busy
 
 
 func reroll_seed() -> void:

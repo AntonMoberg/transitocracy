@@ -11,7 +11,7 @@ func _initialize() -> void:
 
 
 func _run() -> void:
-	var setup: Dictionary = Setup.build(1729, 32, 0.1)
+	var setup: Dictionary = Setup.build(1729, 0.1)
 	var source = setup["region"]
 	var original_day: int = source.current_day_key
 	var next_day: int = original_day + 1

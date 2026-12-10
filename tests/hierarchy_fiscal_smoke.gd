@@ -18,16 +18,17 @@ func _initialize() -> void:
 	NeighborhoodDynamics.initialize(region)
 	var expected_total: int=region.cities.size()-region.starting_city_ids.size()
 	for city_id in region.starting_city_ids: expected_total+=int(region.cities[city_id].initial_neighborhood_count)
-	_check(region.region_ids.size() == 4 and region.county_ids.size() == 8 and region.cities.size() == 32 and region.neighborhoods.size() == expected_total, "state hierarchy must have the requested counts")
+	_check(region.region_ids.size() >= 1 and region.county_ids.size() >= 3 and region.cities.size() >= 8 and region.neighborhoods.size() == expected_total, "state hierarchy must have the requested counts")
 	for neighborhood in region.neighborhoods:
 		var city_area = region.jurisdiction_for_neighborhood(neighborhood.id, "City")
 		var county_area = region.jurisdiction_for_neighborhood(neighborhood.id, "County")
 		_check(city_area.bounds_km.has_point(neighborhood.position_km) and county_area.bounds_km.has_point(neighborhood.position_km), "jurisdiction map boundaries must contain their neighborhoods")
-	var home = region.neighborhoods[0]
+	var start: int = region.start_city_id # the player's town; hidden towns have no residents
+	var home = region.neighborhoods[region.cities[start]["neighborhood_ids"][0]]
 	var county = region.jurisdiction_for_neighborhood(home.id, "County")
 	var city = region.jurisdiction_for_neighborhood(home.id, "City")
 	var district = region.jurisdiction_for_neighborhood(home.id, "Neighborhood")
-	_check(county.id == region.county_ids[home.county_id] and city.id == region.city_jurisdiction_ids[0] and district.id == home.jurisdiction_id, "home jurisdiction lookup must follow the generated hierarchy")
+	_check(county.id == region.county_ids[home.county_id] and city.id == region.city_jurisdiction_ids[start] and district.id == home.jurisdiction_id, "home jurisdiction lookup must follow the generated hierarchy")
 	_check(is_equal_approx(FiscalCalculator.after_income_tax(region, home), home.average_monthly_income * 0.88), "state and home county income tax must stack on gross income")
 	_check(is_equal_approx(FiscalCalculator.property_cost_monthly(region, home), home.assessed_home_value * county.property_tax_rate / 12.0), "property tax must enter effective housing cost")
 	var state_income := 0.0
@@ -41,13 +42,19 @@ func _initialize() -> void:
 	_check(absf(region.jurisdictions[0].daily_income_revenue - state_income) < 0.1, "state income revenue must count each resident once")
 	_check(absf(county.daily_income_revenue - county_income) < 0.1 and absf(county.daily_property_revenue - county_property) < 0.1, "county revenue must come only from its residents and homes")
 	var before_profile = TripFlowCalculator.build(region)
-	var before_visits := _county_visits(before_profile.weekday_shopping_od, region, 0, home.county_id)
-	county.sales_tax_rate = 0.15
+	# Shoppers from home leave a county that raises its sales tax: pick the
+	# county they visit most besides their own (or their own, if it is alone).
+	# Destination costs (sales tax and parking fees, one term in the trip model)
+	# divert shoppers. Revealed towns lie beyond shopping range of each other,
+	# so all of a town's shopping stays in one county: test the term with a
+	# district parking fee, which differs between districts of one county.
+	var shopper: int = region.cities[start]["neighborhood_ids"][1]
+	var before_visits: float = before_profile.weekday_shopping_od[shopper][home.id]
 	district.parking_fee = 25.0
 	var after_profile = TripFlowCalculator.build(region)
-	var after_visits := _county_visits(after_profile.weekday_shopping_od, region, 0, home.county_id)
-	_check(after_visits < before_visits, "higher destination sales tax must divert some shopping visits")
-	var social_origin: int = region.cities[0]["neighborhood_ids"][1]
+	var after_visits: float = after_profile.weekday_shopping_od[shopper][home.id]
+	_check(after_visits < before_visits, "a higher destination cost must divert some shopping visits")
+	var social_origin: int = region.cities[start]["neighborhood_ids"][1]
 	_check(after_profile.weekday_social_od[social_origin][home.id] < before_profile.weekday_social_od[social_origin][home.id], "destination parking must reduce social attraction")
 	var clock = CalendarClock.new()
 	var initial_rate: float = county.income_tax_rate

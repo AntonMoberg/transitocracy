@@ -1,5 +1,6 @@
 extends RefCounted
 
+const JunctionTypes = preload("res://scripts/simulation/junction_types.gd")
 const State = preload("res://scripts/simulation/multiscale_traffic_state.gd")
 const RoadGraph = preload("res://scripts/simulation/road_graph.gd")
 const RoadTrafficProfile = preload("res://scripts/simulation/road_traffic_profile.gd")
@@ -90,17 +91,15 @@ static func new_day(region, flow_profile, unix_seconds: int, previous_state = nu
 
 static func _prepare_junctions(region, state) -> void:
 	state.junction_capacity_hr.resize(region.road_nodes.size())
-	var approaches := PackedInt32Array()
-	approaches.resize(region.road_nodes.size())
 	for link in region.road_links:
 		var capacity: float = RoadGraph.capacity_per_lane(link.road_class) * link.lanes_per_direction
 		state.junction_capacity_hr[link.from_node_id] += capacity
 		state.junction_capacity_hr[link.to_node_id] += capacity
-		approaches[link.from_node_id] += 1
-		approaches[link.to_node_id] += 1
+	# Each junction's automatic control (G6) keeps a share of that capacity.
+	var classes: Array = JunctionTypes.approaches(region)
 	for node_index in range(region.road_nodes.size()):
-		if approaches[node_index] >= 3 and not region.road_nodes[node_index].is_interchange:
-			state.junction_capacity_hr[node_index] *= 0.75
+		var control: String = JunctionTypes.classify(region.road_nodes[node_index], classes[node_index])
+		state.junction_capacity_hr[node_index] *= float(JunctionTypes.CAPACITY_SHARE[control])
 
 
 static func _new_profile(region, state):

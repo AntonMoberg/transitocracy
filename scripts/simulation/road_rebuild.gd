@@ -17,6 +17,7 @@ static func build(source_region, previous_state, unix_seconds: int, changed_city
 	stages_us["copy"] = Time.get_ticks_usec() - started
 	started = Time.get_ticks_usec()
 	if refresh_suggestions: DevelopmentPlanner.refresh_candidates(region, changed_city_ids)
+	preload("res://scripts/simulation/development_areas.gd").pending_road_plots(region) # for the map
 	stages_us["candidates"] = Time.get_ticks_usec() - started
 	started = Time.get_ticks_usec()
 	var reuse_flow: bool = new_district_only and _can_reuse_empty_district_flow(region, previous_state, previous_flow, unix_seconds)
@@ -55,39 +56,38 @@ static func edit(source_region, previous_state, unix_seconds:int, previous_flow,
 	var new_district:=false
 	if request.kind=="parks":
 		outcome=load("res://scripts/simulation/municipal_parks.gd").commit(region,request.preview)
-	elif request.kind=="approvals":
-		var approved:=0
-		var reason:=""
-		new_district=true
-		for key in request["keys"]:
-			var id:int=int(region.development_candidate_keys.get(key,-1))
-			if id<0: continue
-			var trial:Dictionary=DevelopmentPlanner.set_approval(region,id,true)
-			if trial.get("ok",false):
-				approved+=1
-				new_district=new_district and trial.get("new_neighborhood",false)
-				var city:int=region.development_candidates[id].city_id
-				if not cities.has(city): cities.append(city)
-			else: reason=trial.get("reason","")
-		outcome={"ok":approved>0,"reason":reason,"approved":approved}
-	elif request.kind=="approval":
-		var id: int = int(region.development_candidate_keys.get(request.key, -1)) if request.has("key") else int(request.candidate_id)
-		outcome=DevelopmentPlanner.set_approval(region,id,request.approved,request.allocation,request.shares,request.density,request.get("prepared", {}))
-		if outcome.get("ok",false): cities.append(int(region.development_candidates[id].city_id))
-		new_district=outcome.get("new_neighborhood",false)
+	elif request.kind=="road_segments":
+		outcome=_build_segments(region,request.segments,request.day_key)
+	elif request.kind=="place_district":
+		outcome=load("res://scripts/simulation/district_templates.gd").apply(region,int(request.city_id),request.placement)
+		if outcome.get("ok",false):
+			cities.append(int(request.city_id))
+			new_district=true
+	elif request.kind=="fill_gap":
+		outcome=load("res://scripts/simulation/gap_fill.gd").apply(region,int(request.city_id),request.point,request.fill)
+		if outcome.get("ok",false):
+			cities.append(int(request.city_id))
+			new_district=true
+	elif request.kind=="join_city":
+		outcome=load("res://scripts/world/city_unlocks.gd").join(region,int(request.city_id))
+		if outcome.get("ok",false): cities.append(int(request.city_id))
+	elif request.kind=="explore":
+		outcome=load("res://scripts/world/city_unlocks.gd").explore(region,int(request.city_id))
+		if outcome.get("ok",false):
+			cities.append(int(request.city_id))
+			cities.append_array(outcome.discovered)
 	else:
 		var planner=preload("res://scripts/simulation/road_planner.gd")
 		outcome=planner.demolish(region,request.preview.target_link_id) if request.preview.get("kind","")==planner.DEMOLISH else planner.commit(region,request.preview,request.day_key)
-	if not outcome.get("ok",false): return {"edit_failed":true,"reason":outcome.get("reason","Edit failed."),"edit_kind":request.kind}
+	if not outcome.get("ok",false): return {"edit_failed":true,"edit_outcome":outcome,"reason":outcome.get("reason","Edit failed."),"edit_kind":request.kind}
 	var edit_us:=Time.get_ticks_usec()-start
-	var is_approval: bool = request.kind in ["approval", "approvals"]
-	var result:=build(region,previous_state,unix_seconds,cities,previous_flow,new_district,true,not is_approval and request.kind!="parks",request.kind=="parks")
+	var result:=build(region,previous_state,unix_seconds,cities,previous_flow,new_district,true,request.kind!="parks",request.kind=="parks")
 	result.stages_us["copy"]=copied
 	result.stages_us["edit"]=edit_us
 	result["edit_kind"]=request.kind
 	result["edit_outcome"]=outcome
 	result.stages_us["used_preparation"] = int(outcome.get("stages_us", {}).get("prepared", 0))
-	result["refresh_cities"]=cities if is_approval else []
+	result["refresh_cities"]=[]
 	return result
 
 
@@ -113,3 +113,30 @@ static func _can_reuse_empty_district_flow(region, previous_state, previous_flow
 		if previous_state.link_ids[link_index] != region.road_links[link_index].id:
 			return false
 	return true
+
+
+## Segments drawn with the road tool, in click order. Each joins the junction
+## or road under its ends, including ends of segments queued just before it.
+static func _build_segments(region,segments:Array,day_key:int) -> Dictionary:
+	var planner=preload("res://scripts/simulation/road_planner.gd")
+	var built:=0
+	var cost:=0
+	var failures:=[]
+	for segment in segments:
+		var from:int=_node_at(region,segment.start)
+		var to:int=_node_at(region,segment.end)
+		var preview:Dictionary=planner.link_preview(region,from,to,segment.road_class,segment.guides,day_key,segment.mode,segment.end,{},segment.start)
+		var result:Dictionary=planner.commit(region,preview,day_key) if preview.get("ok",false) else preview
+		if result.get("ok",false):
+			built+=1
+			cost+=int(preview.cost)
+		else:
+			failures.append({"segment":segment,"reason":result.get("reason","This road cannot be built here.")})
+	var reason:String=failures[0].reason if not failures.is_empty() else ""
+	return {"ok":built>0,"reason":reason,"built":built,"cost":cost,"failures":failures}
+
+
+static func _node_at(region,point:Vector2) -> int:
+	for node in region.road_nodes:
+		if not node.is_urban_street and node.position_km.distance_to(point)<0.002: return node.id
+	return -1

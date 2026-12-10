@@ -219,7 +219,7 @@ func _capture_snapshot(deadline: int) -> void:
 				var limits: Vector2 = Style.road_range(style, link.map_major)
 				var slot: int = snapshot.slots.get(link.id, snapshot.slots.size())
 				snapshot.slots[link.id] = slot
-				snapshot.features.append({"identity": "road:%d" % link.id, "kind": "line", "layer": "roads", "points": link.points.duplicate(), "lanes": link.lanes_per_direction, "highway": link.road_class == "Highway", "slot": slot, "min_ppk": limits.x, "fade": limits, "style": style, "junctions": link.junctions.duplicate(true), "crossings": link.crossings.duplicate(true), "terrain_spans": link.terrain_spans.duplicate(true)})
+				snapshot.features.append({"identity": "road:%d" % link.id, "kind": "line", "layer": "roads", "points": link.points.duplicate(), "lanes": link.lanes_per_direction, "highway": link.road_class == "Highway", "road_class": link.road_class, "slot": slot, "min_ppk": limits.x, "fade": limits, "style": style, "junctions": link.junctions.duplicate(true), "crossings": link.crossings.duplicate(true), "terrain_spans": link.terrain_spans.duplicate(true)})
 				var feature:Dictionary=snapshot.features[-1]
 				feature["from_node"]=link.from_node_id
 				feature["to_node"]=link.to_node_id
@@ -337,10 +337,10 @@ func _capture_neighborhood(neighborhood) -> bool:
 			neighborhood_part+=1
 			var building:Dictionary=neighborhood.buildings[building_id]
 			if building.state!="Planned":
-				snapshot.features.append({"identity":"building:"+building.id,"kind":"building_inventory","layer":"buildings","points":building.parcel,"footprints":building.footprints.duplicate(),"constructing":building.state=="Constructing","color":map.urban_layer.ZoneColors[building.zone],"min_ppk":100.0})
+				snapshot.features.append({"identity":"building:"+building.id,"kind":"building_inventory","layer":"buildings","points":building.parcel,"apron":building.get("apron",[]).duplicate(),"footprints":building.footprints.duplicate(),"constructing":building.state=="Constructing","color":map.urban_layer.ZoneColors[building.zone],"min_ppk":100.0})
 				var parcel:PackedVector2Array=building.parcel.duplicate()
 				parcel.append(parcel[0])
-				snapshot.features.append({"identity":"parcel:"+building.id,"kind":"line","layer":"street_details","points":parcel,"meters":.10,"pixels":.4,"slot":-9,"min_ppk":1000.0})
+				snapshot.features.append({"identity":"parcel:"+building.id,"kind":"line","layer":"street_details","points":parcel,"meters":.10,"pixels":.6,"slot":-9,"min_ppk":500.0})
 			return false
 		neighborhood_part = 0
 		return true
@@ -348,7 +348,7 @@ func _capture_neighborhood(neighborhood) -> bool:
 	var block: Dictionary = layout.blocks[block_id]
 	if int(block.phase) > plan.completed_phase or block.get("demolished", false):
 		return false
-	snapshot.features.append({"identity": "block:%d:%d" % [neighborhood.id, block_id], "kind": "block", "layer": "blocks", "points": block.polygon.duplicate(), "color": Style.PARK if block.park else Style.URBAN, "urban_fill": not block.park, "min_ppk": 0.0})
+	snapshot.features.append({"identity": "block:%d:%d" % [neighborhood.id, block_id], "kind": "block", "layer": "blocks", "points": block.polygon.duplicate(), "color": Style.block_color(block), "urban_fill": not block.park, "min_ppk": 0.0})
 	if neighborhood.building_model_version>0: return false
 	if block.park or block_id >= neighborhood.block_zoning.size() or neighborhood.block_zoning[block_id] == 0:
 		return false

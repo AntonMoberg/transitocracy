@@ -15,7 +15,7 @@ func _run() -> void:
 	var start_day: int = main.last_dynamics_day_key
 	main._on_mode_selected(MultiScaleTraffic.DAY)
 	main._on_speed_selected(2)
-	_check(main.map_view.detail_level == "State" and main.simulation_mode == MultiScaleTraffic.DAY, "day mode uses regional map detail")
+	_check(main.simulation_mode == MultiScaleTraffic.DAY, "day mode can be chosen")
 	_check(main.flow_timeline.week_mode and main.flow_timeline.week_start_day_key == start_day, "day mode switches the timeline to a seven-day window")
 	_check(main.flow_timeline._week_values(main.flow_purpose).size() == 7 and is_equal_approx(main.flow_timeline._week_values(main.flow_purpose)[0], main.flow_profile.get_daily_totals()[main.flow_purpose]), "weekly chart uses daily trip totals")
 	var start_msec: int = Time.get_ticks_msec()
@@ -37,7 +37,7 @@ func _run() -> void:
 		await process_frame
 	_check(main.last_dynamics_day_key == start_day + 2 and is_equal_approx(main.region.jurisdictions[0].income_tax_rate, new_tax_rate), "reprepared week applies the tax on its scheduled day")
 	_check(main.week_buffer != null and int(main.week_buffer.status()["ready"]) <= 7, "week preparation remains bounded")
-	main._on_jurisdiction_selected(main.region.cities[0]["jurisdiction_id"])
+	main._on_jurisdiction_selected(main.region.city_jurisdiction_ids[main.region.start_city_id])
 	_check(main.simulation_mode == MultiScaleTraffic.DAY, "local inspection keeps the chosen time step")
 	main._on_mode_selected(MultiScaleTraffic.MINUTE)
 	_check(not main.flow_timeline.week_mode, "leaving day steps restores the hourly timeline")

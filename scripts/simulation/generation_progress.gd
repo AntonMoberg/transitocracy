@@ -26,16 +26,13 @@ func report(label:String,region=null) -> void:
 	var now:=Time.get_ticks_msec()
 	if region!=null and (STAGES.get(label,0)!=STAGES.get(stage,0) or now-last_preview_ms>=500):
 		last_preview_ms=now
-		packet={"outline":region.jurisdictions[0].polygon_km.duplicate(),"bounds":region.jurisdictions[0].bounds_km,"roads":[],"cities":[],"water":[],"road_guides":false}
+		packet={"outline":region.jurisdictions[0].polygon_km.duplicate(),"bounds":region.jurisdictions[0].bounds_km,"roads":[],"cities":[],"water":[]}
 		for link in region.road_links: packet.roads.append(link.points.duplicate())
 		# Municipal records also include dormant territory. Preview markers
 		# represent actual settlements, not every possible future city site.
 		for city_id in region.starting_city_ids:
 			var city:Dictionary=region.cities[city_id]
 			if city.center_km!=Vector2.ZERO: packet.cities.append(city.center_km)
-		if region.road_links.is_empty():
-			for route in region.historical_routes: packet.roads.append(route.points.duplicate())
-			packet.road_guides=not region.historical_routes.is_empty()
 		if region.terrain!=null:
 			for river in region.terrain.rivers: packet.water.append(river.points.duplicate())
 	mutex.lock()

@@ -10,14 +10,14 @@ func _initialize() -> void:
 
 
 func _run() -> void:
-	var region = Setup.build(1729, 256, 0.1)["region"]
+	var region = Setup.build(1729, 0.1)["region"]
 	region.dev_mode = true
 	var copy = RegionSnapshot.copy_region(region)
 	for property in region.get_property_list():
 		if not int(property["usage"]) & PROPERTY_USAGE_SCRIPT_VARIABLE:
 			continue
 		var name: String = property["name"]
-		if name in ["street_spatial_cache", "road_corridor_cache", "neighborhood_spatial_cache", "urban_district_owner_cache", "urban_valid_junction_cache"]:
+		if name in ["street_spatial_cache", "road_corridor_cache", "neighborhood_spatial_cache"]:
 			continue
 		var original = region.get(name)
 		var copied = copy.get(name)

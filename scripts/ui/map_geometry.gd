@@ -7,13 +7,35 @@ const RiverGeometry = preload("res://scripts/ui/river_geometry.gd")
 const GRID = 64
 const MAX_VERTICES = 12288
 
+## Lawn colour of the lots (yards) under buildings.
+## Alpha stays under 0.9: the map shader greys building colours above it.
+const YARD_COLOR := Color("d9e6c8", .85)
+const SIDEWALK_COLOR := Style.SIDEWALK
+
 static func building_parts(feature:Dictionary) -> Array:
 	var parts:Array=[]
+	var lot:PackedVector2Array=feature.get("points",PackedVector2Array())
+	if lot.size()>=3:
+		# The lot is drawn first, so yards show around the building.
+		var indices:=_local_triangulation(lot)
+		if not indices.is_empty(): parts.append({"polygon":lot,"indices":indices,"color":YARD_COLOR})
+	# The front of the lot kept for widening the street is paved like the
+	# sidewalk it adjoins.
+	for apron in feature.get("apron",[]):
+		var apron_indices:=_local_triangulation(apron)
+		if not apron_indices.is_empty(): parts.append({"polygon":apron,"indices":apron_indices,"color":SIDEWALK_COLOR})
 	for polygon in feature.footprints:
-		parts.append({"polygon":polygon,"indices":Geometry2D.triangulate_polygon(polygon),"color":Color("cdd1dc",.85)})
+		parts.append({"polygon":polygon,"indices":_local_triangulation(polygon),"color":Color("cdd1dc",.85)})
 		for inset in Geometry2D.offset_polygon(polygon,-.00018):
-			parts.append({"polygon":inset,"indices":Geometry2D.triangulate_polygon(inset),"color":Color("f3f2f1",.8) if feature.constructing else feature.color})
+			parts.append({"polygon":inset,"indices":_local_triangulation(inset),"color":Color("f3f2f1",.8) if feature.constructing else feature.color})
 	return parts
+
+## Triangle indices of a polygon, found near the origin (triangulation at
+## world coordinates can fail for long thin shapes).
+static func _local_triangulation(polygon:PackedVector2Array) -> PackedInt32Array:
+	var local:=PackedVector2Array()
+	for point in polygon: local.append(point-polygon[0])
+	return Geometry2D.triangulate_polygon(local)
 
 static func bounds(points: PackedVector2Array) -> Rect2:
 	if points.is_empty():
@@ -58,7 +80,7 @@ static func index_source(source: Dictionary) -> Dictionary:
 	var pending:Array=[]
 	for feature in source.features:
 		if feature.kind!="building_inventory": continue
-		var stamp:int=hash([feature.footprints,feature.color,feature.constructing])
+		var stamp:int=hash([feature.points,feature.footprints,feature.color,feature.constructing])
 		var old:Dictionary=source.get("prepared_buildings",{}).get(feature.identity,{})
 		var entry:Dictionary={"feature":feature,"stamp":stamp,"parts":[]}
 		buildings.append(entry)
@@ -213,7 +235,7 @@ static func build(source: Dictionary, key: Vector3i, layer: String) -> Dictionar
 					append_line(buffer, chunks, points, rect, Color(lanes * lane_m + median_m + 3.0, 4.5, -2.0, 0.0))
 				var local: bool = feature.get("local", false)
 				var body_min: float = 0.5 if local else (1.55 if highway else (0.7 if int(buffer.style) == Style.RoadStyle.COLLECTOR else 1.0))
-				var road_half_m: float = preload("res://scripts/simulation/street_cross_section.gd").carriageway("Highway" if highway else "Local",lanes)*.5
+				var road_half_m: float = preload("res://scripts/simulation/street_cross_section.gd").carriageway("Highway" if highway else String(feature.get("road_class","Local")),lanes)*.5
 				# A continuous road bed remains visible at every scale. Individual
 				# lanes only appear when their physical widths are resolvable.
 				append_line(buffer, chunks, points, rect, Color(road_half_m + (2.0 if highway else 0.8), body_min + (0.35 if local else 0.45), slot + 1, 1.0))

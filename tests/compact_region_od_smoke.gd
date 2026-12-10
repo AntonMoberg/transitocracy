@@ -9,7 +9,7 @@ func _initialize() -> void:
 
 
 func _run() -> void:
-	var setup: Dictionary = Setup.build(1729, 256, 0.1)
+	var setup: Dictionary = Setup.build(1729, 0.1, null, true)
 	var region = setup["region"]
 	var profile = setup["flow"]
 	for purpose in [FlowProfile.WORK, FlowProfile.COMMERCIAL, FlowProfile.SOCIAL]:
@@ -26,7 +26,8 @@ func _run() -> void:
 				expected[from_region][to_region] += city_matrix[origin_city][destination_city]
 		for region_id in range(expected.size()):
 			for destination_id in range(expected[region_id].size()):
-				if absf(expected[region_id][destination_id] - profile.compact_region_od[purpose][region_id][destination_id]) > 0.01:
+				# Float32 totals: allow rounding relative to the size of the total.
+				if absf(expected[region_id][destination_id] - profile.compact_region_od[purpose][region_id][destination_id]) > maxf(0.01, expected[region_id][destination_id] * 0.000001):
 					push_error("Sparse region trip aggregation differs from the full city matrix")
 					quit(1)
 					return

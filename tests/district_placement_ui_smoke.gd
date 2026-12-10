@@ -1,0 +1,136 @@
+extends SceneTree
+## The district tool in the running game: hovering shows a snapped ghost
+## quickly, R turns it, a click builds the district on the background worker,
+## the step can be undone, and Esc stops placing.
+
+const Fixture = preload("res://tests/ui_fixture.gd")
+const Templates = preload("res://scripts/simulation/district_templates.gd")
+
+var errors := PackedStringArray()
+
+
+func _initialize() -> void:
+	call_deferred("_run")
+
+
+func _run() -> void:
+	var main = await Fixture.attach(self)
+	main.playing = false
+	main.dev_mode_enabled = true
+	main.region.dev_mode = true
+	main._on_map_mode_selected(2)
+	main.district_buttons["rect"].emit_signal("pressed")
+	if not main.map_view.district_placing.begins_with("rect:") or not main.district_buttons["rect"].button_pressed:
+		return _finish(["Pressing a shape did not start placing it"])
+	if not main.hud.shape_bar.visible or main.hud.shape_row.get_child_count() < Templates.SHAPES.size() + 4:
+		errors.append("The shape bar must show every district shape while Zoning is open")
+	# The settings change the district being placed.
+	main.district_settings.block.select(Templates.BLOCK_SIZES.find([3, 2]))
+	main.district_settings.block.item_selected.emit(Templates.BLOCK_SIZES.find([3, 2]))
+	main.district_settings.width.value = 3
+	main.district_settings.depth.value = 5
+	if main.map_view.district_placing != "rect:3x2:3x5":
+		errors.append("The block and size settings did not change the district (%s)" % main.map_view.district_placing)
+	# A T-shape takes the arm: its stem and bar thickness.
+	main.district_buttons["t"].emit_signal("pressed")
+	main.district_settings.width.value = 7
+	main.district_settings.arm.value = 3
+	var t_shape: Dictionary = Templates.by_id(main.map_view.district_placing)
+	if main.map_view.district_placing != "t:3x2:7x5x3" or t_shape.cells.size() != 8:
+		errors.append("The T-shape's arm did not change it (%s)" % main.map_view.district_placing)
+	main.district_settings.width.value = 3
+	main.district_buttons["rect"].emit_signal("pressed")
+	if main.district_settings.arm.editable:
+		errors.append("A rectangle has no arm to set")
+	if main.info_view != "Growth":
+		errors.append("Placing must show where the town wants to grow (the Growth view)")
+	if main.hud.demand_meter.values.is_empty():
+		errors.append("The demand meter shows nothing")
+	else:
+		print("Demand: homes %.2f, jobs %.2f" % [main.hud.demand_meter.values.homes, main.hud.demand_meter.values.jobs])
+	var city: int = main.region.start_city_id
+	var center: Vector2 = main.region.cities[city].center_km
+	# Find a spot where the selected template can be built.
+	var spot := Vector2.INF
+	var slowest := 0.0
+	for ring in range(1, 10):
+		for step in range(12):
+			var cursor: Vector2 = center + Vector2.from_angle(TAU * float(step) / 12.0) * 0.3 * float(ring)
+			var started: int = Time.get_ticks_usec()
+			main.map_view.district_hovered.emit(cursor)
+			slowest = maxf(slowest, (Time.get_ticks_usec() - started) / 1000.0)
+			if main.map_view.district_ghost.get("ok", false):
+				spot = cursor
+				break
+		if spot != Vector2.INF:
+			break
+	print("Slowest ghost update: %.2f ms" % slowest)
+	if slowest > 33.4:
+		errors.append("Updating the ghost blocked the frame for %.1f ms" % slowest)
+	if spot == Vector2.INF:
+		return _finish(["No valid spot for a district near the town"])
+	if main.map_view.district_ghost.streets.is_empty():
+		errors.append("The ghost shows no streets")
+	var axis: Vector2 = main.map_view.district_ghost.placement.axis
+	main._turn_district()
+	if absf(main.map_view.district_ghost.placement.axis.dot(axis)) > 0.01 and main.map_view.district_ghost.placement.snapped.is_empty():
+		errors.append("R did not turn the district")
+	main._turn_district(); main._turn_district(); main._turn_district()
+	main.map_view.district_hovered.emit(spot)
+	var count: int = main.region.neighborhoods.size()
+	main.map_view.district_clicked.emit(spot)
+	var deadline: int = Time.get_ticks_msec() + 120000
+	while main.road_rebuild_thread != null and Time.get_ticks_msec() < deadline:
+		await process_frame
+	await process_frame
+	if main.region.neighborhoods.size() != count + 1:
+		errors.append("Placing did not add a district (%s)" % main.district_status.text)
+	else:
+		var district = main.region.neighborhoods[-1]
+		print("Placed %s: %d blocks; status: %s" % [district.name, district.street_layout.blocks.size(), main.district_status.text.split("\n")[0]])
+		if district.development_plan == null or not district.development_plan.active:
+			errors.append("The placed district is not growing")
+		main._undo()
+		deadline = Time.get_ticks_msec() + 60000
+		while main.region.neighborhoods.size() != count and Time.get_ticks_msec() < deadline:
+			await process_frame
+		if main.region.neighborhoods.size() != count:
+			errors.append("Undo did not remove the placed district")
+	# Fill a gap between districts with a park.
+	main._choose_district("fill:Park")
+	var gap_point := Vector2.INF
+	for y in range(-15, 16):
+		for x in range(-15, 16):
+			var point: Vector2 = center + Vector2(x, y) * 0.07
+			if gap_point == Vector2.INF and load("res://scripts/simulation/gap_fill.gd").find(main.region, city, point).has("polygon"):
+				gap_point = point
+	if gap_point == Vector2.INF:
+		errors.append("No gap to fill in the town")
+	else:
+		main.map_view.district_hovered.emit(gap_point)
+		if not main.map_view.district_ghost.get("ok", false) or not main.map_view.district_ghost.has("fill"):
+			errors.append("Hovering a gap shows no fill (%s)" % main.district_status.text)
+		var before: int = main.region.neighborhoods.size()
+		main.map_view.district_clicked.emit(gap_point)
+		var wait: int = Time.get_ticks_msec() + 120000
+		while main.road_rebuild_thread != null and Time.get_ticks_msec() < wait:
+			await process_frame
+		await process_frame
+		if main.region.neighborhoods.size() != before + 1 or not main.region.neighborhoods[-1].street_layout.blocks[0].park:
+			errors.append("Filling the gap did not add a park (%s)" % main.district_status.text)
+		else:
+			print("Filled: %s" % main.district_status.text)
+	main._dismiss_hud()
+	if main.info_view == "Growth":
+		errors.append("Stopping placement must restore the previous map view")
+	if not main.map_view.district_placing.is_empty() or main.district_buttons["rect"].button_pressed:
+		errors.append("Esc must stop placing")
+	_finish(errors)
+
+
+func _finish(found) -> void:
+	if found.is_empty():
+		print("District placement UI: PASS")
+	else:
+		push_error("; ".join(found))
+	quit(0 if found.is_empty() else 1)

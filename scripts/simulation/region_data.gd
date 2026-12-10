@@ -7,17 +7,13 @@ const UrbanRouting = preload("res://scripts/simulation/urban_routing.gd")
 const RoadLand = preload("res://scripts/simulation/road_land.gd")
 
 const ZONE_TYPES = ["Residential", "Commercial", "Office", "Mixed", "Industry"]
-const DENSITY_NAMES = ["Low", "Medium", "High"]
 
 var generation_seed: int = 0
 var terrain = null
 var dev_mode: bool = false
 var road_project_notice: String = ""
 var starting_city_ids: Array[int] = []
-var primary_center_ids: Array[int] = []
 var regional_center_ids: Array[int] = []
-var historical_routes: Array[Dictionary] = []
-var settlement_plan: Dictionary = {}
 var generation_errors: Array[String] = []
 var neighborhood_development_connected: PackedByteArray = PackedByteArray()
 var is_large_scale: bool = false
@@ -58,25 +54,32 @@ var development_candidates: Array = []
 var development_candidate_keys: Dictionary = {}
 var development_candidate_cells: Dictionary = {}
 var development_candidate_city_ids: Dictionary = {}
+# Terrain masks for development-area analysis, keyed by city and window.
+# Entries are never mutated after they are stored, so copies share them.
+var development_area_cache: Dictionary = {}
+## Growth policies (docs/organic_growth_plan.md §4, G5): areas where the
+## player changes land value, building heights and uses. See
+## scripts/simulation/growth_policies.gd.
+var growth_policies: Array = []
+var next_growth_policy_id: int = 0
+var growth_policy_revision: int = 0
+## Per city: "Joined" (the player's), "Discovered" (visible and simulated,
+## locked) or "Hidden" (a site only). See scripts/world/city_unlocks.gd.
+var city_status: Array = []
+var start_city_id := -1
+## Inhabited town sites, revealed or not (starting_city_ids holds the revealed).
+var inhabited_city_ids: Array[int] = []
+## The part of the world generated in detail; country roads stay inside it.
+var revealed_bounds := Rect2()
+## Province world (scripts/world/province_world.gd): generated provinces,
+## Vector2i grid -> {"county_id", "region_id"} (indices, -1 for sea).
+var provinces: Dictionary = {}
 var urban_route_cache: Dictionary = {}
 var urban_route_revision: int = -1
 var street_spatial_cache: Dictionary = {}
 var road_corridor_cache: Dictionary = {}
 var neighborhood_spatial_cache: Dictionary = {}
-var urban_sector_claims: Dictionary = {}
-var urban_block_claims: Dictionary = {}
-var urban_plan_edges: Dictionary = {}
-var urban_locked_junctions: Dictionary = {}
-var urban_district_cells: Dictionary = {}
-var urban_district_owner_cache: Dictionary = {}
-var urban_valid_junction_cache: Dictionary = {}
-var urban_sector_merges: Dictionary = {}
-var urban_sector_merge_members: Dictionary = {}
-var urban_grid_domains: Dictionary = {}
 var city_border_seams: Dictionary = {}
-var urban_corridors: Array[Dictionary] = []
-var rail_reservations: Array[Dictionary] = []
-var station_sites: Array[Dictionary] = []
 ## Player-drawn transit lines (see TransitNetwork); revision bumps on every change.
 var transit_lines: Array[Dictionary] = []
 var next_transit_line_id: int = 0
@@ -348,7 +351,8 @@ func validation_errors() -> PackedStringArray:
 		var plan = neighborhood.development_plan
 		if plan != null:
 			var layout = neighborhood.street_layout
-			if plan.reserved < 0 or plan.spent < 0 or plan.completed_phase < 0 or plan.completed_phase > 3 or plan.constructing_phase < 0 or plan.constructing_phase > 3:
+			var steps: int = layout.phase_count() if layout != null else 3
+			if plan.reserved < 0 or plan.spent < 0 or plan.completed_phase < 0 or plan.completed_phase > steps or plan.constructing_phase < 0 or plan.constructing_phase > steps:
 				errors.append("Invalid development funding or phase in %s." % neighborhood.name)
 			if layout == null or layout.city_id != neighborhood.city_id or layout.edges.size() != layout.classes.size() or layout.edges.size() != layout.phases.size() or layout.edges.size() != layout.lengths.size():
 				errors.append("Invalid street layout in %s." % neighborhood.name)

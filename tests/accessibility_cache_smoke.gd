@@ -11,7 +11,7 @@ func _initialize() -> void:
 
 
 func _run() -> void:
-	var region = Setup.build(1729, 256, 0.1)["region"]
+	var region = Setup.build(1729, 0.1)["region"]
 	var reused = RegionSnapshot.copy_region(region)
 	var full = RegionSnapshot.copy_region(region)
 	var costs: PackedVector2Array = RoadGraph.free_flow_costs(region)

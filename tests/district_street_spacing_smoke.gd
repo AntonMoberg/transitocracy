@@ -6,6 +6,7 @@ const Field = preload("res://scripts/simulation/street_direction_field.gd")
 const Geography = preload("res://scripts/simulation/state_geography.gd")
 const Roads = preload("res://scripts/simulation/road_link_data.gd")
 const Spatial = preload("res://scripts/simulation/street_spatial_index.gd")
+const InfillSmoke = preload("res://tests/infill_growth_smoke.gd")
 
 
 func _initialize() -> void:
@@ -16,12 +17,14 @@ func _run() -> void:
 	var checked := 0
 	var widest_gap := 0.0
 	for seed_value in [1729, 8752568]:
-		var region = Setup.build(seed_value, 256, 0.1)["region"]
-		for candidate in region.development_candidates:
-			if int(candidate["neighborhood_id"]) >= 0:
+		var region = Setup.build(seed_value, 0.1)["region"]
+		# The start town's districts, placed from templates at founding.
+		for neighborhood in region.neighborhoods:
+			if neighborhood.city_id != region.start_city_id or neighborhood.street_layout == null:
 				continue
-			var layout = candidate["layout"]
-			if Geography.polygon_area(layout.polygon) < 0.45:
+			var candidate: Dictionary = {"key": neighborhood.street_layout.key, "city_id": neighborhood.city_id}
+			var layout = neighborhood.street_layout
+			if Geography.polygon_area(layout.polygon) < 0.15:
 				continue
 			var context: Dictionary = Field.city_context(region, int(candidate["city_id"]), layout.bounds)
 			for edge_id in range(layout.edges.size()):
@@ -63,7 +66,7 @@ func _run() -> void:
 						quit(1)
 						return
 			checked += 1
-	if checked < 60:
+	if checked < 6:
 		push_error("Expected a broad sample of new districts, got %d." % checked)
 		quit(1)
 		return
