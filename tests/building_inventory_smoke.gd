@@ -24,6 +24,13 @@ func _initialize() -> void:
 	Inventory.rebuild(region,n)
 	_check(not n.buildings.is_empty() and n.housing_capacity==0,"planned buildings are not completed capacity")
 	for b in n.buildings:
+		if b.type=="Apartment":
+			# A small apartment building closing an end of the block.
+			_check(b.housing>1 and b.floors>2,"a row-house block's end apartments have several homes and floors")
+			for polygon in b.footprints:
+				var box:=Inventory.Geography._bounds(polygon)
+				_check(minf(box.size.x,box.size.y)>=.0149 and maxf(box.size.x,box.size.y)<=.04,"end apartments are small buildings")
+			continue
 		_check(b.housing==1 and b.floors==2,"row house has one home and two floors")
 		for polygon in b.footprints:
 			var box:=Inventory.Geography._bounds(polygon)
@@ -31,6 +38,22 @@ func _initialize() -> void:
 			# long rows, along it for end lots facing the cross street.
 			var depth:float=maxf(box.size.x,box.size.y)
 			_check(depth<=.0201 and depth>=.0149,"row-house depth is 15–20 m")
+	# No lone house at a block end: every end is built as rows, apartments
+	# or left to the long rows, across many blocks.
+	var Parcels=load("res://scripts/simulation/parcel_geometry.gd")
+	var styles:={}
+	for block_seed in range(40):
+		var block:Dictionary={"polygon":PackedVector2Array([Vector2.ZERO,Vector2(.16,0),Vector2(.16,.07),Vector2(0,.07)]),"seed":block_seed,"park":false,"phase":1}
+		for parcel in Parcels.parcels(block,"Residential",1):
+			var built:=0.0
+			for polygon in parcel.buildings: built+=Inventory.Geography.polygon_area(polygon)
+			# A row house or end apartment fills its lot's width; a lone
+			# house in the middle of a wide end lot covers a fifth of it.
+			if not parcel.buildings.is_empty():
+				_check(built>=Inventory.Geography.polygon_area(parcel.polygon)*.35,"no freestanding house at a row-house block's end")
+			if parcel.get("level_up",0)>0: styles["flats"]=true
+		styles[Parcels.parcels(block,"Residential",1).size()]=true
+	_check(styles.has("flats") and styles.size()>=3,"row-house block ends vary: rows, apartments or open")
 	Inventory.advance_day(region,n,true)
 	_check(not n.buildings.any(func(b):return b.state!="Planned"),"nothing starts without the town's growth allowance")
 	Inventory.advance_day(region,n,true,1000.0)

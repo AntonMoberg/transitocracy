@@ -67,9 +67,19 @@ static func parcels(block: Dictionary, zone: String, density: int, character: St
 		lot_width = Character.detached_lot_km(profile, polygon[0]) * (1.0 + 0.4 * _roomy(lot_depth))
 	elif apartments:
 		lot_width = Character.frontage_km(profile, 2, "Residential")
-	for lot_spec in lot_rects(bounds, profile, lot_width, int(block["seed"]) if detached else -1):
+	# A row-house block's short sides: row houses turned to face them, a small
+	# apartment building across the end, or the rows running through to the
+	# corner, so no lone house stands at the end of a terrace.
+	var row_houses: bool = not detached and not apartments and zone == "Residential" and density <= 1
+	var end_styles: Array = []
+	if row_houses:
+		for side in range(2):
+			var roll: float = float(posmod(hash([int(block["seed"]), side, "end"]), 1000)) / 1000.0
+			end_styles.append(END_ROWS if roll < END_STYLE_SHARES[0] else (END_FLATS if roll < END_STYLE_SHARES[0] + END_STYLE_SHARES[1] else END_OPEN))
+	for lot_spec in lot_rects(bounds, profile, lot_width, int(block["seed"]) if detached else -1, end_styles):
 		var rect: Rect2 = lot_spec[0]
 		var facing: int = lot_spec[1]
+		var end_style: String = "" if facing < 2 or end_styles.is_empty() else String(end_styles[facing - 2])
 		var front: Vector2 = _lot_to_block(rect, facing, Vector2((rect.size.x if facing < 2 else rect.size.y) * 0.5, 0.0))
 		var front_point: Vector2 = origin + axis * front.x + normal * front.y
 		if _front_street_km(block, outline, front_point) < 0.0:
@@ -96,7 +106,12 @@ static func parcels(block: Dictionary, zone: String, density: int, character: St
 		var deep: float = rect.size.y if facing < 2 else rect.size.x
 		# Setbacks are from the kerb, where the lot starts.
 		var footprint: Rect2 = _footprint(zone, profile, density, width, deep, Vector3(maxf(margins.x, reserve + HOUSE_STEP_KM), margins.y, margins.z), rng, detached)
-		if facing >= 2 and zone not in ["Commercial", "Mixed"]:
+		if end_style == END_FLATS:
+			# A small apartment building filling its lot at the end of the
+			# block, wall to wall with its neighbours.
+			var flats_depth: float = minf(rng.randf_range(.016, .022), deep - footprint.position.y - margins.z)
+			footprint = Rect2(Vector2(0.0, footprint.position.y), Vector2(width, maxf(footprint.size.y, flats_depth)))
+		elif facing >= 2 and end_style.is_empty() and zone not in ["Commercial", "Mixed"]:
 			# A house at the block's end: a wide lot, a house of ordinary
 			# width in its middle.
 			var span: float = minf(footprint.size.x, lot_width * END_HOUSE_WIDTHS)
@@ -139,7 +154,10 @@ static func parcels(block: Dictionary, zone: String, density: int, character: St
 			for piece in Geometry2D.intersect_polygons(lot, band):
 				if piece.size() >= 3:
 					apron.append(piece)
-		result.append({"polygon": lot, "buildings": footprints, "apron": apron})
+		var entry: Dictionary = {"polygon": lot, "buildings": footprints, "apron": apron}
+		if end_style == END_FLATS:
+			entry["level_up"] = 1
+		result.append(entry)
 	return result
 
 
@@ -229,6 +247,13 @@ static func _inward(along: Vector2, counter: bool) -> Vector2:
 
 ## A house at a block's end is at most this many lot widths wide.
 const END_HOUSE_WIDTHS := 1.6
+## How a row-house block's short side is built: row houses facing it, one
+## small apartment building across it, or nothing (the long rows run to the
+## corner). END_STYLE_SHARES are the first two's shares; the rest are open.
+const END_ROWS := "rows"
+const END_FLATS := "flats"
+const END_OPEN := "open"
+const END_STYLE_SHARES := [0.4, 0.3]
 ## How far a house stands behind its street's widening reserve.
 const HOUSE_STEP_KM := 0.0015
 
@@ -377,7 +402,12 @@ static func _roomy(deep: float) -> float:
 ## or three wider lots facing the street across its short side. A block deeper
 ## than two lots (Barcelona, Salt Lake City) is lined with lots on all four
 ## sides around a courtyard left open in its middle.
-static func lot_rects(bounds: Rect2, profile: String, lot_width: float = -1.0, vary_seed: int = -1) -> Array:
+##
+## `end_styles` [x-low end, x-high end] overrides the ends of a two-row block:
+## END_ROWS lines one with lots as wide as the rows', END_FLATS with two to
+## four wide ones (small apartment buildings, as at San Francisco's corners)
+## and END_OPEN leaves it to the rows, which then run to the corner.
+static func lot_rects(bounds: Rect2, profile: String, lot_width: float = -1.0, vary_seed: int = -1, end_styles: Array = []) -> Array:
 	var result: Array = []
 	if lot_width <= 0.0:
 		lot_width = Character.frontage_km(profile)
@@ -390,8 +420,12 @@ static func lot_rects(bounds: Rect2, profile: String, lot_width: float = -1.0, v
 	var courtyard: bool = rows == 2 and height > 2.0 * lot_depth + 0.004
 	var end_depth: float = lot_depth if courtyard else minf(lot_depth, 4.0 * lot_width)
 	var ends: bool = rows == 2 and not large and bounds.size.x >= 2.0 * end_depth + (2.0 if courtyard else 4.0) * lot_width
-	var x0: float = bounds.position.x + (end_depth if ends else 0.0)
-	var x1: float = bounds.end.x - (end_depth if ends else 0.0)
+	var styled: bool = ends and not courtyard and end_styles.size() == 2
+	var lined: Array = [ends, ends]
+	if styled:
+		lined = [end_styles[0] != END_OPEN, end_styles[1] != END_OPEN]
+	var x0: float = bounds.position.x + (end_depth if lined[0] else 0.0)
+	var x1: float = bounds.end.x - (end_depth if lined[1] else 0.0)
 	var columns: int = clampi(roundi((x1 - x0) / lot_width), 1, 60)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = vary_seed
@@ -420,6 +454,10 @@ static func lot_rects(bounds: Rect2, profile: String, lot_width: float = -1.0, v
 		# shallow block two or three wide ones span it.
 		var count: int = clampi(roundi(height / lot_width), 2, 60) if courtyard else (clampi(roundi(height / (4.0 * lot_width)), 2, 3) if height >= 4.0 * lot_width else 1)
 		for side in range(2):
+			if not lined[side]:
+				continue
+			if styled:
+				count = clampi(roundi(height / lot_width), 2, 60) if end_styles[side] == END_ROWS else clampi(roundi(height / (4.0 * lot_width)), 2, 4)
 			for index in range(count):
 				var y: float = bounds.position.y + height * float(index) / float(count)
 				var x: float = bounds.position.x if side == 0 else x1

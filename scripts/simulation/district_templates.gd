@@ -26,6 +26,12 @@ const SNAP_KM := 0.09
 const OVERLAP_KM2 := 0.0004
 ## A main road may run along a district's edge, not through it.
 const ROAD_INSIDE_KM := 0.015
+## A district may take in a river or lake (its blocks are clipped to the
+## banks, which turn green, and a collector bridges to the far bank), but
+## not be mostly water.
+const MAX_WATER_SHARE := 0.6
+## Blocks left to build on once the water is cut away.
+const MIN_BUILDABLE_BLOCKS := 2
 
 ## The shapes. A template is a shape, a block size in cells and a district
 ## size in blocks, named by its id "<shape>:<bw>x<bh>:<w>x<h>[x<arm>]":
@@ -338,8 +344,8 @@ static func check(region, city_id: int, placement: Dictionary) -> String:
 				total += 1
 				if region.terrain.water_at(point):
 					wet += 1
-		if total > 0 and float(wet) / float(total) > 0.1:
-			return "Too much of it is water."
+		if total > 0 and float(wet) / float(total) > MAX_WATER_SHARE:
+			return "Most of it is water."
 	return ""
 
 
@@ -404,6 +410,12 @@ static func layout_for(region, city_id: int, placement: Dictionary, pattern: Str
 static func buildable(region, city_id: int, placement: Dictionary) -> Dictionary:
 	var generated: Dictionary = layout_for(region, city_id, placement)
 	if int(generated.frontage_id) < 0 or generated.layout.blocks.is_empty() or generated.layout.core_paths.is_empty():
+		return {}
+	var developable := 0
+	for block in generated.layout.blocks:
+		if not block.get("park", false):
+			developable += 1
+	if developable < MIN_BUILDABLE_BLOCKS:
 		return {}
 	var index: int = RoadGraph.link_index(region, int(generated.frontage_id))
 	if index < 0 or region.road_links[index].road_class not in [Roads.ARTERIAL, Roads.COLLECTOR]:

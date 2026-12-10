@@ -233,7 +233,10 @@ static func generate(n,terrain=null,masks:Array=[],shares:Dictionary={},densitie
 			part_started=Time.get_ticks_usec()
 			var area:=0.0
 			for piece in pieces: area+=Geography.polygon_area(piece)*1000000.0
-			var capacity:=capacity_for(zone,spec,area)
+			# A parcel may build a level up from its block (a row-house
+			# block's apartment building at its end).
+			var parcel_spec:=spec if int(parcel.get("level_up",0))==0 else template(zone,level+int(parcel.level_up),character)
+			var capacity:=capacity_for(zone,parcel_spec,area)
 			var homes:int=capacity.x
 			var jobs:int=capacity.y
 			if homes+jobs==0: continue
@@ -248,7 +251,7 @@ static func generate(n,terrain=null,masks:Array=[],shares:Dictionary={},densitie
 						nearest=distance
 						# Built when both its block and the street it faces are open.
 						phase=maxi(int(block.phase),edge.phase)
-			result.append({"id":identity,"block_id":block_id,"parcel":parcel.polygon,"apron":parcel.get("apron",[]),"footprints":pieces,"type":spec.type,"zone":zone,"level":spec.level,"built_day":-1,"floors":spec.floors,"housing":homes,"jobs":jobs,"occupied_homes":0,"occupied_jobs":0,"phase":phase,"days":spec.days,"state":"Planned","completion_day":-1})
+			result.append({"id":identity,"block_id":block_id,"parcel":parcel.polygon,"apron":parcel.get("apron",[]),"footprints":pieces,"type":parcel_spec.type,"zone":zone,"level":parcel_spec.level,"built_day":-1,"floors":parcel_spec.floors,"housing":homes,"jobs":jobs,"occupied_homes":0,"occupied_jobs":0,"phase":phase,"days":parcel_spec.days,"state":"Planned","completion_day":-1})
 			frontage_us+=Time.get_ticks_usec()-part_started
 	timings["parcels"]=parcels_us
 	timings["clearance"]=clearance_us

@@ -48,14 +48,14 @@ const KERB_EDGE_M:=0.8
 ## parking stalls marked with a T where two meet. `backs` [start, end]: what
 ## each end meets, as `_kerb_backs` gives it (one number for both sides or a
 ## pair per side).
-static func _markings(additions:Array,f:Dictionary,path:PackedVector2Array,identity:String,backs:Array=[-1.0,-1.0]) -> void:
+static func _markings(additions:Array,f:Dictionary,path:PackedVector2Array,identity:String,backs:Array=[-1.0,-1.0],parking:bool=true) -> void:
 	var local:bool=f.get("local",false) or f.get("road_class","")=="Local"
 	var lanes:int=f.get("lanes",1)
 	if not local:
 		additions.append({"identity":identity+":center","kind":"line","layer":"street_details","points":path,"meters":PAINT_M,"slot":-6,"min_ppk":2000.0})
 	var length_m:float=Topology.length(path)*1000.0
 	var edge_m:float=Section.travelway("Local",lanes)*.5
-	var parking_m:float=Section.parking(_road_class(f),lanes)
+	var parking_m:float=Section.parking(_road_class(f),lanes) if parking else 0.0
 	for side in [-1.0,1.0]:
 		for lane in range(1,lanes):
 			var lane_path:=offset_path(path,side*(lane*Section.LANE_M+.35)*.001)
@@ -367,10 +367,22 @@ static func prepare(source:Dictionary) -> void:
 				if town_street:
 					_markings(additions,f,Topology.slice(points,low,stop),f.identity+":%s" % low,[low_back,high_kerb])
 				else:
-					for run in _town_runs(points,low,stop,urban_grid):
+					# A main road is marked and has sidewalks all the way, as
+					# in town, so it does not turn bare where it leaves town;
+					# it has parking stalls only in town.
+					var town:Array=_town_runs(points,low,stop,urban_grid)
+					var cursor:=low
+					var runs:Array=[]
+					for run in town:
+						if run.x>cursor+.0005: runs.append([Vector2(cursor,run.x),false])
+						runs.append([run,true])
+						cursor=run.y
+					if stop>cursor+.0005: runs.append([Vector2(cursor,stop),false])
+					for entry in runs:
+						var run:Vector2=entry[0]
 						var path:=Topology.slice(points,run.x,run.y)
 						var identity:String=f.identity+":%s" % run.x
-						_markings(additions,f,path,identity,[low_back if run.x<=low+.0005 else -1.0,high_kerb if run.y>=stop-.0005 else -1.0])
+						_markings(additions,f,path,identity,[low_back if run.x<=low+.0005 else -1.0,high_kerb if run.y>=stop-.0005 else -1.0],entry[1])
 						additions.append({"identity":identity+":walk","kind":"line","layer":"sidewalks","points":path,"meters":Section.carriageway(_road_class(f),f.get("lanes",1))+4.0,"slot":-8,"min_ppk":500.0})
 			low=maxf(low,gap.y)
 			low_back=gap_nodes.get(gap,-1.0)
