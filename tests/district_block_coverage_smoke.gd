@@ -1,7 +1,6 @@
 extends SceneTree
 
-const RegionGenerator = preload("res://scripts/simulation/region_generator.gd")
-const RoadNetworkGenerator = preload("res://scripts/simulation/road_network_generator.gd")
+const TestWorld = preload("res://tests/test_world.gd")
 const DevelopmentPlanner = preload("res://scripts/simulation/development_planner.gd")
 const Geography = preload("res://scripts/simulation/state_geography.gd")
 
@@ -11,9 +10,8 @@ func _initialize() -> void:
 
 
 func _run() -> void:
-	for seed_value in [8752568, 7113721]:
-		var region = RegionGenerator.generate_region(seed_value)
-		RoadNetworkGenerator.generate(region)
+	for seed_value in [8752568, 1729]:
+		var region = TestWorld.build(seed_value).region
 		DevelopmentPlanner.refresh_candidates(region)
 		for candidate in region.development_candidates:
 			var layout = candidate["layout"]

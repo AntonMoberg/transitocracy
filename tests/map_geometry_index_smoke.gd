@@ -7,7 +7,7 @@ func _initialize() -> void:
 	for i in range(3000):
 		var point:=Vector2(rng.randf_range(120,125),rng.randf_range(80,85))
 		features.append({"identity":"test:%d"%i,"kind":"block","layer":"blocks" if i%2==0 else "buildings","points":Water.rectangle(Rect2(point,Vector2(.02,.03))),"color":Color.WHITE})
-	features.append({"identity":"long-road","kind":"line","layer":"roads","points":PackedVector2Array([Vector2(0,0),Vector2(400,300)]),"slot":0})
+	features.append({"identity":"long-road","kind":"line","layer":"roads","highway":true,"points":PackedVector2Array([Vector2(0,0),Vector2(400,300)]),"slot":0})
 	var source:=Geometry.index_source({"features":features,"bounds":Rect2(0,0,512,512),"terrain":null})
 	for i in range(100):
 		var point:=Vector2(rng.randf_range(119,125),rng.randf_range(79,85))

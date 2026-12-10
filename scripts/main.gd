@@ -20,7 +20,6 @@ const FiscalCalculator = preload("res://scripts/simulation/fiscal_calculator.gd"
 const MultiScaleTraffic = preload("res://scripts/simulation/multiscale_traffic.gd")
 const MultiScaleDayCalculator = preload("res://scripts/simulation/multiscale_day_calculator.gd")
 const MultiScaleWeekBuffer = preload("res://scripts/simulation/multiscale_week_buffer.gd")
-const CompactHourPrecompute = preload("res://scripts/simulation/compact_hour_precompute.gd")
 const RegionSetup = preload("res://scripts/simulation/region_setup.gd")
 const RoadRebuild = preload("res://scripts/simulation/road_rebuild.gd")
 const DevelopmentPlanner = preload("res://scripts/simulation/development_planner.gd")
@@ -78,9 +77,6 @@ var inspected_minute: int = 0
 var pending_day_thread: Thread
 var week_thread: Thread
 var week_buffer
-var compact_hour_thread: Thread
-var compact_hour_buffer
-var compact_hour_prepared_count: int = 0
 var active_snapshot_buffers: Array = []
 var deferred_region_edits: Array[Callable] = []
 var deferred_mode_index: int = -1
@@ -139,9 +135,6 @@ var world_info_label: Label
 var menu_resume_playing := false
 var seed_input: SpinBox
 var seed_generate_button: Button
-## The game simulates flows between towns compactly (scales to many towns);
-## tests may switch to the detailed simulation.
-var large_scale_simulation := true
 var generation_rng := RandomNumberGenerator.new()
 var generate_button: Button
 var generation_progress
@@ -280,7 +273,6 @@ func _process(delta: float) -> void:
 	_reap_finished_day_threads()
 	_reap_finished_data_threads()
 	_poll_day_worker()
-	_poll_compact_hour_worker()
 	if generation_start_pending or generation_thread!=null or generation_render_pending:
 		return
 	if pending_inspector_refresh:
@@ -312,16 +304,13 @@ func _process(delta: float) -> void:
 	_ensure_day_profiles()
 	last_handoff_us = Time.get_ticks_usec() - handoff_started
 	_record_area_summaries()
-	_ensure_compact_hour_worker()
 	_sync_traffic_focus()
 	if not playing or calendar_clock == null or traffic_state == null:
 		return
 	var target_rate: float = [1.0, 60.0, 3600.0, 86400.0][simulation_mode] * [1.0, 2.0, 4.0][pace_index]
 	var effective_rate: float = _effective_day_rate(target_rate) if simulation_mode == MultiScaleTraffic.DAY else target_rate
 	speed_multiplier = target_rate / 3600.0
-	var compact_day: bool = simulation_mode == MultiScaleTraffic.DAY and region.is_large_scale
-	var compact_hour: bool = simulation_mode == MultiScaleTraffic.HOUR and region.is_large_scale
-	simulation_credit = minf(simulation_credit + delta * effective_rate, maxf(86400.0 if compact_day else (3600.0 if compact_hour else float(maxi(1, _whole_step_seconds()))), effective_rate * 0.25))
+	simulation_credit = minf(simulation_credit + delta * effective_rate, maxf(float(maxi(1, _whole_step_seconds())), effective_rate * 0.25))
 	var game_start: int = traffic_state.unix_seconds
 	var advance_started: int = Time.get_ticks_usec()
 	var budget_end: int = Time.get_ticks_usec() + 2500
@@ -330,15 +319,7 @@ func _process(delta: float) -> void:
 		if traffic_state.unix_seconds >= day_end:
 			_queue_next_day(traffic_state.day_key)
 			break
-		if compact_day and simulation_credit < float(day_end - traffic_state.unix_seconds):
-			break
-		if compact_day and week_buffer != null and pending_day_result_key != traffic_state.day_key + 1:
-			# Keep the display at the day edge until the worker publishes the
-			# prepared snapshot instead of doing a costly fallback on this frame.
-			break
-		if compact_hour and simulation_credit < float(mini(day_end, (traffic_state.unix_seconds / 3600 + 1) * 3600) - traffic_state.unix_seconds):
-			break
-		var quantum: int = 60 if simulation_mode == MultiScaleTraffic.MINUTE else (86400 if compact_day else 3600)
+		var quantum: int = 60 if simulation_mode == MultiScaleTraffic.MINUTE else 3600
 		var whole_step: int = _whole_step_seconds()
 		if whole_step > 0:
 			# A step costs the same however short it is, so wait for a whole one
@@ -352,34 +333,18 @@ func _process(delta: float) -> void:
 		var duration: int = mini(floori(simulation_credit), mini(quantum, day_end - traffic_state.unix_seconds))
 		if duration <= 0:
 			break
-		if compact_day and pending_day_result_key == traffic_state.day_key + 1:
-			# The week worker has already simulated this entire day to produce the
-			# next snapshot. Avoid repeating the same traffic work on the UI thread.
-			traffic_state.unix_seconds = day_end
-		else:
-			var pending_policies_before: int = region.pending_policy_changes.size()
-			MultiScaleTraffic.advance(region, flow_profile, traffic_state, traffic_state.unix_seconds + duration, simulation_mode, whole_step > 0)
-			if region.pending_policy_changes.size() != pending_policies_before:
-				_refresh_fiscal_controls()
-				_refresh_inspector(false)
+		var pending_policies_before: int = region.pending_policy_changes.size()
+		MultiScaleTraffic.advance(region, flow_profile, traffic_state, traffic_state.unix_seconds + duration, simulation_mode, whole_step > 0)
+		if region.pending_policy_changes.size() != pending_policies_before:
+			_refresh_fiscal_controls()
+			_refresh_inspector(false)
 		simulation_credit -= duration
 		calendar_clock.unix_seconds = traffic_state.unix_seconds
 		if traffic_state.unix_seconds >= day_end:
 			_queue_next_day(traffic_state.day_key)
 			break
-	if compact_day and pending_day_result_key == traffic_state.day_key + 1 and traffic_state.unix_seconds >= (traffic_state.day_key + 1) * 86400:
-		# Carry any fractional-day credit into the prepared day in this frame.
-		# Waiting for the next frame would visibly jump past midnight.
-		_ensure_day_profiles()
 	calendar_clock.fractional_second = 0.0
-	if compact_hour or compact_day:
-		var seconds_until_day_end: float = float((traffic_state.day_key + 1) * 86400 - traffic_state.unix_seconds)
-		var display_window: float = seconds_until_day_end
-		if compact_hour:
-			var seconds_until_hour_end: float = float((traffic_state.unix_seconds / 3600 + 1) * 3600 - traffic_state.unix_seconds)
-			display_window = minf(display_window, seconds_until_hour_end)
-		calendar_clock.visual_offset_seconds = minf(simulation_credit, maxf(0.0, display_window - 0.001))
-	elif _whole_step_seconds() > 0:
+	if _whole_step_seconds() > 0:
 		calendar_clock.visual_offset_seconds = minf(simulation_credit, maxf(0.0, float(_whole_step_seconds()) - 0.001))
 	else:
 		calendar_clock.visual_offset_seconds = 0.0
@@ -404,9 +369,9 @@ func _process(delta: float) -> void:
 
 
 ## Seconds to the end of the current simulation step in Minute (60 s) and Hour
-## (15 min) modes on small and medium maps, or 0 when steps aren't batched.
+## (15 min) modes, or 0 when steps aren't batched.
 func _whole_step_seconds() -> int:
-	if traffic_state == null or region.is_large_scale:
+	if traffic_state == null:
 		return 0
 	var step: int = 60 if simulation_mode == MultiScaleTraffic.MINUTE else (900 if simulation_mode == MultiScaleTraffic.HOUR else 0)
 	if step == 0:
@@ -1085,8 +1050,6 @@ func _on_mode_selected(index: int) -> void:
 			calendar_clock.visual_offset_seconds = 0.0
 	if old_mode != index and (old_mode == MultiScaleTraffic.DAY or index == MultiScaleTraffic.DAY):
 		_discard_pending_day(false)
-	elif old_mode == MultiScaleTraffic.HOUR and index != MultiScaleTraffic.HOUR:
-		_discard_compact_hour_precompute()
 	simulation_mode = index
 	mode_selector.select(index - MultiScaleTraffic.MINUTE)
 	if old_mode != index:
@@ -1414,7 +1377,7 @@ func _generate_region(seed_value: int, load_path: String = "") -> void:
 		await get_tree().process_frame
 	generation_start_pending=false
 	var worker := Thread.new()
-	var task := Callable(RegionSetup, "build").bind(seed_value, tax_input.value / 100.0, generation_progress, large_scale_simulation)
+	var task := Callable(RegionSetup, "build").bind(seed_value, tax_input.value / 100.0, generation_progress)
 	if not load_path.is_empty():
 		generation_progress.report("Loading the saved state")
 		task = Callable(SaveGame, "load_game").bind(load_path)
@@ -1557,7 +1520,6 @@ func _ensure_day_profiles() -> void:
 		return
 	if traffic_state.unix_seconds < pending_day_result_key * 86400:
 		return
-	_discard_compact_hour_precompute()
 	if simulation_mode == MultiScaleTraffic.DAY:
 		map_view.promote_day_road_summary()
 	elif simulation_mode == MultiScaleTraffic.HOUR:
@@ -1604,59 +1566,6 @@ func _retire_simulation_data(payload: Dictionary) -> void:
 	else:
 		# Keep the payload alive and retry on a later frame if a thread cannot start.
 		retired_data_backlog.append(payload)
-
-
-func _ensure_compact_hour_worker() -> void:
-	if simulation_mode != MultiScaleTraffic.HOUR or region == null or not region.is_large_scale or traffic_state == null:
-		return
-	if traffic_state.unix_seconds >= (traffic_state.day_key + 1) * 86400:
-		return
-	if compact_hour_thread != null or traffic_state.compact_hourly_links.size() == 24 or _region_snapshot_busy():
-		return
-	var snapshot = MultiScaleTraffic.fork_for_week(traffic_state)
-	var buffer = CompactHourPrecompute.new()
-	buffer.bind_source(region, flow_profile, traffic_state.day_key)
-	var worker := Thread.new()
-	var task := Callable(CompactHourPrecompute, "prepare").bind(region, flow_profile, snapshot, buffer)
-	if worker.start(task, Thread.PRIORITY_LOW) != OK:
-		push_warning("Could not start hourly route preparation worker; using direct calculation.")
-		return
-	compact_hour_buffer = buffer
-	compact_hour_thread = worker
-	active_snapshot_buffers.append(buffer)
-
-
-func _poll_compact_hour_worker() -> void:
-	if compact_hour_thread == null:
-		return
-	if compact_hour_buffer != null and traffic_state != null and compact_hour_buffer.source_region == region and compact_hour_buffer.source_flow == flow_profile and compact_hour_buffer.source_day_key == traffic_state.day_key:
-		var prepared: Dictionary = compact_hour_buffer.snapshot_hours()
-		if int(prepared["count"]) > compact_hour_prepared_count:
-			traffic_state.compact_hourly_links = prepared["links"]
-			traffic_state.compact_hourly_revenue = prepared["revenue"]
-			compact_hour_prepared_count = int(prepared["count"])
-	if compact_hour_thread.is_alive():
-		return
-	var result: Dictionary = compact_hour_thread.wait_to_finish()
-	compact_hour_thread = null
-	compact_hour_buffer = null
-	if result.is_empty() or traffic_state == null:
-		return
-	if result["region"] != region or result["flow"] != flow_profile or result["day_key"] != traffic_state.day_key or result["link_ids"] != traffic_state.link_ids:
-		return
-
-
-func _discard_compact_hour_precompute() -> void:
-	if compact_hour_buffer != null:
-		compact_hour_buffer.cancel()
-		compact_hour_buffer = null
-	if compact_hour_thread != null:
-		retired_day_threads.append(compact_hour_thread)
-		compact_hour_thread = null
-	if traffic_state != null:
-		traffic_state.compact_hourly_links.clear()
-		traffic_state.compact_hourly_revenue.clear()
-	compact_hour_prepared_count = 0
 
 
 func _reap_finished_data_threads() -> void:
@@ -1779,7 +1688,6 @@ func _set_next_day_flow(profile) -> void:
 
 
 func _discard_pending_day(clear_road_display: bool = true) -> void:
-	_discard_compact_hour_precompute()
 	_set_next_day_flow(null)
 	if clear_road_display and map_view != null:
 		map_view.clear_day_road_summaries()
@@ -1893,10 +1801,6 @@ func _sync_week_timeline() -> void:
 
 
 func _display_traffic_time(hour: int, fraction: float) -> Vector2:
-	if simulation_mode == MultiScaleTraffic.HOUR and region.is_large_scale and inspected_hour < 0:
-		var completed_hour: int = (traffic_state.unix_seconds - traffic_state.day_key * 86400) / 3600 - 1
-		if completed_hour >= 0 and completed_hour * 4 + 3 < traffic_state.next_bin and completed_hour * 4 + 3 >= traffic_state.first_recorded_bin:
-			return Vector2(completed_hour, 0.75)
 	var requested_bin: int = hour * 4 + floori(fraction * 4.0)
 	if inspected_hour >= 0 or requested_bin < traffic_state.next_bin or traffic_state.next_bin <= traffic_state.first_recorded_bin:
 		return Vector2(hour, fraction)
@@ -2017,23 +1921,11 @@ func _on_neighborhood_selected(neighborhood_id: int, reset_scroll: bool = true) 
 	text_lines.append("")
 	text_lines.append("[color=#287b88][b]TRAVEL TIMES[/b][/color]")
 	var travel_order: Array[int] = []
-	if region.is_large_scale:
-		# Keep the inspector bounded at state scale. Nearby destinations are the useful ones.
-		for id in region.cities[neighborhood.city_id]["neighborhood_ids"]:
-			if region.neighborhoods[id].street_layout != null:
-				travel_order.append(id)
-		for city in region.cities:
-			if city["id"] != neighborhood.city_id:
-				for id in city["neighborhood_ids"]:
-					if region.neighborhoods[id].street_layout != null:
-						travel_order.append(id)
-						break
-	else:
-		for id in range(region.neighborhoods.size()):
-			if region.neighborhoods[id].street_layout != null:
-				travel_order.append(id)
+	for id in range(region.neighborhoods.size()):
+		if region.neighborhoods[id].street_layout != null:
+			travel_order.append(id)
 	travel_order.sort_custom(func(a: int, b: int) -> bool: return region.travel_time_between(neighborhood_id, a) < region.travel_time_between(neighborhood_id, b))
-	for id in travel_order.slice(0, 24 if region.is_large_scale else travel_order.size()):
+	for id in travel_order:
 		var minutes: float = region.travel_time_between(neighborhood_id, id)
 		if minutes >= 1000000.0:
 			text_lines.append("%s: no road route" % region.neighborhoods[id].name)
@@ -2466,20 +2358,18 @@ func _update_road_status() -> void:
 func _rebuild_after_road_change(changed_city_ids: Array[int] = [], new_district_only: bool = false) -> void:
 	_discard_pending_day()
 	map_view.set_hour_carry_summary({})
-	if region.is_large_scale:
-		var worker := Thread.new()
-		var task := Callable(RoadRebuild, "build").bind(region, traffic_state, calendar_clock.unix_seconds, changed_city_ids, flow_profile, new_district_only)
-		if worker.start(task, Thread.PRIORITY_NORMAL) == OK:
-			road_rebuild_thread = worker
-			discard_road_rebuild = false
-			map_view.set_traffic_profile(null)
-			map_view.set_recorded_bin(0, 0)
-			road_status_label.text = "Recalculating road access and trips…"
-			return
-		push_warning("Could not start road rebuild worker; calculating on the main thread.")
+	var worker := Thread.new()
+	var task := Callable(RoadRebuild, "build").bind(region, traffic_state, calendar_clock.unix_seconds, changed_city_ids, flow_profile, new_district_only)
+	if worker.start(task, Thread.PRIORITY_NORMAL) == OK:
+		road_rebuild_thread = worker
+		discard_road_rebuild = false
+		map_view.set_traffic_profile(null)
+		map_view.set_recorded_bin(0, 0)
+		road_status_label.text = "Recalculating road access and trips…"
+		return
+	push_warning("Could not start road rebuild worker; calculating on the main thread.")
 	var previous_state = traffic_state
 	DevelopmentPlanner.refresh_candidates(region, changed_city_ids)
-	region.city_od_candidates.clear()
 	AccessibilityCalculator.recalculate(region)
 	flow_profile = TripFlowCalculator.build(region)
 	TripFlowCalculator.populate_day(flow_profile, region.generation_seed, calendar_clock.unix_seconds, CalendarClock.is_weekend_unix(calendar_clock.unix_seconds))
@@ -3292,10 +3182,9 @@ func _map_detail_level() -> String:
 
 
 ## The city being viewed routes every neighborhood pair; the rest of the state
-## goes through city gateways (SimLayers). Large worlds already route city streets
-## per neighborhood for every city, so they keep the gateway layer everywhere.
+## goes through city gateways (SimLayers).
 func _sync_traffic_focus() -> void:
-	if region == null or traffic_state == null or region.is_large_scale:
+	if region == null or traffic_state == null:
 		return
 	var city_id: int = -1
 	var city_area_id: int = levels.ancestor_of_kind(levels.area_id, "City") if levels.level() in ["City", "Neighborhood"] else -1
@@ -3355,7 +3244,7 @@ func _show_road_users(link_id: int) -> void:
 	map_view.set_flow_trace(trace)
 	transit_tool.refresh_lines()
 	if trace.is_empty():
-		inspector.text += "\n\n[color=#667d83]Who drives here shows once the day's traffic is routed%s.[/color]" % (" (large maps route whole cities, not single roads)" if region.is_large_scale else "")
+		inspector.text += "\n\n[color=#667d83]Who drives here shows once the day's traffic is routed.[/color]"
 	elif trace.pairs.is_empty():
 		inspector.text += "\n\n[b]Who drives here (7–9 am)[/b]\nNo cars use this road at rush hour."
 	else:

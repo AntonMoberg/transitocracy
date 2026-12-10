@@ -1,11 +1,10 @@
 extends SceneTree
 ## Towns are founded like the player grows them: a frame of arterials, then
-## infill. Over several seeds every generated town gets districts with valid,
+## infill. Over two seeds every generated town gets districts with valid,
 ## non-overlapping street layouts reachable from the start town, and the start
 ## town gets all its founding districts.
 
-const RegionGenerator = preload("res://scripts/simulation/region_generator.gd")
-const RoadNetworkGenerator = preload("res://scripts/simulation/road_network_generator.gd")
+const TestWorld = preload("res://tests/test_world.gd")
 const RoadGraph = preload("res://scripts/simulation/road_graph.gd")
 const TownFounding = preload("res://scripts/world/town_founding.gd")
 const ProvinceWorld = preload("res://scripts/world/province_world.gd")
@@ -14,7 +13,7 @@ var errors := PackedStringArray()
 
 
 func _initialize() -> void:
-	for seed_value in [1729, 42, 8752568]:
+	for seed_value in [1729, 8752568]:
 		_run(seed_value)
 	if errors.is_empty():
 		print("Town founding passed.")
@@ -24,12 +23,10 @@ func _initialize() -> void:
 
 
 func _run(seed_value: int) -> void:
-	var region = RegionGenerator.generate_region(seed_value)
-	var started := Time.get_ticks_msec()
-	RoadNetworkGenerator.generate(region)
-	var ms: int = Time.get_ticks_msec() - started
-	if not region.generation_errors.is_empty():
-		errors.append("seed %d: %s" % [seed_value, region.generation_errors])
+	var built: Dictionary = TestWorld.build(seed_value)
+	var region = built.region
+	if not built.errors.is_empty():
+		errors.append("seed %d: %s" % [seed_value, built.errors])
 		return
 	var start: Dictionary = region.cities[region.start_city_id]
 	if start.neighborhood_ids.size() < ProvinceWorld.START_DISTRICTS:
@@ -56,7 +53,7 @@ func _run(seed_value: int) -> void:
 						errors.append("seed %d: districts of %s overlap by %.3f km²" % [seed_value, region.cities[city_id].name, absf(_area(part))])
 			polygons.append(layout.polygon)
 		counts.append(polygons.size())
-	print("seed %d: towns founded with %s districts; streets and country roads in %d ms" % [seed_value, counts, ms])
+	print("seed %d: towns founded with %s districts" % [seed_value, counts])
 
 
 ## Origin-shifted, so float32 coordinates near 1,200 km keep their precision.

@@ -2,17 +2,11 @@ extends SceneTree
 ## A bus line shifts trips to transit, its preview predicts that shift, road demand
 ## falls, and the city pays to run it and collects fares.
 
-const RegionGenerator = preload("res://scripts/simulation/region_generator.gd")
-const RoadNetworkGenerator = preload("res://scripts/simulation/road_network_generator.gd")
-const AccessibilityCalculator = preload("res://scripts/simulation/accessibility_calculator.gd")
-const NeighborhoodDynamics = preload("res://scripts/simulation/neighborhood_dynamics.gd")
-const TripFlowCalculator = preload("res://scripts/simulation/trip_flow_calculator.gd")
+const TestWorld = preload("res://tests/test_world.gd")
 const MultiScaleTraffic = preload("res://scripts/simulation/multiscale_traffic.gd")
 const MultiScaleDayCalculator = preload("res://scripts/simulation/multiscale_day_calculator.gd")
-const CalendarClock = preload("res://scripts/simulation/calendar_clock.gd")
 const TransitNetwork = preload("res://scripts/simulation/transit_network.gd")
 const TripChoices = preload("res://scripts/simulation/trip_choices.gd")
-const UrbanRouting = preload("res://scripts/simulation/urban_routing.gd")
 const RegionSnapshot = preload("res://scripts/simulation/region_snapshot.gd")
 const TransitTool = preload("res://scripts/game/transit_tool.gd")
 var failures := 0
@@ -23,13 +17,10 @@ func _initialize() -> void:
 
 
 func _run() -> void:
-	var region = RegionGenerator.generate_region(1729)
-	RoadNetworkGenerator.generate(region)
-	AccessibilityCalculator.recalculate(region)
-	NeighborhoodDynamics.initialize(region)
-	var clock = CalendarClock.new()
-	var flow = TripFlowCalculator.build(region)
-	TripFlowCalculator.populate_day(flow, region.generation_seed, clock.unix_seconds, clock.is_weekend())
+	var built: Dictionary = TestWorld.build(1729)
+	var region = built.region
+	var clock = built.clock
+	var flow = built.flow
 	var state = MultiScaleTraffic.new_day(region, flow, clock.unix_seconds)
 	var city_id: int = busiest_city(region)
 	var points: Array = stop_points_across(region, city_id, 7)
@@ -71,16 +62,6 @@ func _run() -> void:
 	print("Car trips on roads per day: %.0f -> %.0f" % [demand_before, demand_after])
 	_check(demand_after < demand_before, "fewer cars use the roads once the line runs")
 
-	var shares_with_line: Dictionary = UrbanRouting.local_car_shares(region)
-	var copy = RegionSnapshot.copy_region(region)
-	copy.transit_lines.clear()
-	copy.transit_revision += 1
-	var shares_without: Dictionary = UrbanRouting.local_car_shares(copy)
-	var lower := 0
-	for index in range(shares_with_line[city_id].size()):
-		if shares_with_line[city_id][index] < shares_without[city_id][index] - 0.001:
-			lower += 1
-	_check(lower > 0, "large-world local streets also lose car trips on served pairs (%d pairs)" % lower)
 	_check(RegionSnapshot.copy_region(region).transit_lines.size() == 1, "snapshots keep transit lines")
 
 	MultiScaleDayCalculator.settle_transit(region, flow)

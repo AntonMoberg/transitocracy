@@ -4,7 +4,6 @@ const Roads = preload("res://scripts/simulation/road_link_data.gd")
 const Nodes = preload("res://scripts/simulation/road_node_data.gd")
 const Route = preload("res://scripts/simulation/road_route_builder.gd")
 const Terrain = preload("res://scripts/simulation/road_terrain.gd")
-const Planner = preload("res://scripts/simulation/terrain_route_planner.gd")
 const Geography = preload("res://scripts/simulation/state_geography.gd")
 const Spatial = preload("res://scripts/simulation/street_spatial_index.gd")
 const EPS = 0.002
@@ -538,26 +537,6 @@ static func join_error(arms: Array) -> float:
 	if arms[0].link==arms[1].link: return 0.0
 	return absf(180.0-absf(rad_to_deg(arms[0].direction.angle_to(arms[1].direction))))
 
-static func audit(region, generated: bool = false) -> Dictionary:
-	var arms := approaches(region)
-	var urban := settlement_nodes(region)
-	var ends: Array[int] = []
-	var kinks: Array[int] = []
-	var attachments: Array[int] = []
-	for node in region.road_nodes:
-		if urban.has(node.id): continue
-		if generated and arms[node.id].size()==1: ends.append(node.id)
-		if arms[node.id].size()==2:
-			var highway: bool = arms[node.id][0].link.road_class==Roads.HIGHWAY or arms[node.id][1].link.road_class==Roads.HIGHWAY
-			if join_error(arms[node.id])>(0.25 if highway else 1.0): kinks.append(node.id)
-	for link in region.road_links:
-		if link.points.size()<2: continue
-		if link.points[0].distance_to(region.road_nodes[link.from_node_id].position_km)>EPS or link.points[-1].distance_to(region.road_nodes[link.to_node_id].position_km)>EPS:
-			attachments.append(link.id)
-		for junction in link.junctions:
-			if sample(link.points,junction.station_km).point.distance_to(region.road_nodes[junction.node_id].position_km)>EPS:
-				attachments.append(link.id)
-	return {"dead_ends":ends,"kinks":kinks,"attachments":attachments}
 
 static func alignment(region, points: PackedVector2Array, road_class: String, existing_radius:float=INF, tunnels:Array=[]) -> Dictionary:
 	if points.size()<2: return {}
@@ -566,7 +545,60 @@ static func alignment(region, points: PackedVector2Array, road_class: String, ex
 		if not Geography.segment_on_land(region.jurisdictions[0].polygon_km,points[i-1],points[i],region.jurisdictions[0].land_query): return {}
 	if region.terrain==null:
 		return {"points":points,"elevations_m":PackedFloat32Array(),"terrain_spans":[],"length_km":length(points)}
-	return Planner.new(region,1.0)._profile(points,road_class,tunnels)
+	return terrain_profile(region,points,road_class,tunnels)
+
+## Elevations and bridge/tunnel/earthwork spans along `points`, graded to the
+## class limit; empty when the ground is too steep or a bridge too long.
+static func terrain_profile(region, points: PackedVector2Array, road_class: String, tunnels: Array) -> Dictionary:
+	var heights := PackedFloat32Array()
+	var kinds := PackedStringArray()
+	var limit: float = 0.06 if road_class == Roads.HIGHWAY else 0.08
+	for point in points:
+		var height: float = region.terrain.elevation_at(point)
+		var kind: String = "Bridge" if region.terrain.water_at(point) else ""
+		for tunnel in tunnels:
+			var a: Vector2 = tunnel["from"]
+			var b: Vector2 = tunnel["to"]
+			var near: Vector2 = Geometry2D.get_closest_point_to_segment(point, a, b)
+			if near.distance_to(point) < 0.01:
+				height = lerpf(region.terrain.elevation_at(a), region.terrain.elevation_at(b), a.distance_to(near) / a.distance_to(b))
+				kind = "Tunnel"
+				break
+		heights.append(height)
+		kinds.append(kind)
+	# Grade the road bed through small noise and river-bank discontinuities.
+	var ground: PackedFloat32Array = heights.duplicate()
+	for _pass_index in range(3):
+		for index in range(1, heights.size()):
+			var rise: float = points[index - 1].distance_to(points[index]) * 1000.0 * limit
+			heights[index] = clampf(heights[index], heights[index - 1] - rise, heights[index - 1] + rise)
+		for index in range(heights.size() - 2, -1, -1):
+			var rise: float = points[index + 1].distance_to(points[index]) * 1000.0 * limit
+			heights[index] = clampf(heights[index], heights[index + 1] - rise, heights[index + 1] + rise)
+	for index in range(points.size()):
+		if kinds[index] == "" and absf(heights[index] - ground[index]) > 55.0:
+			return {}
+		if kinds[index] == "" and absf(heights[index] - ground[index]) > 3.0:
+			kinds[index] = "Earthwork"
+	var spans: Array[Dictionary] = []
+	var length := 0.0
+	for index in range(1, points.size()):
+		var distance: float = points[index - 1].distance_to(points[index])
+		length += distance
+		var kind: String = kinds[index] if kinds[index] != "" else kinds[index - 1]
+		if kind == "":
+			continue
+		if not spans.is_empty() and spans[-1]["kind"] == kind and spans[-1]["to"].distance_to(points[index - 1]) < 0.001:
+			spans[-1]["points"].append(points[index])
+			spans[-1]["elevations_m"].append(heights[index])
+			spans[-1]["to"] = points[index]
+			spans[-1]["length_km"] += distance
+		else:
+			spans.append({"kind": kind, "from": points[index - 1], "to": points[index], "points": PackedVector2Array([points[index - 1], points[index]]), "elevations_m": PackedFloat32Array([heights[index - 1], heights[index]]), "length_km": distance})
+	for span in spans:
+		if span.kind == "Bridge" and float(span.length_km) > 2.0:
+			return {}
+	return {"points": points, "elevations_m": heights, "terrain_spans": spans, "length_km": length}
 
 static func geometry_packet(region, link, points: PackedVector2Array) -> Dictionary:
 	# Preserve established terrain-following curves elsewhere on the link.

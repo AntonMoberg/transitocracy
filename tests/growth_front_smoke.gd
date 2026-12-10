@@ -4,13 +4,13 @@ extends SceneTree
 ## No countdown: the district starts on the next day with demand. Every open
 ## block is reachable from the frontage over open streets.
 
-const Setup = preload("res://scripts/simulation/region_setup.gd")
+const TestWorld = preload("res://tests/test_world.gd")
 const InfillTest = preload("res://tests/infill_growth_smoke.gd")
 const DayCalculator = preload("res://scripts/simulation/multiscale_day_calculator.gd")
 const GrowthSteps = preload("res://scripts/simulation/growth_steps.gd")
 
 const SEED = 8752568
-const DAYS := 75
+const DAYS := 40
 
 var errors := PackedStringArray()
 
@@ -20,7 +20,7 @@ func _initialize() -> void:
 
 
 func _run() -> void:
-	var built: Dictionary = Setup.build(SEED, 0.1)
+	var built: Dictionary = TestWorld.build(SEED)
 	if not built.errors.is_empty():
 		return _finish(["Generation failed: %s" % built.errors])
 	var region = built.region

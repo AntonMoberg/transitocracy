@@ -86,11 +86,3 @@ static func parking_fees_by_neighborhood(region) -> PackedFloat32Array:
 	for index in range(fees.size()):
 		fees[index] = destination_parking_fee(region, index)
 	return fees
-
-
-static func parking_fees_by_city(region) -> PackedFloat32Array:
-	var fees := PackedFloat32Array()
-	fees.resize(region.cities.size())
-	for index in range(fees.size()):
-		fees[index] = region.jurisdictions[region.city_jurisdiction_ids[index]].parking_fee
-	return fees

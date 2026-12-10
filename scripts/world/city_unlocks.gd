@@ -21,8 +21,6 @@ const DISCOVERED := "Discovered"
 const HIDDEN := "Hidden"
 ## Towns revealed around the start, and around each town the player joins.
 const NEIGHBOURS_REVEALED := 3
-## The generated part of the world reaches this far past revealed towns.
-const REVEAL_MARGIN_KM := 25.0
 ## Placeholder milestone until Phase 8: joined residents per joined town
 ## before another town can join.
 const RESIDENTS_PER_JOINED_TOWN := 20000
@@ -71,9 +69,6 @@ static func assign_start(region) -> void:
 		if revealed.has(city_id):
 			centers.append(city_id)
 	region.regional_center_ids.assign(centers)
-	region.revealed_bounds = Rect2()
-	for city_id in revealed:
-		_reveal_around(region, city_id)
 
 
 ## A market town or town in a forgiving setting (harbour or river crossing),
@@ -209,7 +204,7 @@ static func explore(region, city_id: int) -> Dictionary:
 
 
 ## Generate a hidden town in full: founding districts, residents and jobs,
-## streets, country roads to its neighbours, land and buildings. Returns its
+## streets, land and buildings; no roads join it to other towns. Returns its
 ## districts (empty when it could not be placed).
 static func discover(region, city_id: int, stages: Dictionary = {}) -> Array:
 	var clock: Array = [Time.get_ticks_usec()]
@@ -217,7 +212,6 @@ static func discover(region, city_id: int, stages: Dictionary = {}) -> Array:
 		var now: int = Time.get_ticks_usec()
 		stages[name] = int(stages.get(name, 0)) + now - clock[0]
 		clock[0] = now
-	var first_link: int = region.next_road_link_id
 	var errors_before: int = region.generation_errors.size()
 	if not region.starting_city_ids.has(city_id):
 		region.starting_city_ids.append(city_id)
@@ -232,12 +226,6 @@ static func discover(region, city_id: int, stages: Dictionary = {}) -> Array:
 	var founding: Dictionary = {}
 	for neighborhood in districts:
 		founding[neighborhood.id] = [neighborhood.households, neighborhood.population, neighborhood.jobs, neighborhood.housing_capacity, neighborhood.job_capacity]
-	RoadGenerator.connect_city(region, city_id)
-	lap.call("country roads")
-	for link in region.road_links:
-		if link.id >= first_link:
-			RoadLand.reserve_link(region, link)
-	lap.call("road land")
 	var index: Dictionary = StreetIndex.cache(region)
 	for neighborhood in districts:
 		RoadLand.prepare_neighborhood(region, neighborhood)
@@ -254,14 +242,4 @@ static func discover(region, city_id: int, stages: Dictionary = {}) -> Array:
 	lap.call("land and buildings")
 	StreetNames.assign(region)
 	lap.call("street names")
-	_reveal_around(region, city_id)
 	return districts
-
-
-static func _reveal_around(region, city_id: int) -> void:
-	var area = region.jurisdictions[region.city_jurisdiction_ids[city_id]]
-	var center: Vector2 = region.cities[city_id]["center_km"]
-	var box := Rect2(center, Vector2.ZERO).grow(REVEAL_MARGIN_KM).intersection(area.bounds_km.grow(REVEAL_MARGIN_KM))
-	if not box.has_area():
-		box = Rect2(center, Vector2.ZERO).grow(REVEAL_MARGIN_KM)
-	region.revealed_bounds = box if not region.revealed_bounds.has_area() else region.revealed_bounds.merge(box)

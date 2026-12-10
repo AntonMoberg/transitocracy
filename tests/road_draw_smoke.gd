@@ -5,7 +5,7 @@ extends SceneTree
 ## connected construction projects, and the ghost stays cheap enough to
 ## follow the mouse.
 
-const Setup = preload("res://scripts/simulation/region_setup.gd")
+const TestWorld = preload("res://tests/test_world.gd")
 const DrawTool = preload("res://scripts/simulation/road_draw_tool.gd")
 const RoadRebuild = preload("res://scripts/simulation/road_rebuild.gd")
 const RoadPlanner = preload("res://scripts/simulation/road_planner.gd")
@@ -20,7 +20,7 @@ func _initialize() -> void:
 
 
 func _run() -> void:
-	var built: Dictionary = Setup.build(SEED, 0.1)
+	var built: Dictionary = TestWorld.build(SEED)
 	var region = built["region"]
 	region.dev_mode = true
 	var edge: int = _east_edge_node(region)

@@ -3,7 +3,6 @@ var building_model_version:int = 0
 
 const JurisdictionData = preload("res://scripts/simulation/jurisdiction_data.gd")
 const StateGeography = preload("res://scripts/simulation/state_geography.gd")
-const UrbanRouting = preload("res://scripts/simulation/urban_routing.gd")
 const RoadLand = preload("res://scripts/simulation/road_land.gd")
 
 const ZONE_TYPES = ["Residential", "Commercial", "Office", "Mixed", "Industry"]
@@ -16,10 +15,6 @@ var starting_city_ids: Array[int] = []
 var regional_center_ids: Array[int] = []
 var generation_errors: Array[String] = []
 var neighborhood_development_connected: PackedByteArray = PackedByteArray()
-var is_large_scale: bool = false
-var city_travel_times: Array[PackedFloat32Array] = []
-var city_od_candidates: Array[PackedInt32Array] = []
-var neighborhood_accessible: PackedByteArray = PackedByteArray()
 var current_day_key: int = 0
 var state_name: String = "New Meridian"
 var jurisdictions: Array = []
@@ -33,8 +28,6 @@ var last_household_change: int = 0
 var next_road_link_id: int = 0
 var next_road_project_id: int = 0
 var road_geometry_revision: int = 0
-var accessibility_cost_revision: int = -1
-var accessibility_link_costs: PackedVector2Array = PackedVector2Array()
 
 # Each city has an id, name, center_km, and neighborhood_ids.
 var cities: Array[Dictionary] = []
@@ -47,8 +40,6 @@ var road_projects: Array = []
 var road_reservations: Array[Dictionary] = []
 var neighborhood_gateway_node_ids: Array[int] = []
 var city_hub_node_ids: Array[int] = []
-var city_highway_access_node_ids: Array[int] = []
-var city_route_node_ids: Array[int] = []
 var neighborhood_spoke_link_ids: Array[int] = []
 var development_candidates: Array = []
 var development_candidate_keys: Dictionary = {}
@@ -69,13 +60,9 @@ var city_status: Array = []
 var start_city_id := -1
 ## Inhabited town sites, revealed or not (starting_city_ids holds the revealed).
 var inhabited_city_ids: Array[int] = []
-## The part of the world generated in detail; country roads stay inside it.
-var revealed_bounds := Rect2()
 ## Province world (scripts/world/province_world.gd): generated provinces,
 ## Vector2i grid -> {"county_id", "region_id"} (indices, -1 for sea).
 var provinces: Dictionary = {}
-var urban_route_cache: Dictionary = {}
-var urban_route_revision: int = -1
 var street_spatial_cache: Dictionary = {}
 var road_corridor_cache: Dictionary = {}
 var neighborhood_spatial_cache: Dictionary = {}
@@ -108,46 +95,12 @@ func city_id_at_point(point: Vector2) -> int:
 	return -1
 
 
-func development_candidate_at_point(point: Vector2) -> int:
-	if RoadLand.contains_reserved(self, point):
-		return -1
-	var grid: Vector2i = StateGeography.cell_grid_at_point(generation_seed, point)
-	for offset_y in range(-1, 2):
-		for offset_x in range(-1, 2):
-			for candidate_id in development_candidate_cells.get("%d:%d" % [grid.x + offset_x, grid.y + offset_y], []):
-				if JurisdictionData.polygon_contains_point(point, development_candidates[candidate_id]["polygon"]):
-					return candidate_id
-	for candidate in development_candidates:
-		if JurisdictionData.polygon_contains_point(point, candidate["polygon"]):
-			return candidate["id"]
-	return -1
-
-
 func travel_time_between(origin_id: int, destination_id: int) -> float:
-	if not is_large_scale:
-		return travel_times[origin_id][destination_id]
-	if not neighborhood_accessible.is_empty() and (neighborhood_accessible[origin_id] == 0 or neighborhood_accessible[destination_id] == 0):
-		return 1000000.0
-	var origin = neighborhoods[origin_id]
-	var destination = neighborhoods[destination_id]
-	var city_minutes: float = city_travel_times[origin.city_id][destination.city_id]
-	if origin.city_id == destination.city_id:
-		return UrbanRouting.route(self, origin_id, destination_id)["minutes"]
-	return city_minutes + UrbanRouting.hub_route(self, origin_id)["minutes"] + UrbanRouting.hub_route(self, destination_id)["minutes"]
+	return travel_times[origin_id][destination_id]
 
 
 func jurisdiction_for_neighborhood(neighborhood_id: int, kind: String):
 	var current_id: int = neighborhoods[neighborhood_id].jurisdiction_id
-	while current_id >= 0:
-		var current = jurisdictions[current_id]
-		if current.kind == kind:
-			return current
-		current_id = current.parent_id
-	return null
-
-
-func jurisdiction_for_city(city_id: int, kind: String):
-	var current_id: int = city_jurisdiction_ids[city_id]
 	while current_id >= 0:
 		var current = jurisdictions[current_id]
 		if current.kind == kind:
@@ -368,16 +321,12 @@ func validation_errors() -> PackedStringArray:
 			continue
 		if neighborhood_id >= 0 and (neighborhood_id >= neighborhoods.size() or neighborhoods[neighborhood_id].city_id != city_id):
 			errors.append("Candidate %d has an invalid neighborhood." % candidate_id)
-	if accessibility.size() != neighborhoods.size() or (is_large_scale and city_travel_times.size() != cities.size()) or (not is_large_scale and travel_times.size() != neighborhoods.size()):
+	if accessibility.size() != neighborhoods.size() or travel_times.size() != neighborhoods.size():
 		errors.append("Travel-time or accessibility data is incomplete.")
-	elif not is_large_scale:
+	else:
 		for row in travel_times:
 			if row.size() != neighborhoods.size():
 				errors.append("Travel-time matrix has an incomplete row.")
-	else:
-		for row in city_travel_times:
-			if row.size() != cities.size():
-				errors.append("City travel-time matrix has an incomplete row.")
 	if not road_nodes.is_empty():
 		if neighborhood_gateway_node_ids.size() != neighborhoods.size():
 			errors.append("Neighborhood road gateways are incomplete.")

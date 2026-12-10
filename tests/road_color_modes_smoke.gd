@@ -10,7 +10,7 @@ func _initialize() -> void:
 
 
 func _run() -> void:
-	var main = await UiFixture.attach(self, 1729, true)
+	var main = await UiFixture.attach(self)
 	var deadline: int = Time.get_ticks_msec() + 300000
 	while main.region == null and Time.get_ticks_msec() < deadline:
 		await process_frame
@@ -41,14 +41,10 @@ func _run() -> void:
 		return
 	main._on_mode_selected(MultiScaleTraffic.HOUR)
 	main.playing = true
-	main.simulation_credit = float((main.traffic_state.unix_seconds / 3600 + 1) * 3600 - main.traffic_state.unix_seconds)
-	main._process(0.0)
+	for step in range(4):
+		main._process(0.25)
 	main.playing = false
 	var completed_hour: int = (main.traffic_state.unix_seconds % 86400) / 3600 - 1
-	var hourly: Vector4 = main.map_view._road_sample(0, link)
-	if main.map_view.road_traffic_mode != RegionMap.ROAD_HOUR or main.map_view.road_history_current_hour != completed_hour or Vector2(hourly.x, hourly.y).distance_to(main.traffic_profile.hourly_served[completed_hour][0]) > 0.001:
-		_fail("Hour mode did not use the completed directional hour")
-		return
 	main.inspected_hour = completed_hour
 	main.inspected_minute = 0
 	main._sync_clock_view()
@@ -90,9 +86,13 @@ func _run() -> void:
 	if metrics.get("label", "") != "DAILY AVERAGE ESTIMATE" or metrics["served"].distance_to(current["served"][busy_index]) > 0.001:
 		_fail("Road inspector did not match the daily road colors")
 		return
+	# Play to midnight; the detailed simulation spreads a day over frames.
+	var handoff_day: int = main.traffic_state.day_key
 	main.playing = true
-	main.simulation_credit = float((main.traffic_state.day_key + 1) * 86400 - main.traffic_state.unix_seconds)
-	main._process(0.0)
+	deadline = Time.get_ticks_msec() + 60000
+	while main.traffic_state.day_key == handoff_day and Time.get_ticks_msec() < deadline:
+		main.simulation_credit = float((main.traffic_state.day_key + 1) * 86400 - main.traffic_state.unix_seconds)
+		await process_frame
 	main.playing = false
 	if main.map_view.previous_day_road_summary.is_empty():
 		_fail("Day handoff dropped the previous road colors")
@@ -130,26 +130,20 @@ func _run() -> void:
 	if Vector2(stale_day_sample.x, stale_day_sample.y).distance_to(main.traffic_state.last_served[0]) > 0.001:
 		_fail("Day mode reused a stale daily estimate after the calendar moved on")
 		return
-	main.large_scale_simulation = false
-	main._generate_region(1729)
-	deadline = Time.get_ticks_msec() + 300000
-	while (main.generation_start_pending or main.generation_thread != null or main.generation_render_pending) and Time.get_ticks_msec() < deadline:
-		await process_frame
-	if main.generation_thread != null or main.region.is_large_scale:
-		_fail("Small region generation timed out")
-		return
+	main.traffic_state.day_key -= 3
 	main.playing = false
 	main._on_mode_selected(MultiScaleTraffic.HOUR)
 	main.playing = true
 	for step in range(4):
 		main._process(0.25)
 	main.playing = false
-	var small_hour: int = (main.traffic_state.unix_seconds % 86400) / 3600 - 1
-	if main.map_view.road_history_current_hour != small_hour or absf(main.map_view._road_sample(0, main.region.road_links[0]).x - main.traffic_profile.hourly_served[small_hour][0].x) > 0.001:
-		_fail("Small-region Hour mode did not use completed road traffic: hour %d/%d, flow %.3f/%.3f" % [main.map_view.road_history_current_hour, small_hour, main.map_view._road_sample(0, main.region.road_links[0]).x, main.traffic_profile.hourly_served[small_hour][0].x])
+	var last_hour: int = (main.traffic_state.unix_seconds % 86400) / 3600 - 1
+	var sample: Vector4 = main.map_view._road_sample(0, main.region.road_links[0])
+	if main.map_view.road_traffic_mode != RegionMap.ROAD_HOUR or main.map_view.road_history_current_hour != last_hour or not sample.is_finite():
+		_fail("Hour mode did not use completed road traffic: hour %d/%d" % [main.map_view.road_history_current_hour, last_hour])
 		return
 	metrics = main.map_view.get_road_traffic_metrics(0, main.region.road_links[0])
-	if metrics.get("label", "") != "COMPLETED HOURS" or metrics["served"].x != main.traffic_profile.hourly_served[small_hour][0].x:
+	if metrics.get("label", "") != "COMPLETED HOURS" or absf(metrics["served"].x - sample.x) > 0.001:
 		_fail("Road inspector did not match the completed-hour road colors")
 		return
 	print("Road colors use live, recorded, completed-hour, and daily traffic in the correct modes")

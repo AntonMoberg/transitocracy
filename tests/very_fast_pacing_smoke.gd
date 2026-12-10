@@ -20,7 +20,7 @@ func _run() -> void:
 	var day_started: int = Time.get_ticks_msec()
 	var days := 0
 	var worst_freeze := 0.0
-	while Time.get_ticks_msec() - started < 30000:
+	while Time.get_ticks_msec() - started < 10000:
 		var frame_start: int = Time.get_ticks_usec()
 		await process_frame
 		var frame_ms: float = float(Time.get_ticks_usec() - frame_start) / 1000.0

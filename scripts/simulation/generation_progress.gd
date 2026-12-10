@@ -11,7 +11,8 @@ var completed:=0
 var total:=0
 var failed:=false
 var last_preview_ms:=-1000
-const STAGES={"Shaping terrain and placing cities":1,"Mapping settlement opportunities":1,"Tracing historical trade routes":1,"Growing settlement clusters":1,"Drawing settlement territories":1,"Placing city streets":2,"Building historical regional roads":3,"Routing highways":3,"Connecting regional roads":4,"Installing regional roads":4,"Refining road connections":5,"Preparing land and buildings":6,"Finding development opportunities":7,"Preparing simulation":8,"Drawing the map":9}
+const STAGES={"Shaping terrain and placing cities":1,"Founding towns":2,"Preparing land and buildings":3,"Finding development opportunities":4,"Preparing simulation":5,"Drawing the map":6}
+const STAGE_COUNT:=6
 func measure(label:String,started_us:int) -> void:
 	mutex.lock()
 	measurements[label]=int(measurements.get(label,0))+Time.get_ticks_usec()-started_us

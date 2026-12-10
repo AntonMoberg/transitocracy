@@ -4,12 +4,10 @@ extends RefCounted
 ## so the preview predicts exactly what the day will record.
 
 const ModeChoice = preload("res://scripts/simulation/mode_choice.gd")
-const FlowProfile = preload("res://scripts/simulation/flow_profile.gd")
 const TransitNetwork = preload("res://scripts/simulation/transit_network.gd")
 
 const UNREACHABLE_MINUTES = 100000.0
 const SAME_PLACE_KM = 0.6 # trips inside one neighborhood
-const COMPACT_INTERCITY_MIN_KM = 2.5
 
 
 ## Returns {"by_mode": [car, transit, active] PackedFloat32Array per neighborhood,
@@ -38,10 +36,7 @@ static func daily(region, flow_profile, service = null, city_ids: Array = [], fo
 	var cities: Dictionary = {}
 	for city_id in city_ids:
 		cities[city_id] = true
-	if flow_profile.is_compact:
-		_compact(region, flow_profile, service, cities, result)
-	else:
-		_detailed(region, flow_profile, service, cities, result)
+	_detailed(region, flow_profile, service, cities, result)
 	return result
 
 
@@ -68,84 +63,6 @@ static func _detailed(region, flow_profile, service, cities: Dictionary, result:
 			var distance: float = maxf(SAME_PLACE_KM, origin_position.distance_to(region.neighborhoods[destination].position_km))
 			var car_minutes: float = times[destination] if destination < times.size() and times[destination] < UNREACHABLE_MINUTES and origin != destination else -1.0
 			_add(result, service, origin, origin, destination, work_count, other, distance, fees[destination], car_minutes)
-
-
-static func _compact(region, flow_profile, service, cities: Dictionary, result: Dictionary) -> void:
-	var city_count: int = region.cities.size()
-	var city_fees: PackedFloat32Array = ModeChoice.parking_fees_by_city(region)
-	var fees: PackedFloat32Array = ModeChoice.parking_fees_by_neighborhood(region)
-	var purposes := [FlowProfile.WORK, FlowProfile.COMMERCIAL, FlowProfile.SOCIAL]
-	var matrices: Array = []
-	for purpose in purposes:
-		matrices.append(flow_profile.compact_city_od.get(purpose, []))
-	if matrices[0].is_empty():
-		return
-	for origin_city in range(mini(city_count, matrices[0].size())):
-		if not cities.is_empty() and not cities.has(origin_city):
-			continue
-		var origin_ids: Array = region.cities[origin_city]["neighborhood_ids"]
-		if origin_ids.is_empty():
-			continue
-		# Trips to other cities: one city pair, spread over origin neighborhoods by trips produced.
-		var weights: PackedFloat32Array = _origin_weights(flow_profile, origin_ids)
-		var origin_center: Vector2 = region.cities[origin_city]["center_km"]
-		var times: PackedFloat32Array = region.city_travel_times[origin_city] if origin_city < region.city_travel_times.size() else PackedFloat32Array()
-		for destination_city in range(mini(city_count, matrices[0][origin_city].size())):
-			if destination_city == origin_city:
-				continue
-			var work_count: float = matrices[0][origin_city][destination_city]
-			var other: float = matrices[1][origin_city][destination_city] + matrices[2][origin_city][destination_city]
-			if work_count + other <= 0.0:
-				continue
-			var distance: float = maxf(COMPACT_INTERCITY_MIN_KM, origin_center.distance_to(region.cities[destination_city]["center_km"]))
-			var car_minutes: float = times[destination_city] if destination_city < times.size() and times[destination_city] < UNREACHABLE_MINUTES else -1.0
-			var split: Vector3 = ModeChoice.shares(distance, city_fees[destination_city])
-			var minutes: Vector3 = ModeChoice.mode_minutes(distance, car_minutes)
-			for local in range(origin_ids.size()):
-				var weight: float = weights[local]
-				if weight <= 0.0:
-					continue
-				_record(result, origin_ids[local], (work_count + other) * weight, work_count * weight, split, minutes, -1)
-		# Trips inside the city: neighborhood pairs weighted by trips produced and attracted.
-		for purpose_index in range(purposes.size()):
-			var purpose = purposes[purpose_index]
-			var internal: float = matrices[purpose_index][origin_city][origin_city]
-			if internal <= 0.0:
-				continue
-			var origins: PackedFloat32Array = flow_profile.compact_origin_daily[purpose]
-			var destinations: PackedFloat32Array = flow_profile.compact_destination_daily[purpose]
-			var origin_total := 0.0
-			var destination_total := 0.0
-			for neighborhood_id in origin_ids:
-				origin_total += origins[neighborhood_id]
-				destination_total += destinations[neighborhood_id]
-			if origin_total <= 0.0 or destination_total <= 0.0:
-				continue
-			for origin in origin_ids:
-				var origin_share: float = origins[origin] / origin_total
-				if origin_share <= 0.0:
-					continue
-				var origin_position: Vector2 = region.neighborhoods[origin].position_km
-				for destination in origin_ids:
-					var trips: float = internal * origin_share * destinations[destination] / destination_total
-					if trips < 0.0001:
-						continue
-					var distance: float = maxf(SAME_PLACE_KM, origin_position.distance_to(region.neighborhoods[destination].position_km))
-					var work_count: float = trips if purpose_index == 0 else 0.0
-					_add(result, service, origin, origin, destination, work_count, trips - work_count, distance, fees[destination], -1.0)
-
-
-static func _origin_weights(flow_profile, ids: Array) -> PackedFloat32Array:
-	var weights := PackedFloat32Array()
-	weights.resize(ids.size())
-	var total := 0.0
-	for local in range(ids.size()):
-		for purpose in [FlowProfile.WORK, FlowProfile.COMMERCIAL, FlowProfile.SOCIAL]:
-			weights[local] += flow_profile.compact_origin_daily[purpose][ids[local]]
-		total += weights[local]
-	for local in range(ids.size()):
-		weights[local] = weights[local] / total if total > 0.0 else 1.0 / float(ids.size())
-	return weights
 
 
 static func _add(result: Dictionary, service, record_at: int, origin: int, destination: int, work_count: float, other: float, distance: float, parking_fee: float, car_minutes: float) -> void:

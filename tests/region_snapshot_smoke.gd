@@ -1,6 +1,6 @@
 extends SceneTree
 
-const Setup = preload("res://scripts/simulation/region_setup.gd")
+const TestWorld = preload("res://tests/test_world.gd")
 const RegionSnapshot = preload("res://scripts/simulation/region_snapshot.gd")
 const NeighborhoodSpatialIndex = preload("res://scripts/simulation/neighborhood_spatial_index.gd")
 
@@ -10,7 +10,7 @@ func _initialize() -> void:
 
 
 func _run() -> void:
-	var region = Setup.build(1729, 0.1)["region"]
+	var region = TestWorld.build(1729)["region"]
 	region.dev_mode = true
 	var copy = RegionSnapshot.copy_region(region)
 	for property in region.get_property_list():

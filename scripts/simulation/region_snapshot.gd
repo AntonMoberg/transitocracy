@@ -28,16 +28,12 @@ static func _copy_region(source):
 	copy.regional_center_ids = source.regional_center_ids.duplicate()
 	copy.generation_errors = source.generation_errors.duplicate()
 	copy.neighborhood_development_connected = source.neighborhood_development_connected.duplicate()
-	copy.is_large_scale = source.is_large_scale
 	copy.current_day_key = source.current_day_key
 	copy.state_name = source.state_name
 	copy.region_ids = source.region_ids.duplicate()
 	copy.county_ids = source.county_ids.duplicate()
 	copy.city_jurisdiction_ids = source.city_jurisdiction_ids.duplicate()
 	copy.neighborhood_jurisdiction_ids = source.neighborhood_jurisdiction_ids.duplicate()
-	copy.city_travel_times = source.city_travel_times.duplicate()
-	copy.city_od_candidates = source.city_od_candidates.duplicate()
-	copy.neighborhood_accessible = source.neighborhood_accessible.duplicate()
 	copy.travel_times = source.travel_times.duplicate()
 	copy.accessibility = source.accessibility.duplicate()
 	copy.pending_policy_changes = source.pending_policy_changes.duplicate(true)
@@ -46,12 +42,8 @@ static func _copy_region(source):
 	copy.next_road_link_id = source.next_road_link_id
 	copy.next_road_project_id = source.next_road_project_id
 	copy.road_geometry_revision = source.road_geometry_revision
-	copy.accessibility_cost_revision = source.accessibility_cost_revision
-	copy.accessibility_link_costs = source.accessibility_link_costs.duplicate()
 	copy.neighborhood_gateway_node_ids = source.neighborhood_gateway_node_ids.duplicate()
 	copy.city_hub_node_ids = source.city_hub_node_ids.duplicate()
-	copy.city_highway_access_node_ids = source.city_highway_access_node_ids.duplicate()
-	copy.city_route_node_ids = source.city_route_node_ids.duplicate()
 	copy.neighborhood_spoke_link_ids = source.neighborhood_spoke_link_ids.duplicate()
 	copy.development_candidates = source.development_candidates.duplicate(true)
 	copy.development_candidate_keys = source.development_candidate_keys.duplicate(true)
@@ -64,7 +56,6 @@ static func _copy_region(source):
 	copy.city_status = source.city_status.duplicate()
 	copy.start_city_id = source.start_city_id
 	copy.inhabited_city_ids = source.inhabited_city_ids.duplicate()
-	copy.revealed_bounds = source.revealed_bounds
 	copy.provinces = source.provinces.duplicate(true)
 	copy.road_reservations = source.road_reservations.duplicate(true)
 	copy.city_border_seams = source.city_border_seams.duplicate(true)
@@ -76,11 +67,6 @@ static func _copy_region(source):
 	copy.transit_riders = source.transit_riders.duplicate()
 	if source.has_meta("city_peak_road_use"):
 		copy.set_meta("city_peak_road_use", source.get_meta("city_peak_road_use").duplicate())
-	copy.urban_route_revision = source.urban_route_revision
-	for city_id in source.urban_route_cache:
-		var graph: Dictionary = source.urban_route_cache[city_id].duplicate()
-		graph["trees"] = graph["trees"].duplicate()
-		copy.urban_route_cache[city_id] = graph
 	copy.cities = source.cities.duplicate(true)
 	for original in source.neighborhoods:
 		var n = NeighborhoodData.new()
@@ -189,7 +175,7 @@ static func copy_roads(source):
 	copy.road_nodes = []
 	copy.road_links = []
 	_copy_road_network(source, copy)
-	for cache in ["street_spatial_cache", "road_corridor_cache", "urban_route_cache"]:
+	for cache in ["street_spatial_cache", "road_corridor_cache"]:
 		copy.set(cache, {})
 	return copy
 
@@ -249,7 +235,7 @@ static func _copy_value(value):
 			var copy = value.get_script().new()
 			for property in value.get_property_list():
 				if int(property["usage"]) & PROPERTY_USAGE_SCRIPT_VARIABLE:
-					if property["name"] in ["street_spatial_cache", "road_corridor_cache", "neighborhood_spatial_cache", "urban_route_cache", "urban_route_revision"]:
+					if property["name"] in ["street_spatial_cache", "road_corridor_cache", "neighborhood_spatial_cache"]:
 						continue
 					copy.set(property["name"], _copy_value(value.get(property["name"])))
 			return copy

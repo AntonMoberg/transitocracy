@@ -1,6 +1,6 @@
 extends SceneTree
 
-const Setup = preload("res://scripts/simulation/region_setup.gd")
+const TestWorld = preload("res://tests/test_world.gd")
 const RoadLand = preload("res://scripts/simulation/road_land.gd")
 const Project = preload("res://scripts/simulation/road_project_data.gd")
 const ParcelGeometry = preload("res://scripts/simulation/parcel_geometry.gd")
@@ -12,7 +12,7 @@ func _initialize() -> void:
 
 
 func _run() -> void:
-	var region = Setup.build(42, 0.1)["region"]
+	var region = TestWorld.build(1729)["region"]
 	var errors := PackedStringArray()
 	for neighborhood in region.neighborhoods:
 		var layout = neighborhood.street_layout

@@ -1,6 +1,6 @@
 extends SceneTree
 
-const Setup = preload("res://scripts/simulation/region_setup.gd")
+const TestWorld = preload("res://tests/test_world.gd")
 const RegionSnapshot = preload("res://scripts/simulation/region_snapshot.gd")
 const MultiScaleDay = preload("res://scripts/simulation/multiscale_day_calculator.gd")
 const MultiScaleTraffic = preload("res://scripts/simulation/multiscale_traffic.gd")
@@ -11,7 +11,7 @@ func _initialize() -> void:
 
 
 func _run() -> void:
-	var setup: Dictionary = Setup.build(1729, 0.1)
+	var setup: Dictionary = TestWorld.build(1729)
 	var source = setup["region"]
 	var original_day: int = source.current_day_key
 	var next_day: int = original_day + 1

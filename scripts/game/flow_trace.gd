@@ -17,9 +17,9 @@ const MAX_PAIRS = 40
 
 
 ## {pairs: [{from, to (km), from_name, to_name, value}], total, title, unit} or {}
-## when the road has no routed traffic (large worlds route by city, not link).
+## when the road has no routed traffic.
 static func road_users(region, state, link_index: int) -> Dictionary:
-	if region == null or state == null or region.is_large_scale or link_index < 0:
+	if region == null or state == null or link_index < 0:
 		return {}
 	var routes: Array = state.paths_by_mode.get(0, [])
 	if routes.is_empty():

@@ -841,30 +841,6 @@ func _aggregate_flow_matrix(profile, hour: int, purpose: String) -> Dictionary:
 	if aggregate_flow_cache.has(cache_key):
 		return aggregate_flow_cache[cache_key]
 	var grouped: Dictionary = {}
-	if profile.is_compact:
-		if _aggregate_kind() == "Region":
-			var regional_matrix: Array = profile.compact_region_od[purpose]
-			var regional_curves: Dictionary = profile.compact_curves[purpose]
-			for origin_region in range(region.region_ids.size()):
-				for destination_region in range(region.region_ids.size()):
-					if origin_region == destination_region:
-						continue
-					var key := Vector2i(region.region_ids[origin_region], region.region_ids[destination_region])
-					grouped[key] = regional_matrix[origin_region][destination_region] * regional_curves["out"][hour] + regional_matrix[destination_region][origin_region] * regional_curves["back"][hour]
-			aggregate_flow_cache[cache_key] = grouped
-			return grouped
-		var city_matrix: Array = profile.compact_city_od[purpose]
-		var curves: Dictionary = profile.compact_curves[purpose]
-		for origin_city in range(region.cities.size()):
-			var from_group: int = aggregate_neighborhood_groups[region.cities[origin_city]["neighborhood_ids"][0]]
-			for destination_city in range(region.cities.size()):
-				var to_group: int = aggregate_neighborhood_groups[region.cities[destination_city]["neighborhood_ids"][0]]
-				if from_group == to_group:
-					continue
-				var key := Vector2i(from_group, to_group)
-				grouped[key] = float(grouped.get(key, 0.0)) + city_matrix[origin_city][destination_city] * curves["out"][hour] + city_matrix[destination_city][origin_city] * curves["back"][hour]
-		aggregate_flow_cache[cache_key] = grouped
-		return grouped
 	var matrix: Array = profile.get_hour_matrix(hour, purpose)
 	for origin_id in range(aggregate_neighborhood_groups.size()):
 		var from_group: int = aggregate_neighborhood_groups[origin_id]
@@ -903,23 +879,20 @@ func _show_local_road_detail() -> bool:
 	# Individual street-grid links only matter once a road is a couple of
 	# pixels wide; below that the urban layer's own street rendering and the
 	# neighbourhood batches carry the picture.
-	return not region.is_large_scale or _map_scale() * view_zoom * StateGeography.CELL_SIZE_KM >= 40.0
+	return true
 
 
 func _draw_aggregate_roads(pen) -> void:
 	_ensure_spatial_index()
 	var local_km: float = spatial_local_road_km
 	var physical_roads: bool = _pixels_per_meter() >= 0.3
-	if not region.is_large_scale or detail_level == "County" and view_zoom >= 4.0 or physical_roads:
-		var nearby_indices: Array[int] = _spatial_visible_indices(spatial_road_links, _road_cull_margin(), true) if region.is_large_scale else _all_indices(region.road_links.size())
-		for index in nearby_indices:
-			var local_link = region.road_links[index]
-			if not _is_strategic_road(local_link) and _polyline_visible(local_link.points):
-				var local_points: PackedVector2Array = _screen_polyline(local_link.points)
-				if physical_roads:
-					_draw_active_road(pen, local_points, local_link.lanes_per_direction, local_link.road_class, Color("526474", 0.35), Color("526474", 0.35), false)
-				else:
-					pen.draw_polyline(local_points, Color("526474", 0.30), 1.0, true)
+	for local_link in region.road_links:
+		if not _is_strategic_road(local_link) and _polyline_visible(local_link.points):
+			var local_points: PackedVector2Array = _screen_polyline(local_link.points)
+			if physical_roads:
+				_draw_active_road(pen, local_points, local_link.lanes_per_direction, local_link.road_class, Color("526474", 0.35), Color("526474", 0.35), false)
+			else:
+				pen.draw_polyline(local_points, Color("526474", 0.30), 1.0, true)
 	for index in spatial_strategic_links:
 		var link = region.road_links[index]
 		if not _polyline_visible(link.points):
@@ -1249,8 +1222,8 @@ func _draw_roads(pen) -> void:
 		_draw_aggregate_road_projects(pen)
 		return
 	var overview: bool = _map_scale() * view_zoom < 60.0
-	var road_indices: Array[int] = _spatial_visible_indices(spatial_road_links, _road_cull_margin(), true) if region.is_large_scale and view_zoom >= 2.0 else _all_indices(region.road_links.size())
-	var batch_roads: bool = region.is_large_scale and view_zoom >= 2.0 and _pixels_per_meter() < 0.025
+	var road_indices: Array[int] = _all_indices(region.road_links.size())
+	var batch_roads: bool = false
 	var show_local_roads: bool = _show_local_road_detail()
 	var casing_lines: Dictionary = {}
 	var lane_lines := PackedVector2Array()
@@ -1266,10 +1239,6 @@ func _draw_roads(pen) -> void:
 	var drawn_by_class := {}
 	for link_index in road_indices:
 		var link = region.road_links[link_index]
-		# The rural web is far too dense to draw wholesale; it appears once the
-		# spatial culling view_zoom is active.
-		if region.is_large_scale and view_zoom < 2.0 and _countryside_road(link):
-			continue
 		# Countryside collectors keep the lighter rural styling; the class
 		# hierarchy no longer carries a separate Rural type.
 		var road_class: String = "Rural" if _countryside_road(link) else link.road_class
@@ -1930,7 +1899,7 @@ func _draw_road_nodes(pen) -> void:
 		return
 	var overview_ppk: float = _map_scale() * view_zoom
 	var show_local_roads: bool = overview_ppk >= 25.0 or road_tool != "Inspect"
-	var node_indices: Array[int] = _spatial_visible_indices(spatial_road_nodes, 16.0) if region.is_large_scale and zoom >= 2.0 else _all_indices(region.road_nodes.size())
+	var node_indices: Array[int] = _all_indices(region.road_nodes.size())
 	for node_id in node_indices:
 		var node = region.road_nodes[node_id]
 		if node.managed_neighborhood_id >= 0 and road_tool == "Inspect":
@@ -2701,8 +2670,6 @@ func _draw_cached_terrain_level(pen, terrain, level: int, visible_world: Rect2, 
 
 
 func _neighborhood_borders_visible(city) -> bool:
-	if region.is_large_scale and (view_zoom < 3.0 or _map_scale() * view_zoom * StateGeography.CELL_SIZE_KM < 12.0):
-		return false
 	var bounds: Rect2 = _jurisdiction_screen_rect(city)
 	if not bounds.intersects(view_rect()):
 		return false
@@ -2792,16 +2759,6 @@ func _jurisdiction_label_eligible(area) -> bool:
 		return false
 	if not _jurisdiction_screen_rect(area).intersects(Rect2(Vector2.ZERO, size)):
 		return false
-	if region.is_large_scale and area.id != selected_jurisdiction_id:
-		if area.kind == "County" and zoom < 2.0:
-			return false
-		if area.kind == "City" and zoom < 4.0 and region.city_development_state(area.id) == "Dormant":
-			return false
-	if region.is_large_scale and zoom < 4.0:
-		if detail_level == "State" and area.kind != "Region":
-			return false
-		if detail_level == "Region" and area.kind == "City":
-			return false
 	return _jurisdiction_screen_rect(area).size.x >= 35.0 or (area.kind == "City" and region.city_development_state(area.id) != "Dormant")
 
 
@@ -2851,10 +2808,6 @@ func _ensure_jurisdiction_labels() -> void:
 func _draw_jurisdiction_labels(pen) -> void:
 	var font := get_theme_default_font()
 	for kind in ["Region", "County", "City"]:
-		if region.is_large_scale and detail_level == "State" and view_zoom < 4.0 and kind != "Region":
-			continue
-		if region.is_large_scale and detail_level == "Region" and view_zoom < 4.0 and kind == "City":
-			continue
 		for area_id in jurisdiction_label_rects:
 			var area = region.jurisdictions[area_id]
 			if area.kind != kind:
@@ -2963,18 +2916,14 @@ func _set_neighborhood_batch(batch: MultiMesh, index: int, center: Vector2, radi
 
 
 func _draw_neighborhoods(pen) -> void:
-	if region.is_large_scale and _map_scale() * view_zoom * StateGeography.CELL_SIZE_KM < 8.0:
-		return
-	var neighborhood_indices: Array[int] = _spatial_visible_indices(spatial_neighborhoods, 25.0) if region.is_large_scale and view_zoom >= 2.0 else _all_indices(region.neighborhoods.size())
+	var neighborhood_indices: Array[int] = _all_indices(region.neighborhoods.size())
 	if detail_level != "Neighborhood":
-		if region.is_large_scale and detail_level in ["State", "Region"]:
-			return
 		for neighborhood_index in neighborhood_indices:
 			var neighborhood = region.neighborhoods[neighborhood_index]
 			if neighborhood.street_layout == null:
 				continue
 			var point: Vector2 = _world_to_screen(neighborhood.position_km)
-			if _screen_visible(point, 3.0) and (not region.is_large_scale or view_zoom >= 2.0):
+			if _screen_visible(point, 3.0):
 				pen.draw_circle(point, 2.5, Color("718899", 0.45))
 		return
 	if region.accessibility.is_empty():
@@ -2992,8 +2941,8 @@ func _draw_neighborhoods(pen) -> void:
 		if _screen_visible(_world_to_screen(neighborhood.position_km), 15.0):
 			visible_count += 1
 	var detail_limit: float = 256.0 if zoom < 3.0 else 512.0
-	var stride: int = maxi(1, ceili(float(visible_count) / detail_limit)) if region.is_large_scale else 1
-	var batch_nodes: bool = region.is_large_scale and zoom >= 2.0
+	var stride: int = 1
+	var batch_nodes: bool = false
 	var batch_count: int = 0
 	if batch_nodes:
 		_ensure_neighborhood_batches(mini(visible_count + 2, 1024))
@@ -3008,8 +2957,6 @@ func _draw_neighborhoods(pen) -> void:
 			continue
 		var radius: float = _node_radius(neighborhood.population)
 		if neighborhood.development_state == "Dormant":
-			if region.is_large_scale and zoom < 2.0 and neighborhood.id != selected_id and neighborhood.id != hovered_id:
-				continue
 			pen.draw_arc(screen_position, 3.0, 0.0, TAU, 12, Color("82938e", 0.65), 1.0, true)
 			if neighborhood.id == selected_id or neighborhood.id == hovered_id:
 				pen.draw_arc(screen_position, 7.0, 0.0, TAU, 16, Color("f5d482"), 1.5, true)
@@ -3048,7 +2995,7 @@ func _draw_neighborhoods(pen) -> void:
 		label_order.append(selected_id)
 	if hovered_id >= 0 and hovered_id != selected_id:
 		label_order.append(hovered_id)
-	if view_zoom >= 1.8 and _pixels_per_meter() >= 0.15 and (not region.is_large_scale or _map_scale() * view_zoom * StateGeography.CELL_SIZE_KM >= 20.0):
+	if view_zoom >= 1.8 and _pixels_per_meter() >= 0.15:
 		for neighborhood_index in neighborhood_indices:
 			var neighborhood = region.neighborhoods[neighborhood_index]
 			if neighborhood.id != selected_id and neighborhood.id != hovered_id and _screen_visible(_world_to_screen(neighborhood.position_km), 25.0) and neighborhood.id % stride == 0:
@@ -3075,9 +3022,6 @@ func _draw_neighborhoods(pen) -> void:
 
 
 func _draw_hourly_flows(pen) -> void:
-	if region.is_large_scale and detail_level == "Neighborhood":
-		_draw_compact_city_flows(pen)
-		return
 	if detail_level != "Neighborhood":
 		_draw_aggregate_flows(pen)
 		return
@@ -3119,75 +3063,6 @@ func _draw_hourly_flows(pen) -> void:
 		var arrow_base: Vector2 = end_point - direction * (6.0 + 5.0 * strength)
 		var side: Vector2 = Vector2(-direction.y, direction.x) * (3.0 + 2.0 * strength)
 		pen.draw_colored_polygon(PackedVector2Array([arrow_tip, arrow_base + side, arrow_base - side]), flow_color)
-
-
-func _draw_compact_city_flows(pen) -> void:
-	if flow_profile == null:
-		return
-	if view_zoom < 2.0:
-		_draw_compact_region_flows(pen)
-		return
-	var purposes: Array = [FlowProfile.WORK, FlowProfile.COMMERCIAL, FlowProfile.SOCIAL] if selected_purpose == FlowProfile.ALL else [selected_purpose]
-	var flows: Array[Dictionary] = []
-	var next_profile = next_day_profile if selected_hour == 23 and next_day_profile != null else flow_profile
-	var next_hour: int = (selected_hour + 1) % 24
-	for purpose in purposes:
-		for from_city in range(region.cities.size()):
-			if not _screen_visible(_world_to_screen(region.cities[from_city]["center_km"]), 30.0):
-				continue
-			for to_city in range(region.cities.size()):
-				if from_city == to_city or not _screen_visible(_world_to_screen(region.cities[to_city]["center_km"]), 30.0):
-					continue
-				var current: float = flow_profile._compact_city_hour_pair(from_city, to_city, selected_hour, purpose)
-				var following: float = next_profile._compact_city_hour_pair(from_city, to_city, next_hour, purpose)
-				var trips: float = lerpf(current, following, hour_fraction)
-				if purpose != FlowProfile.SOCIAL:
-					trips -= lerpf(flow_profile._compact_city_hour_pair(to_city, from_city, selected_hour, purpose), next_profile._compact_city_hour_pair(to_city, from_city, next_hour, purpose), hour_fraction)
-				if trips > 0.1:
-					flows.append({"from": from_city, "to": to_city, "purpose": purpose, "trips": trips})
-	flows.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return a["trips"] > b["trips"])
-	var peak: float = float(flows[0]["trips"]) if not flows.is_empty() else 1.0
-	for index in range(mini(40, flows.size())):
-		var flow: Dictionary = flows[index]
-		var start_point: Vector2 = _world_to_screen(region.cities[flow["from"]]["center_km"])
-		var end_point: Vector2 = _world_to_screen(region.cities[flow["to"]]["center_km"])
-		var direction: Vector2 = (end_point - start_point).normalized()
-		var strength: float = sqrt(float(flow["trips"]) / maxf(1.0, peak))
-		var color: Color = _purpose_color(flow["purpose"])
-		color.a = 0.2 + 0.65 * strength
-		_draw_flow_stroke(pen, start_point + direction * 5.0, end_point - direction * 8.0, color, 1.0 + 5.0 * strength, selected_id >= 0 and region.neighborhoods[selected_id].city_id == flow["from"])
-		var side: Vector2 = direction.orthogonal() * (2.0 + 2.0 * strength)
-		pen.draw_colored_polygon(PackedVector2Array([end_point, end_point - direction * 10.0 + side, end_point - direction * 10.0 - side]), color)
-
-
-func _draw_compact_region_flows(pen) -> void:
-	var purposes: Array = [FlowProfile.WORK, FlowProfile.COMMERCIAL, FlowProfile.SOCIAL] if selected_purpose == FlowProfile.ALL else [selected_purpose]
-	var next_profile = next_day_profile if selected_hour == 23 and next_day_profile != null else flow_profile
-	var next_hour: int = (selected_hour + 1) % 24
-	var flows: Array[Dictionary] = []
-	for purpose in purposes:
-		for from_region in range(region.region_ids.size()):
-			for to_region in range(region.region_ids.size()):
-				if from_region == to_region:
-					continue
-				var trips: float = lerpf(flow_profile._compact_region_hour_pair(from_region, to_region, selected_hour, purpose), next_profile._compact_region_hour_pair(from_region, to_region, next_hour, purpose), hour_fraction)
-				if purpose != FlowProfile.SOCIAL:
-					trips -= lerpf(flow_profile._compact_region_hour_pair(to_region, from_region, selected_hour, purpose), next_profile._compact_region_hour_pair(to_region, from_region, next_hour, purpose), hour_fraction)
-				if trips > 0.1:
-					flows.append({"from": from_region, "to": to_region, "purpose": purpose, "trips": trips})
-	flows.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return a["trips"] > b["trips"])
-	var peak: float = float(flows[0]["trips"]) if not flows.is_empty() else 1.0
-	for index in range(mini(30, flows.size())):
-		var flow: Dictionary = flows[index]
-		var start_point: Vector2 = _world_to_screen(region.jurisdictions[region.region_ids[flow["from"]]].center_km)
-		var end_point: Vector2 = _world_to_screen(region.jurisdictions[region.region_ids[flow["to"]]].center_km)
-		var direction: Vector2 = (end_point - start_point).normalized()
-		var strength: float = sqrt(float(flow["trips"]) / maxf(1.0, peak))
-		var color: Color = _purpose_color(flow["purpose"])
-		color.a = 0.2 + 0.65 * strength
-		_draw_flow_stroke(pen, start_point + direction * 12.0, end_point - direction * 12.0, color, 1.0 + 5.0 * strength, false)
-		var side: Vector2 = direction.orthogonal() * (2.0 + 2.0 * strength)
-		pen.draw_colored_polygon(PackedVector2Array([end_point, end_point - direction * 10.0 + side, end_point - direction * 10.0 - side]), color)
 
 
 func _purpose_color(purpose: String) -> Color:
@@ -3625,7 +3500,7 @@ func _hit_road_node(screen_position: Vector2) -> int:
 	var closest := -1
 	var best := INF
 	var show_local_roads: bool = _map_scale() * view_zoom >= 25.0 or road_tool != "Inspect"
-	var node_indices: Array[int] = _spatial_near_indices(spatial_road_nodes, screen_position, 25.0) if region.is_large_scale and view_zoom >= 2.0 else _all_indices(region.road_nodes.size())
+	var node_indices: Array[int] = _all_indices(region.road_nodes.size())
 	for node_index in node_indices:
 		var node = region.road_nodes[node_index]
 		if node.managed_neighborhood_id >= 0 and road_tool == "Inspect":
@@ -3672,7 +3547,7 @@ func _hit_road_link(screen_position: Vector2) -> int:
 		return -1
 	var closest := -1
 	var best := INF
-	var link_indices: Array[int] = _spatial_near_indices(spatial_road_links, screen_position, _road_cull_margin(), true) if region.is_large_scale and zoom >= 2.0 else _all_indices(region.road_links.size())
+	var link_indices: Array[int] = _all_indices(region.road_links.size())
 	for link_index in link_indices:
 		var link = region.road_links[link_index]
 		if link.id != selected_road_link_id and not MapStyle.road_visible(link, _map_scale() * zoom):
@@ -3708,11 +3583,9 @@ func _hit_road_link(screen_position: Vector2) -> int:
 func _hit_test(screen_position: Vector2) -> int:
 	if region == null:
 		return -1
-	if region.is_large_scale and _map_scale() * view_zoom * StateGeography.CELL_SIZE_KM < 8.0:
-		return -1
 	var closest_id := -1
 	var closest_distance := INF
-	var neighborhood_indices: Array[int] = _spatial_near_indices(spatial_neighborhoods, screen_position, 25.0) if region.is_large_scale and view_zoom >= 2.0 else _all_indices(region.neighborhoods.size())
+	var neighborhood_indices: Array[int] = _all_indices(region.neighborhoods.size())
 	for neighborhood_index in neighborhood_indices:
 		var neighborhood = region.neighborhoods[neighborhood_index]
 		if neighborhood.street_layout == null:

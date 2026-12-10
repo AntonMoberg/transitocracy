@@ -9,7 +9,7 @@ extends SceneTree
 ##   there start upgrading;
 ## - green belt: enclosed land inside it does not grow.
 
-const Setup = preload("res://scripts/simulation/region_setup.gd")
+const TestWorld = preload("res://tests/test_world.gd")
 const Policies = preload("res://scripts/simulation/growth_policies.gd")
 const LandValue = preload("res://scripts/simulation/land_value.gd")
 const Growth = preload("res://scripts/simulation/growth_director.gd")
@@ -27,7 +27,7 @@ func _initialize() -> void:
 
 
 func _run() -> void:
-	var built: Dictionary = Setup.build(8752568, 0.1)
+	var built: Dictionary = TestWorld.build(8752568)
 	var region = built.region
 	region.dev_mode = true
 	var city: int = region.start_city_id

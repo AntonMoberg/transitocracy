@@ -32,19 +32,10 @@ static func advance_day(region, day_key: int, previous_flow, previous_state) -> 
 			refresh_city_ids = changed_city_ids
 		DevelopmentPlanner.refresh_candidates(region, refresh_city_ids)
 		preload("res://scripts/simulation/development_areas.gd").pending_road_plots(region) # for the map
-		region.city_od_candidates.clear()
 		AccessibilityCalculator.recalculate(region)
 	elif previous_flow != null and previous_state != null:
-		if region.is_large_scale:
-			var costs := PackedVector2Array()
-			costs.resize(region.road_links.size())
-			for row in previous_state.profile.hourly_link_times:
-				for link_index in range(costs.size()):
-					costs[link_index] += row[link_index] / 24.0
-			AccessibilityCalculator.recalculate_large_with_costs(region, costs)
-		else:
-			region.travel_times = RoadTrafficCalculator.generalized_travel_times(region, previous_flow, previous_state.profile)
-			AccessibilityCalculator.recalculate_jobs(region)
+		region.travel_times = RoadTrafficCalculator.generalized_travel_times(region, previous_flow, previous_state.profile)
+		AccessibilityCalculator.recalculate_jobs(region)
 	timings["accessibility"] = Time.get_ticks_usec() - stage_start
 	stage_start = Time.get_ticks_usec()
 	NeighborhoodDynamics.advance_day(region)

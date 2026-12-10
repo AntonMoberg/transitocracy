@@ -4,7 +4,7 @@ extends SceneTree
 ## out; and a new tram stop raises land around it and pulls a growing
 ## district's next steps towards it.
 
-const Setup = preload("res://scripts/simulation/region_setup.gd")
+const TestWorld = preload("res://tests/test_world.gd")
 const LandValue = preload("res://scripts/simulation/land_value.gd")
 const GrowthSteps = preload("res://scripts/simulation/growth_steps.gd")
 const InfillTest = preload("res://tests/infill_growth_smoke.gd")
@@ -18,7 +18,7 @@ func _initialize() -> void:
 
 
 func _run() -> void:
-	var built: Dictionary = Setup.build(8752568, 0.1)
+	var built: Dictionary = TestWorld.build(8752568)
 	var region = built.region
 	region.dev_mode = true
 	var city: int = region.start_city_id

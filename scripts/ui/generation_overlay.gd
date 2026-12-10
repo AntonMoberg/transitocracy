@@ -1,4 +1,5 @@
 extends Control
+const GenerationProgress = preload("res://scripts/simulation/generation_progress.gd")
 signal retry_requested
 signal back_requested
 var reporter
@@ -58,7 +59,7 @@ func _process(_delta:float) -> void:
 	var state:Dictionary=reporter.status()
 	label.text="Creating your state"+".".repeat(1+int(Time.get_ticks_msec()/450)%3)+"\n\n"+state.stage+"\n%.0f seconds"%state.seconds
 	if state.total>0: label.text+="\n%d / %d routes checked"%[state.completed,state.total]
-	if state.stage_number>0: label.text+="\nStage %d of 9"%state.stage_number
+	if state.stage_number>0: label.text+="\nStage %d of %d"%[state.stage_number,GenerationProgress.STAGE_COUNT]
 	var settlement_count:int=state.preview.get("cities",[]).size()
 	if settlement_count>0:
 		label.text+="\n%d settlements placed"%settlement_count

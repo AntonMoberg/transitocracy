@@ -1,13 +1,8 @@
 extends SceneTree
 
-const RegionGenerator = preload("res://scripts/simulation/region_generator.gd")
-const RoadNetworkGenerator = preload("res://scripts/simulation/road_network_generator.gd")
-const AccessibilityCalculator = preload("res://scripts/simulation/accessibility_calculator.gd")
-const NeighborhoodDynamics = preload("res://scripts/simulation/neighborhood_dynamics.gd")
-const TripFlowCalculator = preload("res://scripts/simulation/trip_flow_calculator.gd")
+const TestWorld = preload("res://tests/test_world.gd")
 const MultiScaleTraffic = preload("res://scripts/simulation/multiscale_traffic.gd")
 const MultiScaleDayCalculator = preload("res://scripts/simulation/multiscale_day_calculator.gd")
-const CalendarClock = preload("res://scripts/simulation/calendar_clock.gd")
 const FiscalCalculator = preload("res://scripts/simulation/fiscal_calculator.gd")
 const RegionSnapshot = preload("res://scripts/simulation/region_snapshot.gd")
 const SimLayers = preload("res://scripts/simulation/sim_layers.gd")
@@ -20,13 +15,10 @@ func _initialize() -> void:
 
 
 func _run() -> void:
-	var region = RegionGenerator.generate_region(1729)
-	RoadNetworkGenerator.generate(region)
-	AccessibilityCalculator.recalculate(region)
-	NeighborhoodDynamics.initialize(region)
-	var clock = CalendarClock.new()
-	var flow = TripFlowCalculator.build(region)
-	TripFlowCalculator.populate_day(flow, region.generation_seed, clock.unix_seconds, clock.is_weekend())
+	var built: Dictionary = TestWorld.build(1729)
+	var region = built.region
+	var clock = built.clock
+	var flow = built.flow
 	var state = MultiScaleTraffic.new_day(region, flow, clock.unix_seconds)
 	var first_time: int = state.unix_seconds
 	var queue_probe_region = RegionSnapshot.copy_region(region)
