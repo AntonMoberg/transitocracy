@@ -1,6 +1,6 @@
 extends SceneTree
 
-const Setup = preload("res://scripts/simulation/region_setup.gd")
+const TestWorld = preload("res://tests/test_world.gd")
 const RegionSnapshot = preload("res://scripts/simulation/region_snapshot.gd")
 const Accessibility = preload("res://scripts/simulation/accessibility_calculator.gd")
 const RoadGraph = preload("res://scripts/simulation/road_graph.gd")
@@ -11,7 +11,7 @@ func _initialize() -> void:
 
 
 func _run() -> void:
-	var region = Setup.build(1729, 0.1)["region"]
+	var region = TestWorld.build(1729)["region"]
 	var reused = RegionSnapshot.copy_region(region)
 	var full = RegionSnapshot.copy_region(region)
 	var costs: PackedVector2Array = RoadGraph.free_flow_costs(region)

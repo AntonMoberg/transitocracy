@@ -1,4 +1,9 @@
 extends RefCounted
+## The game's main scene on a test world. The world is loaded from the test
+## world cache (tests/test_world.gd) the way the game loads a save, so only
+## the first test after a script change pays for generating it.
+
+const TestWorld = preload("res://tests/test_world.gd")
 
 class FixtureMain:
 	extends "res://scripts/main.gd"
@@ -10,7 +15,10 @@ class FixtureMain:
 		generation_rng.seed = fixture_seed
 		_build_interface()
 		large_scale_simulation = fixture_large
-		_generate_region(fixture_seed)
+		var path: String = TestWorld.save_path(fixture_seed, fixture_large)
+		if not FileAccess.file_exists(path):
+			TestWorld.build(fixture_seed, fixture_large)
+		_generate_region(fixture_seed, path)
 
 static func attach_small(tree: SceneTree):
 	return await attach(tree)

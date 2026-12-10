@@ -4,7 +4,7 @@ extends SceneTree
 ## a discovered town (on the worker path) reveals the towns around it,
 ## generated in full and connected by road, and the next day still runs.
 
-const Setup = preload("res://scripts/simulation/region_setup.gd")
+const TestWorld = preload("res://tests/test_world.gd")
 const Unlocks = preload("res://scripts/world/city_unlocks.gd")
 const RoadRebuild = preload("res://scripts/simulation/road_rebuild.gd")
 const RoadGraph = preload("res://scripts/simulation/road_graph.gd")
@@ -25,7 +25,7 @@ func _initialize() -> void:
 
 func _run() -> void:
 	var started: int = Time.get_ticks_msec()
-	var built: Dictionary = Setup.build(SEED, 0.1)
+	var built: Dictionary = TestWorld.build(SEED)
 	var generation_ms: int = Time.get_ticks_msec() - started
 	region = built["region"]
 	if not built["errors"].is_empty():

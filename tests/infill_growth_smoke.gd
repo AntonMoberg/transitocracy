@@ -3,7 +3,7 @@ extends SceneTree
 ## (DistrictTemplates): it grows step by step by itself, and the town starts
 ## no district on its own.
 
-const Setup = preload("res://scripts/simulation/region_setup.gd")
+const TestWorld = preload("res://tests/test_world.gd")
 const Planner = preload("res://scripts/simulation/development_planner.gd")
 const Growth = preload("res://scripts/simulation/growth_director.gd")
 const Areas = preload("res://scripts/simulation/development_areas.gd")
@@ -20,7 +20,7 @@ func _initialize() -> void:
 
 
 func _run() -> void:
-	var built: Dictionary = Setup.build(SEED, 0.1)
+	var built: Dictionary = TestWorld.build(SEED)
 	var region = built["region"]
 	if not built["errors"].is_empty():
 		return _fail("Starting region is invalid: %s" % built["errors"])

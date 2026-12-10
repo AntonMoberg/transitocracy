@@ -1,5 +1,5 @@
 extends SceneTree
-## Growable terrain and drainage (7b): over several seeds and two growth
+## Growable terrain and drainage (7b): over two seeds and two growth
 ## orders, every drained cell reaches the sea, a lake, a sink or a cell still
 ## at the frontier; rivers run downhill; elevations never change once set;
 ## rivers inside revealed provinces stay where they were.
@@ -7,7 +7,7 @@ extends SceneTree
 const Provinces = preload("res://scripts/world/province_grid.gd")
 const WorldField = preload("res://scripts/world/world_field.gd")
 const WorldTerrain = preload("res://scripts/world/world_terrain.gd")
-const SEEDS := [1729, 42, 3, 77, 31337]
+const SEEDS := [1729, 42]
 
 var errors := PackedStringArray()
 

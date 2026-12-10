@@ -1,6 +1,5 @@
 extends SceneTree
 
-const Setup = preload("res://scripts/simulation/region_setup.gd")
 const Planner = preload("res://scripts/simulation/development_planner.gd")
 const Character = preload("res://scripts/simulation/neighborhood_character.gd")
 const ParcelGeometry = preload("res://scripts/simulation/parcel_geometry.gd")

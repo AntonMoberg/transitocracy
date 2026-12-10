@@ -5,7 +5,10 @@ const AccessibilityCalculator = preload("res://scripts/simulation/accessibility_
 const NeighborhoodDynamics = preload("res://scripts/simulation/neighborhood_dynamics.gd")
 const TripFlowCalculator = preload("res://scripts/simulation/trip_flow_calculator.gd")
 
+const RegionSnapshot = preload("res://scripts/simulation/region_snapshot.gd")
+
 var failures: int = 0
+var _source = null
 
 
 func _initialize() -> void:
@@ -53,11 +56,13 @@ func _initialize() -> void:
 	quit(1 if failures > 0 else 0)
 
 
+## Copies of one generated region (generating takes longer than copying).
 func _new_region():
-	var region = RegionGenerator.generate_region(1729)
-	AccessibilityCalculator.recalculate(region)
-	NeighborhoodDynamics.initialize(region)
-	return region
+	if _source == null:
+		_source = RegionGenerator.generate_region(1729)
+		AccessibilityCalculator.recalculate(_source)
+		NeighborhoodDynamics.initialize(_source)
+	return RegionSnapshot.copy_region(_source)
 
 
 func _check(condition: bool, description: String) -> void:

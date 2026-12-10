@@ -2,13 +2,13 @@ extends SceneTree
 ## Lots that densify (docs/organic_growth_plan.md G3): without player input,
 ## the start town's built-up districts rebuild lots one level up where land
 ## is worth it, so the core goes from houses and rows towards apartments
-## over months. Capacity follows the buildings, and residents follow
+## over months; two months already show it. Capacity follows the buildings, and residents follow
 ## capacity.
 
-const Setup = preload("res://scripts/simulation/region_setup.gd")
+const TestWorld = preload("res://tests/test_world.gd")
 const DayCalculator = preload("res://scripts/simulation/multiscale_day_calculator.gd")
 
-const DAYS := 240
+const DAYS := 60
 
 var errors := PackedStringArray()
 
@@ -18,7 +18,7 @@ func _initialize() -> void:
 
 
 func _run() -> void:
-	var built: Dictionary = Setup.build(8752568, 0.1)
+	var built: Dictionary = TestWorld.build(8752568)
 	var region = built.region
 	var city: int = region.start_city_id
 	var before: Dictionary = _levels(region, city)

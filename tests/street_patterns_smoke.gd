@@ -2,7 +2,7 @@ extends SceneTree
 ## G6 (docs/organic_growth_plan.md): street patterns by terrain and era,
 ## automatic junction types.
 
-const Setup = preload("res://scripts/simulation/region_setup.gd")
+const TestWorld = preload("res://tests/test_world.gd")
 const Planner = preload("res://scripts/simulation/area_growth_planner.gd")
 const Patterns = preload("res://scripts/simulation/street_patterns.gd")
 const Policies = preload("res://scripts/simulation/growth_policies.gd")
@@ -18,7 +18,7 @@ func _initialize() -> void:
 
 
 func _run() -> void:
-	var built: Dictionary = Setup.build(8752568, 0.1)
+	var built: Dictionary = TestWorld.build(8752568)
 	var region = built.region
 	region.dev_mode = true
 	var city: int = region.start_city_id

@@ -1,5 +1,6 @@
 extends SceneTree
 
+const UiFixture = preload("res://tests/ui_fixture.gd")
 const RoadPlanner = preload("res://scripts/simulation/road_planner.gd")
 
 
@@ -8,17 +9,8 @@ func _initialize() -> void:
 
 
 func _run() -> void:
-	var main = load("res://scenes/main.tscn").instantiate()
-	root.add_child(main)
-	main.seed_input.value = 1729 # a fixed world: the menu rolls a random seed
-	main.seed_generate_button.pressed.emit() # start from the main menu
+	var main = await UiFixture.attach(self, 1729, true)
 	var deadline: int = Time.get_ticks_msec() + 300000
-	while main.region == null and Time.get_ticks_msec() < deadline:
-		await process_frame
-	if main.region == null:
-		push_error("Large region did not generate.")
-		quit(1)
-		return
 	main.playing = false
 	var arterial_id := -1
 	for link in main.region.road_links:

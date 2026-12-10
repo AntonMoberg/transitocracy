@@ -1,6 +1,6 @@
 extends SceneTree
 
-const Setup = preload("res://scripts/simulation/region_setup.gd")
+const TestWorld = preload("res://tests/test_world.gd")
 const StreetLayoutOps = preload("res://scripts/simulation/street_layout_ops.gd")
 const Field = preload("res://scripts/simulation/street_direction_field.gd")
 const Geography = preload("res://scripts/simulation/state_geography.gd")
@@ -17,7 +17,7 @@ func _run() -> void:
 	var checked := 0
 	var widest_gap := 0.0
 	for seed_value in [1729, 8752568]:
-		var region = Setup.build(seed_value, 0.1)["region"]
+		var region = TestWorld.build(seed_value)["region"]
 		# The start town's districts, placed from templates at founding.
 		for neighborhood in region.neighborhoods:
 			if neighborhood.city_id != region.start_city_id or neighborhood.street_layout == null:

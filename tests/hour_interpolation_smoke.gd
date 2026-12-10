@@ -1,5 +1,6 @@
 extends SceneTree
 
+const UiFixture = preload("res://tests/ui_fixture.gd")
 const MultiScaleTraffic = preload("res://scripts/simulation/multiscale_traffic.gd")
 const CompactTrafficCalculator = preload("res://scripts/simulation/compact_traffic_calculator.gd")
 
@@ -9,17 +10,8 @@ func _initialize() -> void:
 
 
 func _run() -> void:
-	var main = load("res://scenes/main.tscn").instantiate()
-	root.add_child(main)
-	main.seed_input.value = 1729 # a fixed world: the menu rolls a random seed
-	main.seed_generate_button.pressed.emit() # start from the main menu
+	var main = await UiFixture.attach(self, 1729, true)
 	var deadline: int = Time.get_ticks_msec() + 120000
-	while main.region == null and Time.get_ticks_msec() < deadline:
-		await process_frame
-	if main.region == null:
-		push_error("Region generation timed out")
-		quit(1)
-		return
 	# The game starts playing once the first map render lands: wait for it.
 	while (main.generation_start_pending or main.generation_thread != null or main.generation_render_pending) and Time.get_ticks_msec() < deadline:
 		await process_frame

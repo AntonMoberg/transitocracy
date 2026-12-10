@@ -131,7 +131,9 @@ func _run() -> void:
 		_fail("Day mode reused a stale daily estimate after the calendar moved on")
 		return
 	main.large_scale_simulation = false
-	main._generate_region(1729)
+	if not FileAccess.file_exists(UiFixture.TestWorld.save_path(1729)):
+		UiFixture.TestWorld.build(1729)
+	main._generate_region(1729, UiFixture.TestWorld.save_path(1729))
 	deadline = Time.get_ticks_msec() + 300000
 	while (main.generation_start_pending or main.generation_thread != null or main.generation_render_pending) and Time.get_ticks_msec() < deadline:
 		await process_frame

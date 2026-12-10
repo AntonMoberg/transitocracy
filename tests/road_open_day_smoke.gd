@@ -1,11 +1,6 @@
 extends SceneTree
 
-const RegionGenerator = preload("res://scripts/simulation/region_generator.gd")
-const RoadNetworkGenerator = preload("res://scripts/simulation/road_network_generator.gd")
-const DevelopmentPlanner = preload("res://scripts/simulation/development_planner.gd")
-const AccessibilityCalculator = preload("res://scripts/simulation/accessibility_calculator.gd")
-const TripFlowCalculator = preload("res://scripts/simulation/trip_flow_calculator.gd")
-const CalendarClock = preload("res://scripts/simulation/calendar_clock.gd")
+const TestWorld = preload("res://tests/test_world.gd")
 const MultiScaleTraffic = preload("res://scripts/simulation/multiscale_traffic.gd")
 const MultiScaleDayCalculator = preload("res://scripts/simulation/multiscale_day_calculator.gd")
 const RoadProject = preload("res://scripts/simulation/road_project_data.gd")
@@ -17,13 +12,10 @@ func _initialize() -> void:
 
 
 func _run() -> void:
-	var region = RegionGenerator.generate_region(7113721)
-	RoadNetworkGenerator.generate(region)
-	DevelopmentPlanner.refresh_candidates(region)
-	AccessibilityCalculator.recalculate(region)
-	var clock = CalendarClock.new()
-	var flow = TripFlowCalculator.build(region)
-	TripFlowCalculator.populate_day(flow, region.generation_seed, clock.unix_seconds, clock.is_weekend())
+	var built: Dictionary = TestWorld.build(1729)
+	var region = built.region
+	var clock = built.clock
+	var flow = built.flow
 	var traffic = MultiScaleTraffic.new_day(region, flow, clock.unix_seconds)
 	var target_id := -1
 	var old_lanes := 0

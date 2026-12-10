@@ -2,7 +2,7 @@ extends SceneTree
 ## Placed districts: templates snap to district edges and main roads, refuse
 ## bad spots, and grow streets and blocks when placed.
 
-const Setup = preload("res://scripts/simulation/region_setup.gd")
+const TestWorld = preload("res://tests/test_world.gd")
 const Templates = preload("res://scripts/simulation/district_templates.gd")
 const Geography = preload("res://scripts/simulation/state_geography.gd")
 
@@ -14,7 +14,7 @@ func _initialize() -> void:
 
 
 func _run() -> void:
-	var region = Setup.build(7, 0.1).region
+	var region = TestWorld.build(8752568).region
 	region.dev_mode = true
 	var city: int = region.start_city_id
 	var center: Vector2 = region.cities[city].center_km

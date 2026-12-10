@@ -3,12 +3,7 @@ extends SceneTree
 ## run straight in tunnel or on viaduct (priced differently), metro can cross into a
 ## neighboring city, and congestion slows buses most, trams a little, metro not at all.
 
-const RegionGenerator = preload("res://scripts/simulation/region_generator.gd")
-const RoadNetworkGenerator = preload("res://scripts/simulation/road_network_generator.gd")
-const AccessibilityCalculator = preload("res://scripts/simulation/accessibility_calculator.gd")
-const NeighborhoodDynamics = preload("res://scripts/simulation/neighborhood_dynamics.gd")
-const TripFlowCalculator = preload("res://scripts/simulation/trip_flow_calculator.gd")
-const CalendarClock = preload("res://scripts/simulation/calendar_clock.gd")
+const TestWorld = preload("res://tests/test_world.gd")
 const TransitNetwork = preload("res://scripts/simulation/transit_network.gd")
 const TransitStreets = preload("res://scripts/simulation/transit_streets.gd")
 const TransitTool = preload("res://scripts/game/transit_tool.gd")
@@ -21,13 +16,10 @@ func _initialize() -> void:
 
 
 func _run() -> void:
-	var region = RegionGenerator.generate_region(1729)
-	RoadNetworkGenerator.generate(region)
-	AccessibilityCalculator.recalculate(region)
-	NeighborhoodDynamics.initialize(region)
-	var clock = CalendarClock.new()
-	var flow = TripFlowCalculator.build(region)
-	TripFlowCalculator.populate_day(flow, region.generation_seed, clock.unix_seconds, clock.is_weekend())
+	var built: Dictionary = TestWorld.build(1729)
+	var region = built.region
+	var clock = built.clock
+	var flow = built.flow
 	var city_id: int = LineSmoke.busiest_city(region)
 	var points: Array = LineSmoke.stop_points_across(region, city_id, 6, TransitNetwork.TRAM)
 

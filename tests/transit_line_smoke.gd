@@ -2,14 +2,9 @@ extends SceneTree
 ## A bus line shifts trips to transit, its preview predicts that shift, road demand
 ## falls, and the city pays to run it and collects fares.
 
-const RegionGenerator = preload("res://scripts/simulation/region_generator.gd")
-const RoadNetworkGenerator = preload("res://scripts/simulation/road_network_generator.gd")
-const AccessibilityCalculator = preload("res://scripts/simulation/accessibility_calculator.gd")
-const NeighborhoodDynamics = preload("res://scripts/simulation/neighborhood_dynamics.gd")
-const TripFlowCalculator = preload("res://scripts/simulation/trip_flow_calculator.gd")
+const TestWorld = preload("res://tests/test_world.gd")
 const MultiScaleTraffic = preload("res://scripts/simulation/multiscale_traffic.gd")
 const MultiScaleDayCalculator = preload("res://scripts/simulation/multiscale_day_calculator.gd")
-const CalendarClock = preload("res://scripts/simulation/calendar_clock.gd")
 const TransitNetwork = preload("res://scripts/simulation/transit_network.gd")
 const TripChoices = preload("res://scripts/simulation/trip_choices.gd")
 const UrbanRouting = preload("res://scripts/simulation/urban_routing.gd")
@@ -23,13 +18,10 @@ func _initialize() -> void:
 
 
 func _run() -> void:
-	var region = RegionGenerator.generate_region(1729)
-	RoadNetworkGenerator.generate(region)
-	AccessibilityCalculator.recalculate(region)
-	NeighborhoodDynamics.initialize(region)
-	var clock = CalendarClock.new()
-	var flow = TripFlowCalculator.build(region)
-	TripFlowCalculator.populate_day(flow, region.generation_seed, clock.unix_seconds, clock.is_weekend())
+	var built: Dictionary = TestWorld.build(1729)
+	var region = built.region
+	var clock = built.clock
+	var flow = built.flow
 	var state = MultiScaleTraffic.new_day(region, flow, clock.unix_seconds)
 	var city_id: int = busiest_city(region)
 	var points: Array = stop_points_across(region, city_id, 7)

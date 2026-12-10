@@ -3,7 +3,7 @@ extends SceneTree
 ## world depends on play order) saves and loads with its towns, districts,
 ## buildings, roads, terrain and growth state intact, and the next day runs.
 
-const Setup = preload("res://scripts/simulation/region_setup.gd")
+const TestWorld = preload("res://tests/test_world.gd")
 const Unlocks = preload("res://scripts/world/city_unlocks.gd")
 const RoadRebuild = preload("res://scripts/simulation/road_rebuild.gd")
 const DayCalculator = preload("res://scripts/simulation/multiscale_day_calculator.gd")
@@ -20,7 +20,7 @@ func _initialize() -> void:
 
 
 func _run() -> void:
-	var built: Dictionary = Setup.build(SEED, 0.1)
+	var built: Dictionary = TestWorld.build(SEED)
 	if not built.errors.is_empty():
 		return _finish(["Generation failed: %s" % built.errors])
 	var region = built.region

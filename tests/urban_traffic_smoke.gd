@@ -1,6 +1,6 @@
 extends SceneTree
 
-const Setup = preload("res://scripts/simulation/region_setup.gd")
+const TestWorld = preload("res://tests/test_world.gd")
 const Traffic = preload("res://scripts/simulation/multiscale_traffic.gd")
 const Local = preload("res://scripts/simulation/local_street_traffic.gd")
 
@@ -12,7 +12,7 @@ func _initialize() -> void:
 
 
 func _run() -> void:
-	var setup: Dictionary = Setup.build(1729, 0.1)
+	var setup: Dictionary = TestWorld.build(1729)
 	var region = setup["region"]
 	var state = setup["traffic_state"]
 	var profile = setup["flow"]

@@ -14,8 +14,7 @@ func _initialize() -> void:
 
 
 func _run() -> void:
-	var start: int = Time.get_ticks_msec()
-	var setup: Dictionary = preload("res://scripts/simulation/region_setup.gd").build(1729, 0.1, null, true)
+	var setup: Dictionary = preload("res://tests/test_world.gd").build(1729, true)
 	if not setup.errors.is_empty(): push_error(str(setup.errors)); quit(1); return
 	var region = setup.region
 	var clock = setup.clock
@@ -53,7 +52,7 @@ func _run() -> void:
 		errors.append("Shared empty traffic bins changed before their hour was simulated.")
 	if fork_alias_error:
 		errors.append("Week fork changed the live traffic profile.")
-	print("Large generation: %d neighborhoods, %d cities, %d links in %.2f s" % [region.neighborhoods.size(), region.cities.size(), region.road_links.size(), float(Time.get_ticks_msec() - start) / 1000.0])
+	print("Large world: %d neighborhoods, %d cities, %d links" % [region.neighborhoods.size(), region.cities.size(), region.road_links.size()])
 	if not errors.is_empty():
 		push_error("; ".join(errors))
 	quit(1 if not errors.is_empty() else 0)

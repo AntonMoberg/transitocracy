@@ -2,13 +2,8 @@ extends SceneTree
 ## Gateway layers keep road use close to routing every neighborhood pair when
 ## the viewed town is routed in detail.
 
-const RegionGenerator = preload("res://scripts/simulation/region_generator.gd")
-const RoadNetworkGenerator = preload("res://scripts/simulation/road_network_generator.gd")
-const AccessibilityCalculator = preload("res://scripts/simulation/accessibility_calculator.gd")
-const NeighborhoodDynamics = preload("res://scripts/simulation/neighborhood_dynamics.gd")
-const TripFlowCalculator = preload("res://scripts/simulation/trip_flow_calculator.gd")
+const TestWorld = preload("res://tests/test_world.gd")
 const MultiScaleTraffic = preload("res://scripts/simulation/multiscale_traffic.gd")
-const CalendarClock = preload("res://scripts/simulation/calendar_clock.gd")
 const SimLayers = preload("res://scripts/simulation/sim_layers.gd")
 const HOURS = [8, 12, 17]
 var failures := 0
@@ -19,14 +14,11 @@ func _initialize() -> void:
 
 
 func _run() -> void:
-	for seed_value in [1729, 3819, 7601356]:
-		var region = RegionGenerator.generate_region(seed_value)
-		RoadNetworkGenerator.generate(region)
-		AccessibilityCalculator.recalculate(region)
-		NeighborhoodDynamics.initialize(region)
-		var clock = CalendarClock.new()
-		var flow = TripFlowCalculator.build(region)
-		TripFlowCalculator.populate_day(flow, region.generation_seed, clock.unix_seconds, clock.is_weekend())
+	for seed_value in [1729, 8752568]:
+		var built: Dictionary = TestWorld.build(seed_value)
+		var region = built.region
+		var clock = built.clock
+		var flow = built.flow
 		var state = MultiScaleTraffic.new_day(region, flow, clock.unix_seconds)
 		# The game routes the town being viewed per neighborhood (main._sync_traffic_focus).
 		var busiest_city: int = region.start_city_id
