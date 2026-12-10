@@ -23,10 +23,12 @@ static func separated_at(feature:Dictionary,point:Vector2) -> bool:
 	return false
 
 ## Kerbside parking: stalls this long, marked by a white T where two meet.
-## Parking stops NO_PARKING_M short of a junction's stretch end (each stretch
-## starts AFTER_CROSSWALK_M past its crosswalk): the last stall ends in a white
-## L there, and the kerb is painted red from the corner to it. On a side no
-## street crosses (the straight side of a T) parking runs on.
+## On the side approaching a junction parking stops NO_PARKING_M short of the
+## stretch's end (each stretch starts AFTER_CROSSWALK_M past its crosswalk),
+## the kerb painted red from the crosswalk to it; on the other side, and on
+## the straight side of a T, it runs to the stretch's end. Either way the last
+## stall ends in a white L. Across the mouth of a T the kerb is red from
+## crosswalk to crosswalk.
 const STALL_M:=6.5
 const NO_PARKING_M:=5.0
 const AFTER_CROSSWALK_M:=1.5
@@ -43,10 +45,9 @@ const KERB_EDGE_M:=0.8
 
 ## A street stretch's markings: a centre line on collectors and arterials
 ## (none on local streets), lane lines between lanes going the same way, and
-## parking stalls marked with a T where two meet. `backs` [start, end]: per
-## end, how far back from that end of `path` the crossing street's kerb is, in
-## metres, as one number for both sides or `_kerb_backs`' pair per side;
-## negative where no street crosses (parking runs to the end).
+## parking stalls marked with a T where two meet. `backs` [start, end]: what
+## each end meets, as `_kerb_backs` gives it (one number for both sides or a
+## pair per side).
 static func _markings(additions:Array,f:Dictionary,path:PackedVector2Array,identity:String,backs:Array=[-1.0,-1.0]) -> void:
 	var local:bool=f.get("local",false) or f.get("road_class","")=="Local"
 	var lanes:int=f.get("lanes",1)
@@ -64,15 +65,17 @@ static func _markings(additions:Array,f:Dictionary,path:PackedVector2Array,ident
 		# Where parking starts and ends along the stretch.
 		var limits:Array=[0.0,length_m]
 		for end in range(2):
-			var back:float=_side_back(backs[end],side)
-			if back<0.0: continue
-			var inward:float=1.0 if end==0 else -1.0 # along the path, away from the junction
-			var corner_m:float=-back if end==0 else length_m+back
+			# Only the side approaching a junction (its stop line's side) where
+			# a street crosses keeps clear of it; elsewhere parking runs up to
+			# the crosswalk.
+			var approach:bool=(side>0.0)==(end==0)
+			if _side_back(backs[end],side)<=0.0 or not approach: continue
+			# Red from the crosswalk's far edge to where parking starts.
+			var walk_m:float=-AFTER_CROSSWALK_M if end==0 else length_m+AFTER_CROSSWALK_M
 			var stop_m:float=NO_PARKING_M if end==0 else length_m-NO_PARKING_M
-			if (stop_m-corner_m)*inward<=0.0: continue
 			limits[end]=stop_m
 			var red:=PackedVector2Array()
-			for corner in [[corner_m,kerb_m],[stop_m,kerb_m],[stop_m,kerb_m+KERB_EDGE_M],[corner_m,kerb_m+KERB_EDGE_M]]:
+			for corner in [[walk_m,kerb_m],[stop_m,kerb_m],[stop_m,kerb_m+KERB_EDGE_M],[walk_m,kerb_m+KERB_EDGE_M]]:
 				red.append(_station_point(path,corner[0]*.001,side*corner[1]*.001))
 			additions.append({"identity":identity+":kerb:red:%s:%d" % [side,end],"kind":"block","layer":"junctions","points":red,"color":NO_PARKING_COLOR,"lift":0.13,"min_ppk":1000.0})
 		if limits[1]-limits[0]<STALL_M: continue
@@ -99,19 +102,16 @@ static func _station_point(path:PackedVector2Array,station:float,offset:float) -
 	return sample.point+direction*beyond+direction.orthogonal()*offset
 
 
-## How far back from a stretch's end at `node` the crossing streets' kerbs
-## are, in metres, per side ([side -1, side +1]): -1 at a dead end or a bend,
-## and on a side no street crosses (the straight side of a T).
+## What a stretch's end at `node` meets on each side ([side -1, side +1]):
+## 1 a street crossing there, 0 none (the straight side of a T: parking
+## stops at the crosswalk, the mouth's kerb painted red), or -1 for both at a
+## dead end or a bend.
 static func _kerb_backs(node:Dictionary,direction:Vector2) -> Variant:
 	if node.get("arms",[]).size()<3: return -1.0
 	var result:Array=[]
 	for side in [-1.0,1.0]:
 		var toward:Vector2=direction.orthogonal()*side
-		var crossing:=INF
-		for arm in node.arms:
-			if Vector2(arm.direction).dot(toward)>.7:
-				crossing=minf(crossing,_kerb_line(arm)+KERB_EDGE_M*.001)
-		result.append(-1.0 if crossing==INF else maxf(0.0,(_clearance(node,direction)-crossing)*1000.0))
+		result.append(1.0 if node.arms.any(func(arm):return Vector2(arm.direction).dot(toward)>.7) else 0.0)
 	return result
 
 
@@ -129,8 +129,8 @@ static func _clearance(node:Dictionary,direction:Vector2) -> float:
 	return best if best>0.0 else node.get("clearance",0.0)
 
 
-## One side's back (metres, negative: none) from a `_markings` backs entry:
-## one number for both sides or `_kerb_backs`' pair.
+## One side's value from a `_markings` backs entry: one number for both
+## sides or `_kerb_backs`' pair.
 static func _side_back(entry:Variant,side:float) -> float:
 	if entry is Array: return float(entry[0 if side<0.0 else 1])
 	return float(entry)
@@ -386,19 +386,20 @@ static func prepare(source:Dictionary) -> void:
 			var a:Dictionary=arms[i]
 			var b:Dictionary=arms[(i+1)%arms.size()]
 			if a.direction.dot(b.direction)<-.98 and arms.size()>2:
-				# The straight side of a T: the through street's kerb edge
-				# runs on across the side street's mouth, over the side
-				# street's own kerb edge, which ends at the junction's centre.
-				var mouth:float=0.0
-				for arm in arms:
-					if arm!=a and arm!=b: mouth=maxf(mouth,arm.half+KERB_EDGE_M*.001)
-				# Toward the side no other street leaves on.
+				# The straight side of a T: the through street's kerb edge runs on
+				# across the side street's mouth (over the side street's own,
+				# which ends at the junction's centre), red between the
+				# crosswalks.
 				var across:Vector2=a.direction.orthogonal()
 				if arms.any(func(arm):return Vector2(arm.direction).dot(across)>.5): across=-across
 				if arms.any(func(arm):return Vector2(arm.direction).dot(across)>.5): continue
+				var outer:float=maxf(float(a.get("crosswalk",node.clearance)),float(b.get("crosswalk",node.clearance)))+CROSSWALK_M*.0005
+				var inner:float=minf(float(a.get("crosswalk",node.clearance)),float(b.get("crosswalk",node.clearance)))-CROSSWALK_M*.0005
 				var near_kerb:Vector2=node.point+across*a.half
 				var far_kerb:Vector2=node.point+across*(a.half+KERB_EDGE_M*.001)
-				additions.append({"identity":"kerb:straight:%s:%d" % [key,i],"kind":"block","layer":"junctions","points":PackedVector2Array([near_kerb+a.direction*mouth,far_kerb+a.direction*mouth,far_kerb-a.direction*mouth,near_kerb-a.direction*mouth]),"color":a.get("kerb",MapStyle.kerb_color(MapStyle.RoadStyle.LOCAL)),"lift":0.13,"min_ppk":1000.0})
+				additions.append({"identity":"kerb:straight:%s:%d" % [key,i],"kind":"block","layer":"junctions","points":PackedVector2Array([near_kerb+a.direction*outer,far_kerb+a.direction*outer,far_kerb-a.direction*outer,near_kerb-a.direction*outer]),"color":a.get("kerb",MapStyle.kerb_color(MapStyle.RoadStyle.LOCAL)),"lift":0.13,"min_ppk":1000.0})
+				if inner>0.0 and float(a.half)>float(a.get("inner",a.half)):
+					additions.append({"identity":"kerb:red:%s:%d" % [key,i],"kind":"block","layer":"junctions","points":PackedVector2Array([near_kerb+a.direction*inner,far_kerb+a.direction*inner,far_kerb-a.direction*inner,near_kerb-a.direction*inner]),"color":NO_PARKING_COLOR,"lift":0.14,"min_ppk":1000.0})
 				continue
 			if a.direction.dot(b.direction)<-.98 or a.direction.dot(b.direction)>.94 or a.direction.cross(b.direction)<=0: continue
 			var intersection=Geometry2D.line_intersects_line(node.point+a.direction.orthogonal()*a.half,a.direction,node.point-b.direction.orthogonal()*b.half,b.direction)
