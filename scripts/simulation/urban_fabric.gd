@@ -76,7 +76,7 @@ static func peak(radius: float) -> float:
 
 ## Town radius (km) from which a town may have a downtown of towers, or a
 ## mixed-use core.
-const DOWNTOWN_RADIUS_KM := 1.05
+const DOWNTOWN_RADIUS_KM := 0.95
 const CORE_RADIUS_KM := 0.75
 
 

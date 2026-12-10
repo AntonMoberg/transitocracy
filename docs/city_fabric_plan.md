@@ -109,15 +109,15 @@ fabrics stop at their cap.
 All four phases are in. `tools/fabric_stats.gd` prints blocks, homes, jobs and
 land value by fabric for each town.
 
-- **Start town** (seed 8752568, Marlow): about 23,000 people, up from about
-  8,400. Its blocks are 30 Downtown, 32 Core, 53 Apartments, 17 Main street,
-  154 Row houses, 174 Suburban and 15 Industry. Jobs stay near the old
-  total.
+- **Start town:** 3 founding units (`ProvinceWorld.START_DISTRICTS`, down
+  from 4), so 3.3 km² with a radius of about 1.0 km. Towers are allowed from
+  a 0.95 km radius. It has 13,000–15,000 people, up from about 8,400. Seed
+  8752568 (Marlow) has 15 Downtown, 17 Core, 34 Apartments, 24 Main street,
+  120 Row houses, 165 Suburban and 8 Industry blocks.
 - **Small towns** top out at a main-street core with row houses and suburbs.
   Middling towns get a mixed-use core.
 - **Join milestone:** `CityUnlocks.RESIDENTS_PER_JOINED_TOWN` went from
-  20,000 to 45,000, because the start town now begins above the old
-  milestone.
+  20,000 to 30,000, about twice the new start town.
 - **District tool:** staging a district takes about 15 ms. The blocks are
   built as previewed, and the chosen fabrics are kept
   (`district_placement_ui_smoke`).
