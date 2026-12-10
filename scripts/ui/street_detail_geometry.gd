@@ -60,8 +60,8 @@ static func _markings(additions:Array,f:Dictionary,path:PackedVector2Array,ident
 	var length_m:float=Topology.length(path)*1000.0
 	var edge_m:float=Section.travelway("Local",lanes)*.5
 	var parking_m:float=Section.parking(_road_class(f),lanes)
-	var first_m:float=BULB_M+BULB_TAPER_M if bulbs[0]>=0.0 else 0.0
-	var last_m:float=length_m-(BULB_M+BULB_TAPER_M if bulbs[1]>=0.0 else 0.0)
+	var first_m:float=BULB_M+BULB_TAPER_M if _side_bulb(bulbs[0],1.0)[0]>=0.0 else 0.0
+	var last_m:float=length_m-(BULB_M+BULB_TAPER_M if _side_bulb(bulbs[1],1.0)[0]>=0.0 else 0.0)
 	for side in [-1.0,1.0]:
 		for lane in range(1,lanes):
 			var lane_path:=offset_path(path,side*(lane*Section.LANE_M+.35)*.001)
@@ -73,10 +73,12 @@ static func _markings(additions:Array,f:Dictionary,path:PackedVector2Array,ident
 		var kerb_m:float=edge_m+parking_m
 		var outer_m:float=kerb_m+KERB_EDGE_M+.2
 		for end in range(2):
-			if bulbs[end]<0.0: continue
+			var back:float=_side_bulb(bulbs[end],side)[0]
+			var radius:float=_side_bulb(bulbs[end],side)[1]
+			if back<0.0: continue
 			var inward:float=1.0 if end==0 else -1.0 # along the path, away from the junction
-			var corner_m:float=-bulbs[0] if end==0 else length_m+bulbs[1]
-			var ends:Array=[corner_m,corner_m+inward*(BULB_M+bulbs[end]),corner_m+inward*(BULB_M+BULB_TAPER_M+bulbs[end])]
+			var corner_m:float=-back if end==0 else length_m+back
+			var ends:Array=[corner_m,corner_m+inward*(BULB_M+back),corner_m+inward*(BULB_M+BULB_TAPER_M+back)]
 			# Clamp so a short stretch's two bulbs do not cross.
 			if end==0: ends=[ends[0],minf(ends[1],length_m*.5),minf(ends[2],length_m*.5+BULB_TAPER_M)]
 			else: ends=[ends[0],maxf(ends[1],length_m*.5),maxf(ends[2],length_m*.5-BULB_TAPER_M)]
@@ -96,12 +98,14 @@ static func _markings(additions:Array,f:Dictionary,path:PackedVector2Array,ident
 			# curve. The kerb edge: the same grown by its width, less the bulb.
 			# Behind the bulb the sidewalk is paved over its grass verge, round
 			# the corner too (cut by the same circle, so no road is covered).
+			# Square ends where no street crosses (radius 0): nothing to cut.
+			var cut:=func(grow:float)->PackedVector2Array: return world.call(_corner_cut(ends[0],face_m,inward,radius,grow)) if radius>0.0 else PackedVector2Array()
 			var paved_m:float=kerb_m+Section.sidewalk(_road_class(f))+Section.verge(_road_class(f))+.1
-			var paved:Array=_round_corner(world.call([[ends[0],paved_m],[ends[0],kerb_m],[ends[2],kerb_m],[ends[2],paved_m]]),world.call(_corner_cut(ends[0],face_m,inward,CORNER_M)))
+			var paved:Array=_round_corner(world.call([[ends[0],paved_m],[ends[0],kerb_m],[ends[2],kerb_m],[ends[2],paved_m]]),cut.call(0.0))
 			if not paved.is_empty():
 				additions.append({"identity":identity+":walk:%s:%d" % [side,end],"kind":"block","layer":"junctions","points":paved[0],"color":SIDEWALK_COLOR,"lift":0.08,"min_ppk":1000.0})
-			var bulb:Array=_round_corner(world.call([[ends[0],outer_m],[ends[0],face_m],[ends[1],face_m],[ends[2],kerb_m],[ends[2],outer_m]]),world.call(_corner_cut(ends[0],face_m,inward,CORNER_M)))
-			var grown:Array=_round_corner(world.call([[ends[0]-inward*e,outer_m],[ends[0]-inward*e,face_m-e],[ends[1]+inward*past,face_m-e],[ends[2]+inward*tail,kerb_m],[ends[2]+inward*tail,outer_m]]),world.call(_corner_cut(ends[0],face_m,inward,CORNER_M,e)))
+			var bulb:Array=_round_corner(world.call([[ends[0],outer_m],[ends[0],face_m],[ends[1],face_m],[ends[2],kerb_m],[ends[2],outer_m]]),cut.call(0.0))
+			var grown:Array=_round_corner(world.call([[ends[0]-inward*e,outer_m],[ends[0]-inward*e,face_m-e],[ends[1]+inward*past,face_m-e],[ends[2]+inward*tail,kerb_m],[ends[2]+inward*tail,outer_m]]),cut.call(e))
 			if bulb.is_empty() or grown.is_empty(): continue
 			# The whole kerb ring, under every bulb (prepare draws the bulbs
 			# last), so it runs on round the corner the crossing street's bulb
@@ -111,13 +115,14 @@ static func _markings(additions:Array,f:Dictionary,path:PackedVector2Array,ident
 			# Round the corner the kerb fades from this street's colour to the
 			# crossing street's: the corner's quarter ring, sampled from the
 			# crossing street's face (0) to this street's (CORNER_STEPS).
+			if radius<=0.0: continue
 			var ring:Array=[]
 			for step in range(CORNER_STEPS+1):
 				var angle:float=PI*.5*step/CORNER_STEPS
 				var pair:=PackedVector2Array()
 				for grow in [0.0,e]:
-					var radius:float=CORNER_M+grow
-					pair.append(_station_point(path,(ends[0]-inward*grow+inward*(radius-radius*cos(angle)))*.001,side*(face_m-grow+radius-radius*sin(angle))*.001))
+					var ring_radius:float=CORNER_M+grow
+					pair.append(_station_point(path,(ends[0]-inward*grow+inward*(ring_radius-ring_radius*cos(angle)))*.001,side*(face_m-grow+ring_radius-ring_radius*sin(angle))*.001))
 				ring.append(pair)
 			var centre:Vector2=_station_point(path,(ends[0]+inward*CORNER_M)*.001,side*(face_m+CORNER_M)*.001)
 			var partner:=-1
@@ -178,6 +183,7 @@ static func _corner_cut(along:float,across:float,inward:float,radius:float,grow:
 ## A polygon less a corner cut (_corner_cut), as clip results (the largest
 ## first).
 static func _round_corner(polygon:PackedVector2Array,cut:PackedVector2Array) -> Array:
+	if cut.is_empty(): return [polygon]
 	var pieces:Array=Geometry2D.clip_polygons(polygon,cut)
 	pieces.sort_custom(func(x,y):return absf(_area(x))>absf(_area(y)))
 	return pieces
@@ -195,13 +201,28 @@ static func _area(polygon:PackedVector2Array) -> float:
 ## How far back from a stretch's end at `node` its bulb-out reaches, in
 ## metres: to the face of the crossing street's bulbs (BULB_INSET_M off its
 ## lanes), so both streets' bulbs meet at the corner. -1 at a dead end or a bend.
-static func _bulb_back(node:Dictionary,direction:Vector2) -> float:
+## Per side ([side -1, side +1]) as [back m, corner radius m]: a side with
+## no street crossing there (the straight side of a T) runs on to the
+## junction's centre without a corner, so the bulbs of the stretches either
+## side of it join in one straight kerb.
+static func _bulb_back(node:Dictionary,direction:Vector2) -> Variant:
 	if node.get("arms",[]).size()<3: return -1.0
-	var crossing:=INF
-	for arm in node.arms:
-		if absf(Vector2(arm.direction).dot(direction))<.7: crossing=minf(crossing,arm.get("inner",arm.half))
-	if crossing==INF: return BULB_BACK_M
-	return maxf(0.0,(node.clearance-crossing)*1000.0-BULB_INSET_M)
+	var result:Array=[]
+	for side in [-1.0,1.0]:
+		var toward:Vector2=direction.orthogonal()*side
+		var crossing:=INF
+		for arm in node.arms:
+			if Vector2(arm.direction).dot(toward)>.7: crossing=minf(crossing,arm.get("inner",arm.half))
+		if crossing==INF: result.append([node.clearance*1000.0,0.0])
+		else: result.append([maxf(0.0,(node.clearance-crossing)*1000.0-BULB_INSET_M),CORNER_M])
+	return result
+
+
+## One side's [back m, corner radius m] from a `_markings` bulbs entry: a
+## number for both sides (negative: none) or _bulb_back's pair.
+static func _side_bulb(entry:Variant,side:float) -> Array:
+	if entry is Array: return entry[0 if side<0.0 else 1]
+	return [float(entry),CORNER_M]
 
 
 ## A road feature's class: local streets are "Local", region roads carry
@@ -383,8 +404,8 @@ static func prepare(source:Dictionary) -> void:
 		var low:float=start.clearance if start.get("arms",[]).size()>=3 else 0.0
 		var high:float=length-(end.clearance if end.get("arms",[]).size()>=3 else 0.0)
 		var along:=func(at:float)->Vector2: return Vector2(Topology.sample(points,clampf(at,0.0,length)).direction)
-		var low_back:float=_bulb_back(start,along.call(0.0))
-		var high_back:float=_bulb_back(end,along.call(length))
+		var low_back:Variant=_bulb_back(start,along.call(0.0))
+		var high_back:Variant=_bulb_back(end,along.call(length))
 		if high<=low: continue
 		var gaps:Array=[]
 		var gap_nodes:Dictionary={}
@@ -405,7 +426,7 @@ static func prepare(source:Dictionary) -> void:
 		for index in range(gaps.size()):
 			var gap:Vector2=gaps[index]
 			var stop:float=minf(high,gap.x)
-			var high_bulb:float=high_back if gap.x>=high else float(gap_nodes.get(gap,BULB_BACK_M))
+			var high_bulb:Variant=high_back if gap.x>=high else gap_nodes.get(gap,BULB_BACK_M)
 			if stop>low:
 				if town_street:
 					_markings(additions,f,Topology.slice(points,low,stop),f.identity+":%s" % low,[low_back,high_bulb],corners)
@@ -416,7 +437,7 @@ static func prepare(source:Dictionary) -> void:
 						_markings(additions,f,path,identity,[low_back if run.x<=low+1e-6 else -1.0,high_bulb if run.y>=stop-1e-6 else -1.0],corners)
 						additions.append({"identity":identity+":walk","kind":"line","layer":"sidewalks","points":path,"meters":Section.carriageway(_road_class(f),f.get("lanes",1))+4.0,"slot":-8,"min_ppk":500.0})
 			low=maxf(low,gap.y)
-			low_back=float(gap_nodes.get(gap,BULB_BACK_M))
+			low_back=gap_nodes.get(gap,BULB_BACK_M)
 	for key in nodes:
 		var node:Dictionary=nodes[key]
 		if not node.urban or node.arms.size()<3: continue
