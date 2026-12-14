@@ -2652,7 +2652,7 @@ func _show_road_inspector(link_id: int) -> void:
 		_format_count(roundi(volume.x)), 100.0 * volume.x / capacity, _format_count(roundi(volume.y)), 100.0 * volume.y / capacity,
 		_format_count(roundi(served.x)), _format_count(roundi(served.y)),
 		_format_count(roundi(queue.x)), _format_count(roundi(queue.y)),
-		time.x, time.y, link.length_km * 60.0 / RoadGraph.free_speed_kmh(link.road_class),
+		time.x, time.y, link.length_km * 60.0 / RoadGraph.link_speed_kmh(region, link),
 		_format_count(roundi(link.length_km * link.lanes_per_direction * RoadLinkData.upkeep(link.road_class))), project_text]
 
 

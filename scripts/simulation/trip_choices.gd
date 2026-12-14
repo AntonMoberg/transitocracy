@@ -69,11 +69,10 @@ static func _add(result: Dictionary, service, record_at: int, origin: int, desti
 	var line_option: Vector2 = service.best(origin, destination) if not service.is_empty() else Vector2(INF, -1)
 	# Choices use the same inputs as road demand; network car times only feed the
 	# reported commute minutes.
-	var split: Vector3 = ModeChoice.shares(distance, parking_fee, 1.0, -1.0, line_option.x)
-	var minutes: Vector3 = ModeChoice.mode_minutes(distance, car_minutes)
+	var split: Vector3 = ModeChoice.shares(distance, parking_fee, line_option.x)
+	var minutes: Vector3 = ModeChoice.mode_minutes(distance, car_minutes, line_option.x)
 	var line_id := -1
-	if line_option.y >= 0 and line_option.x < minutes.y:
-		minutes.y = line_option.x
+	if line_option.y >= 0 and is_finite(line_option.x):
 		line_id = int(service.lines[int(line_option.y)].id)
 	_record(result, record_at, work_count + other, work_count, split, minutes, line_id)
 	if line_id >= 0 and line_id == result.trace_line:

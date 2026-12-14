@@ -22,7 +22,21 @@ func _initialize() -> void:
 	_check(flow.get_hourly_total(8, FlowProfile.WORK) > flow.get_hourly_total(5, FlowProfile.WORK), "morning work departures must follow a peak around 08:00")
 	_check(flow.get_hourly_total(17, FlowProfile.WORK) > flow.get_hourly_total(14, FlowProfile.WORK), "evening work departures must follow a peak around 17:00")
 	_check(flow.get_hourly_total(0, FlowProfile.SOCIAL) > 0.0, "social trips must continue through midnight")
-	_check(flow.get_hourly_total(20, FlowProfile.SOCIAL) > flow.get_hourly_total(8, FlowProfile.SOCIAL), "weekday social activity must favor after-work hours")
+	var social := func(first: int) -> float:
+		var sum := 0.0
+		for hour in range(first, first + 6):
+			sum += flow.get_hourly_total(hour, FlowProfile.SOCIAL)
+		return sum
+	_check(social.call(17) > social.call(6), "weekday social activity must favor after-work hours")
+	_check(flow.get_hourly_total(8, FlowProfile.SOCIAL) > flow.get_hourly_total(10, FlowProfile.SOCIAL), "school runs leave in the morning peak")
+	var trips := 0.0
+	var people := 0.0
+	for hour in range(24):
+		trips += flow.get_hourly_total(hour, FlowProfile.ALL)
+	for neighborhood in region.neighborhoods:
+		people += neighborhood.population
+	print("Weekday trips per person: %.2f" % (trips / people))
+	_check(trips / people > 2.9 and trips / people < 3.8, "people make about 3.4 trips on a weekday (%.2f)" % (trips / people))
 	_check(flow.get_hourly_total(12, FlowProfile.COMMERCIAL) > 0.0, "commercial trips must contribute midday flow")
 	_check(absf(flow.get_hourly_total(12) - flow.get_hourly_total(12, FlowProfile.WORK) - flow.get_hourly_total(12, FlowProfile.COMMERCIAL) - flow.get_hourly_total(12, FlowProfile.SOCIAL)) < 0.01, "all-purpose trips must equal work, commercial, and social trips")
 

@@ -38,7 +38,7 @@ static func new_day(region, flow_profile, unix_seconds: int, previous_state = nu
 		var link = region.road_links[index]
 		state.link_ids.append(link.id)
 		state.queues[index] = previous_by_id.get(link.id, Vector2.ZERO)
-		state.last_speed_kmh[index] = Vector2(RoadGraph.free_speed_kmh(link.road_class), RoadGraph.free_speed_kmh(link.road_class))
+		state.last_speed_kmh[index] = Vector2.ONE * RoadGraph.link_speed_kmh(region, link)
 	state.link_capacity_hr.resize(links)
 	state.link_from_nodes.resize(links)
 	state.link_to_nodes.resize(links)
@@ -375,7 +375,7 @@ static func _finish_hour(region, state, hour: int) -> void:
 		var group: int = SimLayers.coarse_group_for_link(region, layers, link.from_node_id, link.to_node_id)
 		if group < 0:
 			continue
-		var free_minutes: float = link.length_km * 60.0 / RoadGraph.free_speed_kmh(link.road_class)
+		var free_minutes: float = link.length_km * 60.0 / RoadGraph.link_speed_kmh(region, link)
 		internal_ratio[group] += link.length_km * 0.5 * (time_sum[index].x + time_sum[index].y) / maxf(0.01, free_minutes)
 		internal_length[group] += link.length_km
 	var factors: Array[PackedFloat32Array] = []
@@ -461,7 +461,7 @@ static func _build_hour_demand(region, flow_profile, hour: int) -> Dictionary:
 				continue
 			var destination_neighborhood = region.neighborhoods[destination]
 			var distance: float = home.position_km.distance_to(destination_neighborhood.position_km)
-			var share: float = ModeChoice.car_share(distance, parking_fees[destination], 1.0, service.best(origin, destination).x)
+			var share: float = ModeChoice.car_share(distance, parking_fees[destination], service.best(origin, destination).x)
 			var cars: float = share * (work / 1.2 + shop / 1.5 + social / 1.8)
 			var detailed_row: PackedFloat32Array = detailed[origin]
 			detailed_row[destination] = cars

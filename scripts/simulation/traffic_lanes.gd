@@ -1,0 +1,358 @@
+extends RefCounted
+## The directed lanes animated cars drive in, for one city: its main roads
+## (highways included) and built local streets, split wherever another street
+## joins them, with each travel lane offset to its place in the cross-section.
+##
+## `collect` copies what is needed from the region (main thread); `build` turns
+## it into lanes and touches nothing else, so it can run on a worker. Distances
+## are metres around the origin, (x, y) east and south, as in the City view.
+##
+## A way is one direction of a street between two junctions (2 * street + 0
+## along the street's path, + 1 against it). Each of its lanes is a Track.
+
+const Roads = preload("res://scripts/simulation/road_link_data.gd")
+const Section = preload("res://scripts/simulation/street_cross_section.gd")
+const RoadGraph = preload("res://scripts/simulation/road_graph.gd")
+
+const MERGE_M := 2.5 # street ends this close are one junction
+const TEE_M := 2.0 # an end this close to another street's line joins it there
+const MIN_STREET_M := 6.0
+const CELL_M := 60.0
+
+
+## A line cars follow: a lane of a way, or a curve through a junction.
+class Track:
+	var points: PackedVector2Array
+	var stations: PackedFloat32Array
+	var length := 0.0
+	var way := -1
+	var lane := 0
+	var key := ""
+	## Curves only: the lane they lead to, the speed the turn allows (m/s), and
+	## whether cars fade through (highway ramps are not part of the network).
+	var target: Track = null
+	var turn_speed := INF
+	var ramp := false
+	## Car ids, the one furthest along first (kept by the traffic layer).
+	var cars: Array[int] = []
+	var active := false
+	## Curves: their place in `curves`. Lanes: the curve a car last took into
+	## them (an index, as a reference back would keep both alive for good).
+	var curve_id := -1
+
+	func set_points(value: PackedVector2Array) -> void:
+		points = value
+		stations = PackedFloat32Array([0.0])
+		length = 0.0
+		for index in range(1, points.size()):
+			length += points[index - 1].distance_to(points[index])
+			stations.append(length)
+
+	func heading_at_start() -> Vector2:
+		return (points[1] - points[0]).normalized()
+
+	func heading_at_end() -> Vector2:
+		return (points[-1] - points[-2]).normalized()
+
+
+var node_points := PackedVector2Array()
+var node_out: Array = [] # node -> [way]
+var node_in: Array = []
+var way_from := PackedInt32Array()
+var way_to := PackedInt32Array()
+var way_class := PackedStringArray()
+var way_speed := PackedFloat32Array() # free speed, m/s
+var way_length := PackedFloat32Array()
+var way_tracks: Array = [] # way -> [Track], from the centre line out
+var way_source := PackedInt32Array()
+## Where each street's traffic comes from: [0, link index, link id] or
+## [1, neighborhood id, edge id]. A way takes direction `way % 2` of it.
+var sources: Array = []
+var curves: Array = []
+var _curves: Dictionary = {}
+
+
+## The streets of the city, ready for `build`.
+static func collect(region, city_id: int, reach: Rect2) -> Array:
+	var result: Array = []
+	for index in range(region.road_links.size()):
+		var link = region.road_links[index]
+		if link.points.size() < 2 or not reach.intersects(_bounds(link.points)):
+			continue
+		var stations := PackedFloat32Array()
+		for junction in link.junctions:
+			stations.append(float(junction["station_km"]) * 1000.0)
+		result.append({"key": "r%d" % link.id, "path": link.points, "class": link.road_class, "lanes": link.lanes_per_direction, "speed": RoadGraph.link_speed_kmh(region, link) / 3.6, "source": [0, index, link.id], "stations": stations, "separated": link.road_class == Roads.HIGHWAY})
+	for neighborhood_id in region.cities[city_id]["neighborhood_ids"]:
+		var neighborhood = region.neighborhoods[neighborhood_id]
+		var layout = neighborhood.street_layout
+		if layout == null or neighborhood.development_plan == null:
+			continue
+		for edge_id in range(layout.edges.size()):
+			if layout.classes[edge_id] != Roads.LOCAL or layout.phases[edge_id] > neighborhood.development_plan.completed_phase or layout.closed_edges.has(edge_id):
+				continue
+			var ends: Vector2 = layout.edges[edge_id]
+			var path: PackedVector2Array = layout.edge_paths.get(edge_id, PackedVector2Array([layout.nodes[int(ends.x)], layout.nodes[int(ends.y)]]))
+			result.append({"key": "l%d:%d" % [neighborhood_id, edge_id], "path": path, "class": Roads.LOCAL, "lanes": 1, "speed": RoadGraph.free_speed_kmh(Roads.LOCAL) / 3.6, "source": [1, neighborhood_id, edge_id], "stations": PackedFloat32Array(), "separated": layout.grade_separated_edges.has(edge_id)})
+	return result
+
+
+static func build(streets: Array, origin_km: Vector2):
+	var result = new()
+	result._build(streets, origin_km)
+	return result
+
+
+func _build(streets: Array, origin_km: Vector2) -> void:
+	var kept: Array = []
+	for street in streets:
+		var line := PackedVector2Array()
+		for point in street.path:
+			var at: Vector2 = (point - origin_km) * 1000.0
+			if line.is_empty() or line[-1].distance_to(at) > 0.05:
+				line.append(at)
+		if line.size() < 2 or _length(line) < 1.0:
+			continue
+		street["line"] = line
+		street["length"] = _length(line)
+		kept.append(street)
+	_find_tees(kept)
+	var lookup: Dictionary = {}
+	for street in kept:
+		sources.append(street.source)
+		var cuts: Array = [0.0]
+		var stations: Array = Array(street.stations)
+		stations.sort()
+		for station in stations:
+			if station - cuts[-1] > MIN_STREET_M and street.length - station > MIN_STREET_M:
+				cuts.append(station)
+		cuts.append(street.length)
+		for index in range(1, cuts.size()):
+			_add_street(street, _cut(street.line, cuts[index - 1], cuts[index]), index - 1, lookup)
+	for way in range(way_from.size()):
+		_lay_tracks(way)
+
+
+## Streets ending partway along another (not over or under it) join it there.
+func _find_tees(streets: Array) -> void:
+	var cells: Dictionary = {}
+	for street_id in range(streets.size()):
+		var street: Dictionary = streets[street_id]
+		if street.separated:
+			continue
+		var station := 0.0
+		for index in range(1, street.line.size()):
+			var a: Vector2 = street.line[index - 1]
+			var b: Vector2 = street.line[index]
+			var box := Rect2(a, Vector2.ZERO).expand(b).grow(TEE_M)
+			for x in range(floori(box.position.x / CELL_M), floori(box.end.x / CELL_M) + 1):
+				for y in range(floori(box.position.y / CELL_M), floori(box.end.y / CELL_M) + 1):
+					var cell := Vector2i(x, y)
+					if not cells.has(cell):
+						cells[cell] = []
+					cells[cell].append([street_id, a, b, station])
+			station += a.distance_to(b)
+	for street_id in range(streets.size()):
+		if streets[street_id].class == Roads.HIGHWAY:
+			continue
+		for end in [streets[street_id].line[0], streets[street_id].line[-1]]:
+			for entry in cells.get(Vector2i(floori(end.x / CELL_M), floori(end.y / CELL_M)), []):
+				if entry[0] == street_id:
+					continue
+				var closest: Vector2 = Geometry2D.get_closest_point_to_segment(end, entry[1], entry[2])
+				if closest.distance_to(end) > TEE_M:
+					continue
+				var station: float = entry[3] + Vector2(entry[1]).distance_to(closest)
+				var other: Dictionary = streets[entry[0]]
+				if station > MIN_STREET_M and other.length - station > MIN_STREET_M:
+					var stations: PackedFloat32Array = other.stations
+					stations.append(station)
+					other.stations = stations
+
+
+func _node(point: Vector2, lookup: Dictionary) -> int:
+	var cell := Vector2i(floori(point.x / MERGE_M), floori(point.y / MERGE_M))
+	var best := -1
+	var best_distance := MERGE_M
+	for dx in range(-1, 2):
+		for dy in range(-1, 2):
+			for id in lookup.get(cell + Vector2i(dx, dy), []):
+				var distance: float = node_points[id].distance_to(point)
+				if distance < best_distance:
+					best = id
+					best_distance = distance
+	if best >= 0:
+		return best
+	if not lookup.has(cell):
+		lookup[cell] = []
+	lookup[cell].append(node_points.size())
+	node_points.append(point)
+	node_out.append([])
+	node_in.append([])
+	return node_points.size() - 1
+
+
+func _add_street(street: Dictionary, line: PackedVector2Array, part: int, lookup: Dictionary) -> void:
+	var length: float = _length(line)
+	var a: int = _node(line[0], lookup)
+	var b: int = _node(line[-1], lookup)
+	if a == b and length < 20.0:
+		return
+	for direction in range(2):
+		var way: int = way_from.size()
+		way_from.append(a if direction == 0 else b)
+		way_to.append(b if direction == 0 else a)
+		way_class.append(street.class)
+		way_speed.append(street.speed)
+		way_length.append(length)
+		way_source.append(sources.size() - 1)
+		node_out[way_from[way]].append(way)
+		node_in[way_to[way]].append(way)
+		var path: PackedVector2Array = line.duplicate()
+		if direction == 1:
+			path.reverse()
+		var tracks: Array = []
+		for lane in range(maxi(1, int(street.lanes))):
+			var track := Track.new()
+			track.points = path
+			track.way = way
+			track.lane = lane
+			track.key = "%s:%d:%d:%d" % [street.key, part, direction, lane]
+			tracks.append(track)
+		way_tracks.append(tracks)
+
+
+func _lay_tracks(way: int) -> void:
+	var start: float = minf(_mouth(way_from[way], way), way_length[way] * 0.4)
+	var finish: float = way_length[way] - minf(_mouth(way_to[way], way), way_length[way] * 0.4)
+	var highway: bool = way_class[way] == Roads.HIGHWAY
+	for track in way_tracks[way]:
+		var offset: float = (1.5 if highway else 0.35) + (Section.HIGHWAY_LANE_M if highway else Section.LANE_M) * (track.lane + 0.5)
+		track.set_points(_offset(_cut(track.points, start, finish), offset))
+
+
+## How far from the junction a way's lanes end: clear of the streets across it.
+func _mouth(node: int, way: int) -> float:
+	var reach := 1.0
+	var arms := 0
+	for other in node_out[node]:
+		arms += 1
+		if other / 2 != way / 2:
+			reach = maxf(reach, Section.carriageway(way_class[other], way_tracks[other].size()) * 0.5 + 3.0)
+	return reach if arms > 2 else (4.0 if arms == 2 else 1.0)
+
+
+## The curve from a lane into a lane of another way, made when first driven.
+func curve(from: Track, to: Track) -> Track:
+	var key: Array = [from.way, from.lane, to.way, to.lane]
+	if _curves.has(key):
+		return _curves[key]
+	var a: Vector2 = from.points[-1]
+	var b: Vector2 = to.points[0]
+	var leaving: Vector2 = from.heading_at_end()
+	var entering: Vector2 = to.heading_at_start()
+	var handle: float = maxf(a.distance_to(b) * 0.39, 1.0)
+	var line := PackedVector2Array()
+	for step in range(9):
+		line.append(a.bezier_interpolate(a + leaving * handle, b - entering * handle, b, step / 8.0))
+	var result := Track.new()
+	result.set_points(line)
+	result.way = to.way
+	result.lane = to.lane
+	result.target = to
+	var bend: float = absf(leaving.angle_to(entering))
+	if bend > 0.2:
+		# About 2.5 m/s2 sideways on the turn's radius.
+		result.turn_speed = clampf(sqrt(2.5 * result.length / bend), 2.5, 25.0)
+	result.ramp = (way_class[from.way] == Roads.HIGHWAY) != (way_class[to.way] == Roads.HIGHWAY)
+	result.curve_id = curves.size()
+	curves.append(result)
+	_curves[key] = result
+	return result
+
+
+## Turn shares at a junction: for each way in, the cars per hour leaving by each
+## way out (node_out order) and, last, those ending their trip there; the final
+## row is the trips starting there. Every street's in- and outflow is kept
+## exactly where the junction allows it; turning back only happens when nothing
+## else adds up (a dead end).
+func turns(node: int, flow: PackedFloat32Array) -> Array:
+	var entering: Array = node_in[node]
+	var leaving: Array = node_out[node]
+	var total_in := 0.0
+	var total_out := 0.0
+	for way in entering:
+		total_in += flow[way]
+	for way in leaving:
+		total_out += flow[way]
+	var rows: Array = []
+	for row in range(entering.size() + 1):
+		var starting: bool = row == entering.size()
+		var values := PackedFloat32Array()
+		for way in leaving:
+			values.append(flow[way] * (0.0001 if not starting and way / 2 == entering[row] / 2 else 1.0))
+		values.append(0.0 if starting else maxf(0.0, total_in - total_out))
+		rows.append(values)
+	for _pass in range(12):
+		for row in range(rows.size()):
+			var wanted: float = flow[entering[row]] if row < entering.size() else maxf(0.0, total_out - total_in)
+			var sum := 0.0
+			for value in rows[row]:
+				sum += value
+			var scale: float = wanted / sum if sum > 0.0 else 0.0
+			for column in range(leaving.size() + 1):
+				rows[row][column] *= scale
+		for column in range(leaving.size() + 1):
+			var wanted: float = flow[leaving[column]] if column < leaving.size() else maxf(0.0, total_in - total_out)
+			var sum := 0.0
+			for row in rows:
+				sum += row[column]
+			if sum > 0.0:
+				for row in range(rows.size()):
+					rows[row][column] *= wanted / sum
+	return rows
+
+
+static func _length(line: PackedVector2Array) -> float:
+	var result := 0.0
+	for index in range(1, line.size()):
+		result += line[index - 1].distance_to(line[index])
+	return result
+
+
+static func _cut(line: PackedVector2Array, start: float, finish: float) -> PackedVector2Array:
+	var result := PackedVector2Array()
+	var along := 0.0
+	for index in range(1, line.size()):
+		var a: Vector2 = line[index - 1]
+		var b: Vector2 = line[index]
+		var length: float = a.distance_to(b)
+		if along + length > start and along < finish and length > 0.0:
+			if result.is_empty():
+				result.append(a.lerp(b, clampf((start - along) / length, 0.0, 1.0)))
+			result.append(a.lerp(b, clampf((finish - along) / length, 0.0, 1.0)))
+		along += length
+	return result
+
+
+## A line moved to the right of travel, corners mitred.
+static func _offset(line: PackedVector2Array, offset: float) -> PackedVector2Array:
+	var result := PackedVector2Array()
+	for index in range(line.size()):
+		var before: Vector2 = (line[index] - line[index - 1]).normalized() if index > 0 else Vector2.ZERO
+		var after: Vector2 = (line[index + 1] - line[index]).normalized() if index < line.size() - 1 else before
+		if index == 0:
+			before = after
+		var along: Vector2 = (before + after).normalized()
+		if along == Vector2.ZERO:
+			along = before
+		var reach: float = offset / maxf(0.5, along.dot(before))
+		result.append(line[index] + Vector2(-along.y, along.x) * reach)
+	return result
+
+
+static func _bounds(points: PackedVector2Array) -> Rect2:
+	var result := Rect2(points[0], Vector2.ZERO)
+	for point in points:
+		result = result.expand(point)
+	return result

@@ -160,8 +160,8 @@ static func _build_weights(neighborhood, record: Dictionary) -> void:
 		var block: Dictionary = layout.blocks[block_id]
 		if block["phase"] > neighborhood.development_plan.completed_phase or block["park"] or block.get("demolished", false):
 			continue
-		var node_id: int = block["nodes"][0]
-		if record["tree"]["distances"][node_id] >= 1000000.0:
+		var fronts: Array = _fronting_edges(layout, record, block["nodes"])
+		if fronts.is_empty():
 			continue
 		var choice: int = posmod(block["seed"], 100)
 		var zone := "Residential"
@@ -178,17 +178,29 @@ static func _build_weights(neighborhood, record: Dictionary) -> void:
 		var area: float = block.get("area_ha", 1.0)
 		var weight: float = (float(RegionGenerator.HOUSING_YIELDS.get(zone, [0, 0, 0])[density]) + 0.1) * area
 		var jobs: float = (float(RegionGenerator.JOB_YIELDS.get(zone, [0, 0, 0])[density]) + 0.1) * area
-		blocks.append({"node": node_id, "weight": weight, "jobs": jobs})
+		blocks.append({"fronts": fronts, "weight": weight, "jobs": jobs})
 		total_weight += weight
 		total_jobs += jobs
 	var free_minutes := 0.0
 	for block in blocks:
 		var weight: float = block["weight"] / maxf(1.0, total_weight)
 		var jobs: float = block["jobs"] / maxf(1.0, total_jobs)
-		for edge in Paths.path(record["tree"], block["node"], layout.edges):
-			free_minutes += record["base_costs"][edge.x] * weight
-			weights[edge.x] += Vector2(0.0, weight) if edge.y == 0 else Vector2(weight, 0.0)
-			job_weights[edge.x] += Vector2(0.0, jobs) if edge.y == 0 else Vector2(jobs, 0.0)
+		for front in block["fronts"]:
+			var edge_id: int = front[0]
+			var share: float = front[1]
+			if layout.classes[edge_id] == Roads.LOCAL:
+				# The last stretch, to an address along the street: half of it on
+				# average, in by one end and out by either.
+				var own: Vector2 = front[3] * share
+				free_minutes += record["base_costs"][edge_id] * 0.5 * share * weight
+				weights[edge_id] += own * weight
+				job_weights[edge_id] += own * jobs
+			for end in front[2]:
+				var part: float = share / front[2].size()
+				for edge in Paths.path(record["tree"], end, layout.edges):
+					free_minutes += record["base_costs"][edge.x] * weight * part
+					weights[edge.x] += (Vector2(0.0, weight) if edge.y == 0 else Vector2(weight, 0.0)) * part
+					job_weights[edge.x] += (Vector2(0.0, jobs) if edge.y == 0 else Vector2(jobs, 0.0)) * part
 	record["free_minutes"] = free_minutes
 	record["weights"] = weights
 	record["job_weights"] = job_weights
@@ -205,6 +217,40 @@ static func _build_weights(neighborhood, record: Dictionary) -> void:
 	record["weight_sum"] = total
 	record["home_weight_sum"] = total
 	record["job_weight_sum"] = job_total
+
+
+## The streets a block's addresses lie on, shared out by length: [edge, share,
+## the ends cars come and go by, their load on the street itself]. A load is
+## (leaving, arriving) along the edge, as in `weights`; against it is its mirror.
+static func _fronting_edges(layout, record: Dictionary, node_ids) -> Array:
+	var distances: PackedFloat32Array = record["tree"]["distances"]
+	var around: Dictionary = {}
+	var touching: Dictionary = {}
+	for node_id in node_ids:
+		for connection in record["adjacency"][node_id]:
+			touching[connection.x] = true
+			if node_ids.has(connection.y):
+				around[connection.x] = true
+	var result: Array = []
+	var total := 0.0
+	for edge_id in (touching if around.is_empty() else around):
+		var a: int = int(layout.edges[edge_id].x)
+		var b: int = int(layout.edges[edge_id].y)
+		if distances[a] >= 1000000.0 or distances[b] >= 1000000.0:
+			continue
+		var ends: Array = [a, b]
+		var load := Vector2(0.25, 0.25)
+		if record["tree"]["edges"][b] == edge_id:
+			ends = [a] # the far end is only reached along this street
+			load = Vector2(0.0, 0.5)
+		elif record["tree"]["edges"][a] == edge_id:
+			ends = [b]
+			load = Vector2(0.5, 0.0)
+		result.append([edge_id, layout.lengths[edge_id], ends, load])
+		total += layout.lengths[edge_id]
+	for front in result:
+		front[1] /= maxf(0.000001, total)
+	return result
 
 
 static func region_zone_types() -> Array:
