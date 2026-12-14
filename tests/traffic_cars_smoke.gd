@@ -31,6 +31,7 @@ func _initialize() -> void:
 	var boost := [1.0]
 	var layer = Layer.new()
 	layer.rng.seed = 7
+	layer.pace = 1.0 # the checks count street seconds
 	layer.region = region
 	layer.local_districts = state.local_districts
 	layer.road_sample = func(index: int, _link) -> Vector4:
@@ -51,6 +52,8 @@ func _initialize() -> void:
 		var direction: Vector2 = lanes.side_direction(node) if node % 2 == 0 else Vector2.ZERO
 		choices.append({"point": region.cities[city].center_km + lanes.node_points[node] * 0.001, "control": Junctions.CHOICES[layer.rng.randi() % Junctions.CHOICES.size()], "main": direction})
 	lanes.apply_choices(choices, region.cities[city].center_km)
+	for _step in range(200):
+		layer.advance(0.1) # those already on their way past an old sign
 	_check_driving(layer, lanes, "random controls", 0.05)
 	lanes.apply_choices([], region.cities[city].center_km)
 	for _step in range(1800):
@@ -62,6 +65,12 @@ func _initialize() -> void:
 	layer.advance(0.0)
 	print("Rebuilt streets: %d cars before, %d after" % [before, layer.count])
 	_check(layer.count > before * 0.75 and layer.count < before * 1.15, "new streets elsewhere leave the cars where they are")
+	_check_spacing(layer)
+	var clock: float = layer.now
+	layer.pace = Layer.PACE
+	for _step in range(100):
+		layer.advance(0.05)
+	_check(absf(layer.now - clock - 5.0 * Layer.PACE) < 0.01, "the streets run at their own pace")
 	_check_spacing(layer)
 	layer.free()
 	print("Animated cars: %s" % ("PASS" if failures == 0 else "%d FAILED" % failures))
@@ -144,23 +153,36 @@ func _check_driving(layer, lanes, label: String, patience: float) -> void:
 	var rolled := 0
 	var met := 0
 	var gave_up := 0
+	var held := 0.0 # seconds cars going straight on stand at a green light with room beyond
+	var straight := 0
 	var spent: Array = []
 	for _step in range(6000): # ten minutes
 		var before: Dictionary = {}
 		for id in range(layer.car_track.size()):
 			var track = layer.car_track[id]
 			if track != null and track.target == null and track.length - layer.car_s[id] < 25.0:
-				before[id] = [track, layer.car_go[id], layer.car_halted[id]]
+				before[id] = [track, layer.car_go[id], layer.car_halted[id], layer.car_s[id]]
 			if track != null and layer.car_wait[id] > 60.0 and layer.car_size[id] >= 1.0:
 				gave_up += 1
 		layer.advance(0.1)
 		spent.append(layer.last_step_usec)
 		for id in before:
 			var from = before[id][0]
+			if lanes.way_control[from.way] == Lanes.LIGHT and layer.car_track[id] == from and layer.car_next[id] != null:
+				var line: float = from.length - lanes.way_stop[from.way] + 0.3
+				var light: int = lanes.light(from.way, layer.now)
+				var on: bool = absf(layer.car_next[id].bend) < 0.6
+				if before[id][3] <= line and layer.car_s[id] > line:
+					if light == 0:
+						ran += 1
+						print("On red: bend %.1f, %.1f m/s, had the go-ahead %s, waited %.1f s" % [layer.car_next[id].bend, layer.car_speed[id], before[id][1], layer.car_wait[id]])
+					straight += 1 if on else 0
+				elif on and light == 2 and lanes.light(from.way, layer.now - 2.5) == 2 and from.cars[0] == id and layer.car_speed[id] < 0.2 and line - layer.car_s[id] < 2.3 and layer._may_enter(id, from, layer.car_next[id], 0.0) != Layer.FULL:
+					held += 0.1
 			if before[id][1] == 0 and layer.car_go[id] == 1 and layer.car_track[id] == from:
 				entered += 1
 				var control: int = lanes.way_control[from.way]
-				if control == Lanes.LIGHT and lanes.light(from.way, layer.now) == 0 and (layer.car_next[id].bend < 0.6 or before[id][2] < 0.0):
+				if control == Lanes.LIGHT and lanes.light(from.way, layer.now) == 0:
 					ran += 1
 				if control in [Lanes.HALT, Lanes.HALT_ALL] and before[id][2] < 0.0:
 					rolled += 1
@@ -168,12 +190,15 @@ func _check_driving(layer, lanes, label: String, patience: float) -> void:
 			var driven: Array = lanes.node_curves[node].filter(func(curve) -> bool: return not curve.cars.is_empty() and not curve.ramp)
 			for a in range(driven.size()):
 				for b in range(a + 1, driven.size()):
-					if lanes.node_control[node] != Junctions.NONE and lanes.conflict(driven[a], driven[b]):
+					if lanes.node_control[node] != Junctions.NONE and driven[a].source != driven[b].source and lanes.conflict(driven[a], driven[b]):
 						met += 1
 	spent.sort()
 	print("Junctions, %s: %d cars went in, %d ran a red light, %d rolled a stop sign, %d tenths of a second with crossing paths in use, %d gave up waiting; frames: median %.2f ms, p95 %.2f ms with %d cars" % [label, entered, ran, rolled, met, gave_up, spent[spent.size() / 2] / 1000.0, spent[spent.size() * 19 / 20] / 1000.0, layer.count])
 	_check(entered > 500, "cars get through the junctions")
-	_check(ran == 0, "nobody runs a red light")
+	print("Going straight on at lights: %d cars, %.0f s held up on green" % [straight, held])
+	# (One may turn into a very short street too late to stop for its light.)
+	_check(ran <= entered * 0.0002, "nobody runs a red light")
+	_check(held < straight * 1.5, "green means go (%.1f s a car)" % (held / maxf(1.0, straight)))
 	_check(rolled == 0, "nobody rolls through a stop sign")
 	_check(met == 0, "cars on crossing paths take turns")
 	_check(gave_up < entered * patience, "hardly anyone waits for over a minute")

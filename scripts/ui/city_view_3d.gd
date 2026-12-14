@@ -111,6 +111,8 @@ var traffic_cursor := 0
 var traffic_next_msec := 0
 var cars_node # TrafficLayer: animated cars
 var parked_node # ParkedCars: cars in the kerbside bays
+var red_kerbs_node: Node3D # in parked_node: no parking where buses and trams turn
+var red_kerbs_key := 0
 var signs_node # JunctionSigns: signs, traffic lights and stop lines
 var street_key := ""
 var street_node: Node3D
@@ -275,6 +277,8 @@ func clear() -> void:
 			node.queue_free()
 	cars_node = null
 	parked_node = null
+	red_kerbs_node = null
+	red_kerbs_key = 0
 	signs_node = null
 	street_node = null
 	labels_node = null
@@ -1197,6 +1201,7 @@ func _sync_cars(delta: float) -> void:
 		signs_node.visible = true
 		signs_node.sync(cars_node.lanes, source, origin_km)
 		signs_node.show_lights(cars_node.now, distance)
+	cars_node.fleet.sync(region, city_id, origin_km, fposmod(host.calendar_clock.unix_seconds / 3600.0, 24.0))
 	cars_node.advance(delta if host.playing else 0.0)
 
 
@@ -1210,7 +1215,19 @@ func _sync_parked_cars() -> void:
 		parked_node = ParkedCars.new()
 		world.add_child(parked_node)
 	parked_node.visible = true
-	parked_node.sync(host.region, city_id, source, origin_km)
+	parked_node.sync(host.region, city_id, source, origin_km, cars_node.fleet.paths() if cars_node != null and cars_node.lanes != null else [])
+	var key: int = hash(parked_node.no_parking)
+	if key != red_kerbs_key:
+		red_kerbs_key = key
+		if red_kerbs_node != null:
+			red_kerbs_node.queue_free()
+		red_kerbs_node = Node3D.new()
+		parked_node.add_child(red_kerbs_node)
+		var batch := Batch.new()
+		for bay in parked_node.no_parking:
+			var along := Vector2(bay.z, bay.w)
+			_box(batch, Vector2(bay.x, bay.y) + Vector2(-along.y, along.x) * (StreetDetail.KERB_EDGE_M + Section.PARKING_M) * 0.0005, along, StreetDetail.STALL_M + 0.6, StreetDetail.KERB_EDGE_M, 0.1, 0.155, StreetDetail.NO_PARKING_COLOR)
+		_add_mesh(red_kerbs_node, batch, "roads")
 	parked_node.update(host.region, host.traffic_state, distance)
 
 

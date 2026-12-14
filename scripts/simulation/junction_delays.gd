@@ -53,6 +53,14 @@ static func local(region, neighborhood_id: int) -> PackedFloat32Array:
 	return survey(region).local.get(neighborhood_id, PackedFloat32Array())
 
 
+## Seconds lost at the end of a way in usual traffic.
+static func usual_seconds(lanes, way: int) -> float:
+	var traffic := 0.0
+	for rival in lanes.rivals(way):
+		traffic += USUAL_FLOW.get(lanes.way_class[rival], 0.0)
+	return Lanes.wait_seconds(lanes.way_control[way], lanes.way_phase[way], traffic)
+
+
 ## What the streets are and how built-up around; the player's choices come on top (_key).
 static func _streets_key(region) -> int:
 	var parts: Array = [region.generation_seed, region.road_geometry_revision, region.road_links.size(), Junctions.busy_cells(region, range(region.neighborhoods.size()))]

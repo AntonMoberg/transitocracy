@@ -1,7 +1,8 @@
 extends MultiMeshInstance3D
 ## Animated cars in the City view, as many as the simulation has: each street
-## carries its simulated cars per hour at its free speed, plus its queue. Only a
-## picture: the simulation never reads the cars back.
+## carries its simulated cars per hour at its free speed, plus its queue. For a
+## livelier picture the streets run at PACE times real speed. Only a picture: the
+## simulation never reads the cars back.
 ##
 ## Cars have no trips. At each junction a car picks its way out by the simulated
 ## flows (TrafficLanes.turns); where more cars leave a junction than reach it,
@@ -21,16 +22,23 @@ extends MultiMeshInstance3D
 const Lanes = preload("res://scripts/simulation/traffic_lanes.gd")
 const LocalTraffic = preload("res://scripts/simulation/local_street_traffic.gd")
 const Junctions = preload("res://scripts/simulation/junction_types.gd")
+const TransitFleet = preload("res://scripts/ui/transit_fleet.gd")
 
+const PACE := 2.0 # seconds on the streets (cars, lights, stops) in one of the player's
+const STEP_SECONDS := 0.1 # at most, of the streets' time
 const MAX_CARS := 2000
 const SHOW_WITHIN_M := 3000.0 # camera distance; cars are specks beyond
 const SPACING_M := 7.0 # centre to centre in a standing queue
+const CLOSE_M := 4.8 # ... from the rear of the one ahead to the next one's centre
 const GAP_SECONDS := 5.0 # room a car wants in the traffic it gives way to...
 const SHORT_GAP_SECONDS := 2.5 # ... and what it makes do with after half a minute
 const COMFORT_BRAKING := 2.45
 const ACCELERATION := 2.5
+const HEAVY_ACCELERATION := 1.4 # buses and trams
 const BRAKING := 3.5
 const FADE_SECONDS := 0.5
+const OVERHANG_M := 4.0 # of a bus or tram may be left on a junction in a queue
+const LET_IN_SECONDS := 15.0 # others let a bus or tram in that has waited this long
 const REFRESH_SECONDS := 0.5
 const REFRESH_BUDGET_USEC := 800
 const ROAD_HEIGHT := 0.16
@@ -38,6 +46,7 @@ const ROAD_HEIGHT := 0.16
 const COLORS := [Color("f4f4f1"), Color("f4f4f1"), Color("d5d9dc"), Color("d5d9dc"), Color("8d969c"), Color("8d969c"), Color("3f474d"), Color("3f474d"), Color("3f474d"), Color("b5483f"), Color("3f6f9e"), Color("5d7f63"), Color("d8b25a")]
 
 var region
+var pace := PACE
 ## (link index, link) -> Vector4(served x, served y, queue x, queue y); x is INF
 ## without data. The map's _road_sample in the game.
 var road_sample: Callable
@@ -79,6 +88,12 @@ var car_wait := PackedFloat32Array()
 var car_go := PackedByteArray() # cleared to enter the junction ahead
 var car_halted := PackedFloat32Array() # when it came to a stop at the line; -1 not yet
 var car_color := PackedInt32Array()
+var car_tail := PackedFloat32Array() # from its place back to its rear
+var car_plan := PackedInt32Array() # the way it will take at the end of its lane; -1 not settled, -2 none
+var car_ride := PackedInt32Array() # a bus or tram: its number in the fleet; -1 a car
+var let_in: Dictionary = {} # junction -> the bus or tram the others let in
+var let_in_full: Dictionary = {} # ... whether it waits for room in the street beyond
+var fleet: TransitFleet # not in `count` and way_count: those are cars
 var free_ids: Array[int] = []
 var count := 0
 var active: Array = [] # Tracks with cars
@@ -93,6 +108,9 @@ func _init() -> void:
 	multimesh.use_colors = true
 	multimesh.mesh = car_mesh()
 	custom_aabb = AABB(Vector3(-50000, -10, -50000), Vector3(100000, 100, 100000))
+	fleet = TransitFleet.new()
+	fleet.layer = self
+	add_child(fleet)
 
 
 func _exit_tree() -> void:
@@ -128,11 +146,13 @@ func _finish_build(discard: bool) -> void:
 
 ## Drive on new lanes; cars on streets that did not change stay where they are.
 func set_lanes(new_lanes) -> void:
+	fleet.recall()
 	var staying: Dictionary = {}
 	for track in active:
 		if track.target == null:
 			staying[track.key] = track
 	lanes = new_lanes
+	let_in.clear()
 	active = []
 	var ways: int = lanes.way_from.size()
 	way_count = PackedInt32Array()
@@ -178,6 +198,7 @@ func set_lanes(new_lanes) -> void:
 
 
 func clear_cars() -> void:
+	fleet.recall()
 	for track in active:
 		track.cars.clear()
 		track.active = false
@@ -186,9 +207,10 @@ func clear_cars() -> void:
 	car_track.clear()
 	car_next.clear()
 	free_ids.clear()
-	for field in [car_decided, car_s, car_speed, car_pace, car_size, car_leaving, car_wait, car_go, car_halted, car_color]:
+	for field in [car_decided, car_s, car_speed, car_pace, car_size, car_leaving, car_wait, car_go, car_halted, car_color, car_tail, car_ride, car_plan]:
 		field.clear()
 	count = 0
+	let_in.clear()
 	fresh = false
 	refresh_wait = 0.0
 
@@ -200,11 +222,15 @@ func advance(delta: float) -> void:
 	var started: int = Time.get_ticks_usec()
 	_refresh(delta, started + REFRESH_BUDGET_USEC)
 	if fresh:
-		var remaining: float = minf(delta, 0.1)
-		now += remaining
-		_start_trips(remaining)
-		_drive(remaining)
+		var remaining: float = minf(delta, 0.1) * pace
+		var steps: int = maxi(1, ceili(remaining / STEP_SECONDS - 0.001))
+		for _step in range(steps):
+			now += remaining / steps
+			_start_trips(remaining / steps)
+			fleet.set_off(remaining / steps)
+			_drive(remaining / steps)
 	_draw_cars()
+	fleet.draw()
 	last_step_usec = Time.get_ticks_usec() - started
 
 
@@ -233,6 +259,8 @@ func _refresh(delta: float, deadline: int) -> void:
 	refresh_cursor = -1
 	refresh_wait = REFRESH_SECONDS
 	_spill_queues()
+	if not fresh:
+		fleet.set_off(0.0, true)
 	_correct_counts(not fresh and count == 0) # new lanes keep their cars
 	fresh = true
 
@@ -400,7 +428,7 @@ func _correct_counts(everything: bool) -> void:
 		surplus.shuffle()
 		for index in range(mini(surplus.size(), ceili((-error - slack) * 0.5))):
 			for track in lanes.way_tracks[surplus[index]]:
-				if not track.cars.is_empty():
+				if not track.cars.is_empty() and car_ride[track.cars[-1]] < 0:
 					car_leaving[track.cars[-1]] = 1
 					break
 
@@ -425,13 +453,13 @@ func _activate(track) -> void:
 		active.append(track)
 
 
-func _new_car(track, s: float, speed: float, at: int) -> void:
+func _new_car(track, s: float, speed: float, at: int) -> int:
 	var id: int
 	if free_ids.is_empty():
 		id = car_track.size()
 		car_track.append(null)
 		car_next.append(null)
-		for field in [car_decided, car_s, car_speed, car_pace, car_size, car_leaving, car_wait, car_go, car_halted, car_color]:
+		for field in [car_decided, car_s, car_speed, car_pace, car_size, car_leaving, car_wait, car_go, car_halted, car_color, car_tail, car_ride, car_plan]:
 			field.append(0)
 	else:
 		id = free_ids.pop_back()
@@ -447,10 +475,36 @@ func _new_car(track, s: float, speed: float, at: int) -> void:
 	car_go[id] = 0
 	car_halted[id] = -1.0
 	car_color[id] = rng.randi() % COLORS.size()
+	car_tail[id] = SPACING_M - CLOSE_M
+	car_ride[id] = -1
+	car_plan[id] = -1
 	track.cars.insert(at, id)
 	way_count[track.way] += 1
 	count += 1
 	_activate(track)
+	return id
+
+
+## A bus or tram: a long car that the counts leave out.
+func add_ride(track, s: float, at: int, number: int, tail: float) -> int:
+	var id: int = _new_car(track, s, 0.0, at)
+	car_ride[id] = number
+	car_tail[id] = tail
+	car_pace[id] = 0.92
+	way_count[track.way] -= 1
+	count -= 1
+	return id
+
+
+func remove_ride(track, id: int) -> void:
+	_remove_car(track, id)
+	way_count[track.way] += 1
+	count += 1
+
+
+## How far behind a car's place the next one stands.
+func room(id: int) -> float:
+	return car_tail[id] + CLOSE_M
 
 
 func _remove_car(track, id: int) -> void:
@@ -475,8 +529,9 @@ func _place(way: int, standing: bool) -> void:
 		var s: float = track.length - lanes.way_stop[way]
 		var at := 0
 		# Behind the cars standing in line, ahead of any still arriving.
+		s -= fleet.tail_on(track)
 		while at < track.cars.size() and car_s[track.cars[at]] > s - SPACING_M:
-			s = car_s[track.cars[at]] - SPACING_M
+			s = car_s[track.cars[at]] - room(track.cars[at])
 			at += 1
 		if s >= 0.0:
 			_new_car(track, s, 0.0, at)
@@ -486,7 +541,7 @@ func _place(way: int, standing: bool) -> void:
 		var at := 0
 		while at < track.cars.size() and car_s[track.cars[at]] > s:
 			at += 1
-		if (at == 0 or car_s[track.cars[at - 1]] - s > SPACING_M) and (at == track.cars.size() or s - car_s[track.cars[at]] > SPACING_M):
+		if (at == 0 or car_s[track.cars[at - 1]] - s > room(track.cars[at - 1])) and (at == track.cars.size() or s - car_s[track.cars[at]] > SPACING_M):
 			_new_car(track, s, lanes.way_speed[way] * 0.9, at)
 			return
 
@@ -507,7 +562,7 @@ func _start_trips(delta: float) -> void:
 			if way >= 0:
 				var tracks: Array = lanes.way_tracks[way]
 				var track = tracks[rng.randi() % tracks.size()]
-				if track.cars.is_empty() or car_s[track.cars[-1]] > SPACING_M:
+				if track.cars.is_empty() or car_s[track.cars[-1]] > room(track.cars[-1]):
 					_new_car(track, 0.0, 3.0, track.cars.size())
 			break
 
@@ -536,17 +591,33 @@ func _pick_way(node: int, row: int) -> int:
 
 func _decide(id: int, track) -> void:
 	car_decided[id] = 1
+	if car_ride[id] >= 0:
+		car_next[id] = fleet.way_on(fleet.rides[car_ride[id]])
+		return
 	var node: int = lanes.way_to[track.way]
-	var way: int = _pick_way(node, lanes.node_in[node].find(track.way))
+	var way: int = car_plan[id]
+	if way == -1:
+		way = _pick_way(node, lanes.node_in[node].find(track.way))
+	car_plan[id] = -1
 	if way < 0:
 		car_next[id] = null
 		return
-	# The lane with the fewest cars, keeping to this one when they are equal.
+	# The lane for its turn after this one: left turns from the inner lane,
+	# right turns from the outer; otherwise it keeps its lane, unless that is a
+	# good deal fuller.
 	var tracks: Array = lanes.way_tracks[way]
 	var best = tracks[mini(track.lane, tracks.size() - 1)]
-	for other in tracks:
-		if other.cars.size() < best.cars.size():
-			best = other
+	if tracks.size() > 1:
+		var beyond: int = lanes.way_to[way]
+		var after: int = _pick_way(beyond, lanes.node_in[beyond].find(way))
+		car_plan[id] = after if after >= 0 else -2
+		var bend: float = tracks[0].heading_at_end().angle_to(lanes.way_tracks[after][0].heading_at_start()) if after >= 0 else 0.0
+		if absf(bend) > 0.6:
+			best = tracks[0] if bend < 0.0 else tracks[-1]
+		else:
+			for other in tracks:
+				if other.cars.size() + 2 < best.cars.size():
+					best = other
 	car_next[id] = lanes.curve(track, best)
 
 
@@ -568,16 +639,30 @@ func _drive(delta: float) -> void:
 			var next = null
 			var blocked := false
 			var gated := false
+			var full := false
+			var ride = fleet.rides[car_ride[id]] if car_ride[id] >= 0 else null
+			var hold := INF # a bus or tram: its next stop
+			if ride != null and not on_curve and car_leaving[id] == 0:
+				hold = fleet.hold(ride, s, speed)
+				if hold == -INF:
+					first = false
+					ahead = s # turned back; those behind move up next time
+					continue
 			if first:
+				var tail: float = fleet.tail_on(track)
+				if tail > 0.0:
+					ahead = track.length - tail - CLOSE_M
 				if on_curve:
 					next = track.target
 					if not next.cars.is_empty():
-						ahead = track.length + car_s[next.cars[-1]] - SPACING_M
-				else:
+						ahead = minf(ahead, track.length + car_s[next.cars[-1]] - room(next.cars[-1]))
+				elif hold == INF and (ride == null or car_leaving[id] == 0):
 					if car_decided[id] == 0:
 						_decide(id, track)
 					next = car_next[id]
 					var stop: float = maxf(0.0, track.length - lanes.way_stop[track.way])
+					if car_go[id] == 1 and s < stop + 0.3 and lanes.way_control[track.way] == Lanes.LIGHT and stop + 0.3 - s >= speed * speed / (2.0 * BRAKING) and lanes.light(track.way, now) == 0:
+						car_go[id] = 0 # held up, and now it is red
 					if car_go[id] == 0:
 						gated = queue[track.way] >= 0.5 and now < next_release[track.way]
 						blocked = gated
@@ -586,13 +671,19 @@ func _drive(delta: float) -> void:
 							var answer: int = _may_enter(id, track, next, stop - s)
 							blocked = answer != GO
 							gated = answer == RED
+							full = answer == FULL
 							if answer == GO and stop - s <= braking + 0.5:
 								car_go[id] = 1
 						if lanes.way_control[track.way] == Lanes.GIVE_WAY and stop - s < 25.0:
 							wanted = minf(wanted, 5.0 + maxf(0.0, stop - s) * 0.3)
 					if next != null:
 						if not next.cars.is_empty():
-							ahead = track.length + car_s[next.cars[-1]] - SPACING_M
+							ahead = minf(ahead, track.length + car_s[next.cars[-1]] - room(next.cars[-1]))
+						for curve in lanes.node_curves[lanes.way_to[track.way]]:
+							# The one before it, turning off another way.
+							if curve.source == track and curve != next and not curve.cars.is_empty():
+								var last: int = curve.cars[-1]
+								ahead = minf(ahead, track.length + car_s[last] - room(last) - maxf(0.0, speed - car_speed[last]) * 0.8)
 						if next.turn_speed < wanted:
 							wanted = minf(wanted, sqrt(next.turn_speed * next.turn_speed + 2.0 * BRAKING * 0.6 * maxf(0.0, track.length - s)))
 					if blocked:
@@ -601,27 +692,47 @@ func _drive(delta: float) -> void:
 							car_halted[id] = now
 			else:
 				car_go[id] = 0 # a car that pulled out in front goes first; look again
+				if not on_curve and lanes.way_control[track.way] == Lanes.LIGHT:
+					# The one ahead may make the light and this one not.
+					var line: float = maxf(0.0, track.length - lanes.way_stop[track.way])
+					if s < line + 0.3 and line + 0.3 - s >= speed * speed / (2.0 * BRAKING) and lanes.light(track.way, now) < 2:
+						ahead = minf(ahead, maxf(s, line))
+			ahead = minf(ahead, hold)
+			if ride != null and car_leaving[id] == 1:
+				ahead = minf(ahead, s)
 			if ahead < INF:
 				wanted = minf(wanted, sqrt(2.0 * BRAKING * 0.7 * maxf(0.0, ahead - s)))
-			speed = minf(wanted, speed + ACCELERATION * delta) if wanted > speed else maxf(wanted, speed - BRAKING * 2.0 * delta)
+			speed = minf(wanted, speed + (ACCELERATION if ride == null else HEAVY_ACCELERATION) * delta) if wanted > speed else maxf(wanted, speed - BRAKING * 2.0 * delta)
 			s += speed * delta
 			if s > ahead:
 				s = maxf(car_s[id], ahead)
 				speed = 0.0
 			if blocked and not gated and speed < 0.2:
 				car_wait[id] += delta
-				if car_wait[id] > 60.0:
+				if ride != null and car_wait[id] > LET_IN_SECONDS:
+					var node: int = lanes.way_to[track.way]
+					if not _let_in(node, id):
+						let_in[node] = id
+						let_in_full[node] = full
+				if car_wait[id] > 60.0 and ride == null:
 					car_leaving[id] = 1 # gridlock: give up rather than block for good
 				elif fmod(car_wait[id], 15.0) < delta:
 					car_decided[id] = 0 # try another way out
+					car_plan[id] = -1
 					car_go[id] = 0
 			car_size[id] = clampf(car_size[id] + (-delta if car_leaving[id] == 1 else delta) / FADE_SECONDS, 0.0, 1.0)
+			if ride != null:
+				ride.odo += s - car_s[id]
 			car_s[id] = s
 			car_speed[id] = speed
 			if car_leaving[id] == 1 and car_size[id] <= 0.0:
-				_remove_car(track, id)
+				if ride != null:
+					remove_ride(track, id)
+					fleet.gone(ride)
+				else:
+					_remove_car(track, id)
 				continue
-			if s >= track.length and not blocked:
+			if s >= track.length and not blocked and (ride == null or next != null):
 				if not on_curve:
 					_release(track.way)
 				if next == null:
@@ -629,8 +740,11 @@ func _drive(delta: float) -> void:
 					_remove_car(track, id)
 					continue
 				track.cars.erase(id)
-				way_count[track.way] -= 1
-				way_count[next.way] += 1
+				if ride == null:
+					way_count[track.way] -= 1
+					way_count[next.way] += 1
+				else:
+					fleet.moved(ride, track, s - track.length)
 				car_s[id] = s - track.length
 				car_track[id] = next
 				car_wait[id] = 0.0
@@ -644,9 +758,9 @@ func _drive(delta: float) -> void:
 					next.target.curve_id = next.curve_id
 				_activate(next)
 				continue
-			if next == null and first and not on_curve and track.length - s < speed * FADE_SECONDS:
+			if next == null and first and not on_curve and ride == null and track.length - s < speed * FADE_SECONDS:
 				car_size[id] = minf(car_size[id], (track.length - s) / maxf(0.1, speed * FADE_SECONDS))
-			ahead = s - SPACING_M
+			ahead = s - room(id)
 			first = false
 		if track.cars.is_empty():
 			track.active = false
@@ -654,20 +768,24 @@ func _drive(delta: float) -> void:
 			active.append(track)
 
 
-enum {GO, WAIT, RED}
+enum {GO, WAIT, RED, FULL} # FULL: no room beyond the junction
 
 
 ## Whether the first car of a lane, `left` metres before the line, may drive
 ## into the junction now.
 func _may_enter(id: int, track, next, left: float) -> int:
 	# No room beyond: keep the junction clear.
-	if not next.cars.is_empty() and car_s[next.cars[-1]] < SPACING_M:
-		return WAIT
+	if not next.cars.is_empty() and car_s[next.cars[-1]] < room(next.cars[-1]):
+		return FULL
 	var target = next.target
 	if target.curve_id >= 0 and target.curve_id != next.curve_id and not lanes.curves[target.curve_id].cars.is_empty():
 		return WAIT # another car is turning into that lane
-	if not target.cars.is_empty() and car_s[target.cars[-1]] < SPACING_M and car_speed[target.cars[-1]] < 1.0:
-		return WAIT
+	if not target.cars.is_empty():
+		var last: int = target.cars[-1]
+		# A long one also wants room for its own length, if the street has it.
+		var wanted: float = room(last) + (minf(car_tail[id] - OVERHANG_M, target.length - lanes.way_stop[target.way] - room(last)) if car_ride[id] >= 0 else 0.0)
+		if car_s[last] < wanted and (car_speed[last] < 1.0 or car_ride[last] >= 0 or car_ride[id] >= 0):
+			return FULL
 	var node: int = lanes.way_to[track.way]
 	var control: int = lanes.way_control[track.way]
 	if next.ramp or (control == Lanes.FREE and lanes.node_in[node].size() < 3):
@@ -676,18 +794,33 @@ func _may_enter(id: int, track, next, left: float) -> int:
 	var rank: int = _rank(track.way)
 	match control:
 		Lanes.LIGHT:
-			if rank < 0 or (rank == 1 and left > car_speed[id] * car_speed[id] / (2.0 * COMFORT_BRAKING) - 0.5):
-				# Right on red, after a stop.
-				if rank == 1 or next.bend < 0.6 or halted < 0.0 or now - halted < 1.5:
-					if rank != 1 or halted < 0.0 or next.bend > -0.6:
-						return RED
-					# Turning left on yellow once oncoming cars stop.
+			if rank < 0 and left < -0.3 and car_speed[id] > 1.0:
+				rank = 1 # over the line before it turned red: clear the junction
+			if rank < 0:
+				return RED
+			# On yellow only who cannot stop any more, braking hard (a car that
+			# brakes gently for it stays well clear of this), and who waited at
+			# the line to turn left, once oncoming cars stop.
+			if rank == 1 and left > car_speed[id] * car_speed[id] / (2.0 * BRAKING) - 0.5:
+				if halted < 0.0 or next.bend > -0.6 or lanes.light(track.way, now + 1.8) == 0:
+					return RED
 				rank = 0
 		Lanes.HALT, Lanes.HALT_ALL:
 			if halted < 0.0 or now - halted < 0.7:
 				return WAIT
+	if _let_in(node, id):
+		var waiting: int = let_in[node]
+		if car_track[waiting] != track:
+			# Waiting for room beyond: nobody else takes it, the rest may cross.
+			if let_in_full.get(node, false):
+				if car_next[waiting].target == next.target:
+					return WAIT
+			elif _rank(car_track[waiting].way) >= 0 and lanes.conflict(car_next[waiting], next):
+				return WAIT
 	for curve in lanes.node_curves[node]:
-		if curve != next and not curve.cars.is_empty() and lanes.conflict(curve, next):
+		if curve.source == track and curve.tail < 0:
+			continue # it follows that one at a distance
+		if curve != next and (not curve.cars.is_empty() or (curve.tail >= 0 and fleet.tail_on(curve) > 0.0)) and lanes.conflict(curve, next):
 			return WAIT
 	var gap: float = lerpf(GAP_SECONDS, SHORT_GAP_SECONDS, clampf(car_wait[id] / 30.0, 0.0, 1.0))
 	for way in lanes.node_in[node]:
@@ -725,6 +858,18 @@ func _may_enter(id: int, track, next, left: float) -> int:
 	return GO
 
 
+## Whether the others at a junction are letting a bus or tram in that is not `id`.
+func _let_in(node: int, id: int) -> bool:
+	var waiting: int = let_in.get(node, -1)
+	if waiting < 0 or waiting == id:
+		return false
+	var track = car_track[waiting]
+	if car_ride[waiting] >= 0 and track != null and track.target == null and lanes.way_to[track.way] == node and car_wait[waiting] > LET_IN_SECONDS and car_next[waiting] != null:
+		return true
+	let_in.erase(node)
+	return false
+
+
 ## A way's standing at its junction: 2 goes first, 1 yellow light, 0 gives way,
 ## -1 red light.
 func _rank(way: int) -> int:
@@ -760,6 +905,8 @@ func _draw_cars() -> void:
 		var stations: PackedFloat32Array = track.stations
 		var index: int = points.size() - 1
 		for id in track.cars:
+			if car_ride[id] >= 0:
+				continue # TransitFleet draws it
 			var s: float = clampf(car_s[id], 0.0, track.length)
 			# Cars come furthest along first, so the search only goes back.
 			while index > 1 and stations[index - 1] > s:

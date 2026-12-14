@@ -54,6 +54,11 @@ class Track:
 	## Curves: their place in `curves`. Lanes: the curve a car last took into
 	## them (an index, as a reference back would keep both alive for good).
 	var curve_id := -1
+	var source: Track # curves: the lane it comes from
+	## The last bus or tram to leave it (its number in the TransitFleet, and what
+	## it had driven by then), whose tail may still be here.
+	var tail := -1
+	var tail_odo := 0.0
 
 	func set_points(value: PackedVector2Array) -> void:
 		points = value
@@ -97,6 +102,7 @@ var way_phase := PackedByteArray() # traffic lights: 0 the main road, 1 across i
 var way_stop := PackedFloat32Array() # where waiting cars stand, before the lane's end
 var way_line: Array = [] # its painted line (StreetDetailGeometry's stop_lines), or {}
 var _conflicts: Dictionary = {}
+var _lookup: Dictionary = {}
 var _rivals: Array[PackedInt32Array] = [] # way -> rivals, until controls change
 var _curves: Dictionary = {}
 
@@ -205,7 +211,7 @@ func _set_controls(busy: Dictionary, origin_km: Vector2) -> void:
 ## junction_controls). Cars already on their way in carry on.
 func apply_choices(choices: Array, origin_km: Vector2) -> void:
 	revision += 1
-	_rivals.clear()
+	_rivals = []
 	way_control.fill(FREE)
 	for node in range(node_points.size()):
 		var control: String = node_automatic[node]
@@ -224,9 +230,41 @@ func apply_choices(choices: Array, origin_km: Vector2) -> void:
 ## junctions and who goes first there: no lanes to drive in.
 func controlled(choices: Array, origin_km: Vector2):
 	var result = get_script().new()
-	for field in ["node_points", "node_out", "node_in", "way_from", "way_to", "way_class", "way_length", "way_source", "sources", "node_automatic", "node_arms", "node_control", "node_main", "node_chosen", "node_offset", "way_control", "way_phase"]:
+	for field in ["node_points", "node_out", "node_in", "way_from", "way_to", "way_class", "way_length", "way_speed", "way_tracks", "way_source", "sources", "node_automatic", "node_arms", "node_control", "node_main", "node_chosen", "node_offset", "way_control", "way_phase"]:
 		result.set(field, get(field))
 	result.apply_choices(choices, origin_km)
+	return result
+
+
+## Grid cells (CELL_M) with the junctions in them and the stretches of way
+## through them: {nodes: cell -> [node], ways: cell -> [[way, a, b]]}.
+func lookup() -> Dictionary:
+	if not _lookup.is_empty():
+		return _lookup
+	var nodes: Dictionary = {}
+	for node in range(node_points.size()):
+		var cell := Vector2i((node_points[node] / CELL_M).floor())
+		if not nodes.has(cell):
+			nodes[cell] = []
+		nodes[cell].append(node)
+	var ways: Dictionary = {}
+	for way in range(way_tracks.size()):
+		var points: PackedVector2Array = way_tracks[way][0].points
+		for index in range(1, points.size()):
+			for cell in cells_along(points[index - 1], points[index], 10.0):
+				if not ways.has(cell):
+					ways[cell] = []
+				ways[cell].append([way, points[index - 1], points[index]])
+	_lookup = {"nodes": nodes, "ways": ways} # set when done: workers share lanes
+	return _lookup
+
+
+static func cells_along(a: Vector2, b: Vector2, reach: float) -> Array:
+	var result: Array = []
+	var box := Rect2(a, Vector2.ZERO).expand(b).grow(reach)
+	for x in range(floori(box.position.x / CELL_M), floori(box.end.x / CELL_M) + 1):
+		for y in range(floori(box.position.y / CELL_M), floori(box.end.y / CELL_M) + 1):
+			result.append(Vector2i(x, y))
 	return result
 
 
@@ -340,8 +378,10 @@ static func _gap_wait(traffic: float, gap: float) -> float:
 ## The ways whose cars a way has to let by at its end.
 func rivals(way: int) -> PackedInt32Array:
 	if _rivals.is_empty():
+		var found: Array[PackedInt32Array] = []
 		for other in range(way_from.size()):
-			_rivals.append(_find_rivals(other))
+			found.append(_find_rivals(other))
+		_rivals = found # set when done: workers share lanes
 	return _rivals[way]
 
 
@@ -524,6 +564,7 @@ func curve(from: Track, to: Track) -> Track:
 	result.way = to.way
 	result.lane = to.lane
 	result.target = to
+	result.source = from
 	result.bend = leaving.angle_to(entering)
 	var bend: float = absf(result.bend)
 	if bend > 0.2:

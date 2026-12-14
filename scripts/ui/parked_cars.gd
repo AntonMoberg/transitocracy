@@ -6,10 +6,13 @@ extends Node3D
 ## park off the street, workers and shoppers at the kerb while it has room; cars
 ## in garages and yards are not drawn.
 ##
+## Where a bus or tram cuts a corner nobody parks, and the kerb is red.
+##
 ## One MultiMesh per neighborhood holds all its bays in a fixed random order;
 ## showing the first so many of them parks that many cars.
 
 const TrafficLayer = preload("res://scripts/ui/traffic_layer.gd")
+const TransitFleet = preload("res://scripts/ui/transit_fleet.gd")
 const TransitNetwork = preload("res://scripts/simulation/transit_network.gd")
 const Section = preload("res://scripts/simulation/street_cross_section.gd")
 
@@ -22,10 +25,15 @@ const KERB_SHARE := 0.35
 const BUILDING_CELL_KM := 0.04
 const BUS_CLEAR_KM := 0.0095 # a bus bay takes the stalls it covers
 const TRAM_CLEAR_KM := 0.0165
+## A parked car: half its length and width, askew as they stand.
+const CAR_HALF := Vector2(2.75, 1.05)
+const CORNER_MARGIN_M := 0.3
+const SWEEP_CELL_M := 16.0
 const SHADOWS_WITHIN_M := 700.0
 const CHECK_MSEC := 500
 
 var streets_key := 0
+var no_parking: Array = [] # bays kept clear for turning vehicles (km, as the bays)
 var check_at := 0
 var thread: Thread
 var lots: Dictionary = {} # neighborhood id -> MultiMeshInstance3D
@@ -47,8 +55,9 @@ func _exit_tree() -> void:
 		thread = null
 
 
-## Lay out the bays again (on a worker) when streets, buildings or stops change.
-func sync(region, city_id: int, source: Dictionary, origin_km: Vector2) -> void:
+## Lay out the bays again (on a worker) when streets, buildings, stops or
+## lines change. `ways`: those of buses and trams (TransitFleet.paths).
+func sync(region, city_id: int, source: Dictionary, origin_km: Vector2, ways: Array = []) -> void:
 	if thread != null:
 		if thread.is_alive():
 			return
@@ -57,7 +66,7 @@ func sync(region, city_id: int, source: Dictionary, origin_km: Vector2) -> void:
 	if Time.get_ticks_msec() < check_at:
 		return
 	check_at = Time.get_ticks_msec() + CHECK_MSEC
-	var parts: Array = [city_id, source.epoch, source.parking_bays.size(), region.transit_revision, region.transit_stops.size(), region.transit_lines.size()]
+	var parts: Array = [city_id, source.epoch, source.parking_bays.size(), region.transit_revision, region.transit_stops.size(), region.transit_lines.size(), ways]
 	for id in region.cities[city_id]["neighborhood_ids"]:
 		parts.append(region.neighborhoods[id].building_geometry_revision)
 		parts.append(region.neighborhoods[id].buildings.size())
@@ -66,7 +75,7 @@ func sync(region, city_id: int, source: Dictionary, origin_km: Vector2) -> void:
 		return
 	streets_key = key
 	thread = Thread.new()
-	thread.start(_lay_out.bind(source.parking_bays, _districts(region, city_id), _buildings(region, city_id), _stops(region, city_id), origin_km), Thread.PRIORITY_LOW)
+	thread.start(_lay_out.bind(source.parking_bays, _districts(region, city_id), _buildings(region, city_id), _stops(region, city_id), origin_km, ways), Thread.PRIORITY_LOW)
 
 
 static func _districts(region, city_id: int) -> Array:
@@ -111,7 +120,17 @@ static func _stops(region, city_id: int) -> Array:
 
 
 ## Worker: every usable bay by neighborhood, as MultiMesh buffers.
-static func _lay_out(bays: Array, districts: Array, buildings: Dictionary, stops: Array, origin_km: Vector2) -> Dictionary:
+static func _lay_out(bays: Array, districts: Array, buildings: Dictionary, stops: Array, origin_km: Vector2, ways: Array) -> Dictionary:
+	var cleared: Array = []
+	var sweeps: Dictionary = {} # cell -> pieces
+	for piece in TransitFleet.corners(ways, CORNER_MARGIN_M):
+		var box := Rect2(piece[0], Vector2.ZERO)
+		for point in piece:
+			box = box.expand(point)
+		box = box.grow(CAR_HALF.x)
+		for x in range(floori(box.position.x / SWEEP_CELL_M), floori(box.end.x / SWEEP_CELL_M) + 1):
+			for y in range(floori(box.position.y / SWEEP_CELL_M), floori(box.end.y / SWEEP_CELL_M) + 1):
+				sweeps.get_or_add(Vector2i(x, y), []).append(piece)
 	var by_district: Dictionary = {}
 	var reach := Rect2()
 	for district in districts:
@@ -120,6 +139,11 @@ static func _lay_out(bays: Array, districts: Array, buildings: Dictionary, stops
 	for bay in bays:
 		var at := Vector2(bay.x, bay.y)
 		if not reach.has_point(at):
+			continue
+		var here: Vector2 = (at - origin_km) * 1000.0
+		var car: PackedVector2Array = _rectangle(here, Vector2(bay.z, bay.w), CAR_HALF)
+		if sweeps.get(Vector2i((here / SWEEP_CELL_M).floor()), []).any(func(piece: PackedVector2Array) -> bool: return not Geometry2D.intersect_polygons(piece, car).is_empty()):
+			cleared.append(bay)
 			continue
 		var cell := Vector2i((at / BUILDING_CELL_KM).floor())
 		var built := false
@@ -142,7 +166,7 @@ static func _lay_out(bays: Array, districts: Array, buildings: Dictionary, stops
 				home = district[0]
 		if home >= 0:
 			by_district[home].append(bay)
-	var result: Dictionary = {}
+	var result: Dictionary = {"cleared": cleared}
 	for id in by_district:
 		var rng := RandomNumberGenerator.new()
 		var own: Array = by_district[id]
@@ -168,6 +192,12 @@ static func _lay_out(bays: Array, districts: Array, buildings: Dictionary, stops
 	return result
 
 
+static func _rectangle(at: Vector2, along: Vector2, half: Vector2) -> PackedVector2Array:
+	var a: Vector2 = along * half.x
+	var b: Vector2 = Vector2(-along.y, along.x) * half.y
+	return PackedVector2Array([at - a - b, at + a - b, at + a + b, at - a + b])
+
+
 ## A number for a place, unlike those of the places next to it.
 static func _scramble(x: int, y: int) -> int:
 	var value: int = (x * 73856093) ^ (y * 19349663)
@@ -181,6 +211,8 @@ func _show(laid_out: Dictionary) -> void:
 		lot.queue_free()
 	lots.clear()
 	var mesh: ArrayMesh = TrafficLayer.car_mesh()
+	no_parking = laid_out.cleared
+	laid_out.erase("cleared")
 	for id in laid_out:
 		var lot := MultiMeshInstance3D.new()
 		lot.multimesh = MultiMesh.new()
