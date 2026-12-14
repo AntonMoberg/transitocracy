@@ -43,6 +43,12 @@ func _run() -> void:
 	tool.click(at + Vector2(0.003, 0.002))
 	_check(tool.selected_km.distance_to(at) < 0.001, "a click near a junction selects it")
 	_check(tool.buttons[Junctions.STOP].button_pressed and tool.automatic.disabled and not tool.swap.disabled, "the panel shows what controls it now")
+	main.playing = true # traffic to wait for
+	while view.cars_node.node_wait(node) < 0.0 and Time.get_ticks_msec() < deadline:
+		await process_frame
+	main.playing = false
+	await _frames(2)
+	_check(tool.status.text.contains("average wait"), "the panel tells how long cars wait")
 	print("Selected: %s" % tool.status.text)
 
 	tool.swap.pressed.emit()

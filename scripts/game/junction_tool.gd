@@ -145,7 +145,8 @@ func swap_priority() -> void:
 func _refresh() -> void:
 	var lanes = _lanes()
 	var node: int = _node_at(selected_km, Junctions.MATCH_KM)
-	var key: int = hash([lanes.get_instance_id() if lanes != null else 0, lanes.revision if lanes != null else 0, node])
+	var wait: int = roundi(host.city_view.cars_node.node_wait(node)) if node >= 0 else -1
+	var key: int = hash([lanes.get_instance_id() if lanes != null else 0, lanes.revision if lanes != null else 0, node, wait])
 	if key == shown_key:
 		return
 	shown_key = key
@@ -167,6 +168,8 @@ func _refresh() -> void:
 		var text: String = "%s  •  %s" % [names[lanes.node_control[node]], "chosen by you" if lanes.node_chosen[node] == 1 else "automatic"]
 		if not swap.disabled:
 			text += "  •  %s goes first" % _compass(lanes.node_main[node])
+		if wait >= 0:
+			text += "  •  average wait now %d s" % wait
 		status.text = text
 
 

@@ -7,11 +7,11 @@ const FREE_SPEEDS_KMH = {RoadLinkData.HIGHWAY: 90.0, RoadLinkData.ARTERIAL: 50.0
 const CAPACITY_PER_LANE = {RoadLinkData.HIGHWAY: 1800.0, RoadLinkData.ARTERIAL: 900.0, RoadLinkData.COLLECTOR: 600.0, RoadLinkData.LOCAL: 300.0}
 
 
-## Average speeds within a town, stops at junctions included.
+## Speeds within a town between junctions; waits at those are JunctionDelays'.
 const TOWN_SPEEDS_KMH = {RoadLinkData.ARTERIAL: 35.0, RoadLinkData.COLLECTOR: 28.0}
 
 
-## A road's speed without queues: slower where both its ends lie in one town.
+## A road's speed without queues or stops: slower where both its ends lie in one town.
 static func link_speed_kmh(region, link) -> float:
 	if link.from_node_id < 0 or link.to_node_id < 0 or maxi(link.from_node_id, link.to_node_id) >= region.road_nodes.size():
 		return free_speed_kmh(link.road_class)
@@ -31,8 +31,18 @@ static func capacity_per_lane(road_class: String) -> float:
 
 # Costs stay per link: one (forward, reverse) minute pair for each whole road.
 # Sub-edge fractions of junction chains scale these inside the tree search,
-# so congestion-weighted cost arrays keep working unchanged.
+# so congestion-weighted cost arrays keep working unchanged. Waits at signs and
+# lights are in, as long as they are in usual traffic.
 static func free_flow_costs(region) -> PackedVector2Array:
+	var costs: PackedVector2Array = driving_costs(region)
+	var waits: PackedVector2Array = load("res://scripts/simulation/junction_delays.gd").usual(region)
+	for index in range(costs.size()):
+		costs[index] += waits[index]
+	return costs
+
+
+## Minutes to drive each link without a stop.
+static func driving_costs(region) -> PackedVector2Array:
 	var costs := PackedVector2Array()
 	for link in region.road_links:
 		var minutes: float = link.length_km * 60.0 / link_speed_kmh(region, link)

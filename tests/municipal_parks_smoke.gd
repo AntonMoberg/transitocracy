@@ -14,6 +14,7 @@ func _initialize() -> void:
 	var city=Jurisdiction.new()
 	city.id=0; city.kind="City"; city.name="Test city"; city.treasury=100000000
 	region.jurisdictions.append(city); region.city_jurisdiction_ids.append(0)
+	region.cities.append({"id": 0, "name": "Test city", "center_km": Vector2(.25, .05), "neighborhood_ids": [0]})
 	var n=Neighborhood.new()
 	n.zone_shares={"Residential":100,"Commercial":0,"Office":0,"Mixed":0,"Industry":0}
 	n.zone_density={"Residential":0,"Commercial":0,"Office":0,"Mixed":0,"Industry":0}

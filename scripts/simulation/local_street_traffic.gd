@@ -3,7 +3,12 @@ extends RefCounted
 const Paths = preload("res://scripts/simulation/street_paths.gd")
 const Roads = preload("res://scripts/simulation/road_link_data.gd")
 const RoadGraph = preload("res://scripts/simulation/road_graph.gd")
+const JunctionDelays = preload("res://scripts/simulation/junction_delays.gd")
 const RegionGenerator = preload("res://scripts/simulation/region_generator.gd")
+
+## Cars for each trip by anyone: four in five are driven, about one and a half to
+## a car, with the vans on top (see ModeChoice).
+const CARS_PER_TRIP := 0.65
 
 
 static func prepare(region, state, previous_state = null, unix_seconds: int = -1) -> void:
@@ -19,7 +24,8 @@ static func prepare(region, state, previous_state = null, unix_seconds: int = -1
 		var portals := PackedInt32Array()
 		for local_id in plan.core_node_ids:
 			portals.append(local_id)
-		var signature: int = hash([layout.get_instance_id(), plan.completed_phase, portals, plan.installed_multiplier, neighborhood.zone_shares, neighborhood.zone_density])
+		var waits: PackedFloat32Array = JunctionDelays.local(region, neighborhood.id)
+		var signature: int = hash([layout.get_instance_id(), plan.completed_phase, portals, plan.installed_multiplier, neighborhood.zone_shares, neighborhood.zone_density, waits])
 		var count: int = layout.edges.size()
 		var queues := PackedVector2Array()
 		if not old.is_empty() and old["queues"].size() == count:
@@ -40,7 +46,7 @@ static func prepare(region, state, previous_state = null, unix_seconds: int = -1
 		served.resize(count)
 		for edge_id in range(count):
 			enabled[edge_id] = 1 if layout.phases[edge_id] <= plan.completed_phase and not layout.closed_edges.has(edge_id) else 0
-			costs.append(layout.lengths[edge_id] * 60.0 / RoadGraph.free_speed_kmh(layout.classes[edge_id]))
+			costs.append(layout.lengths[edge_id] * 60.0 / RoadGraph.free_speed_kmh(layout.classes[edge_id]) + (waits[edge_id] if edge_id < waits.size() else 0.0))
 		var adjacency: Array = Paths.adjacency(layout.nodes.size(), layout.edges, enabled)
 		var tree_result: Dictionary = Paths.tree(adjacency, costs, portals)
 		var record: Dictionary = {"queues": queues, "served": served, "tree": tree_result, "hour": -1, "entered": float(old.get("entered", 0.0)), "discharged": float(old.get("discharged", 0.0)), "wait_minutes": float(old.get("wait_minutes", 0.0)), "queued": float(old.get("queued", 0.0))}
@@ -128,8 +134,8 @@ static func _load_hour(neighborhood, profile, record: Dictionary, hour: int) -> 
 	var home_rates := Vector2.ZERO
 	var job_rates := Vector2.ZERO
 	for destination_id in range(profile.hourly_od[hour].size()):
-		outward += profile.hourly_od[hour][neighborhood.id][destination_id] * 0.5
-		inward += profile.hourly_od[hour][destination_id][neighborhood.id] * 0.5
+		outward += profile.hourly_od[hour][neighborhood.id][destination_id] * CARS_PER_TRIP
+		inward += profile.hourly_od[hour][destination_id][neighborhood.id] * CARS_PER_TRIP
 	home_rates = Vector2(outward, inward) * 0.5
 	job_rates = home_rates
 	record["out_rate"] = outward

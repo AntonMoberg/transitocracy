@@ -4,8 +4,10 @@ extends RefCounted
 ## A multinomial logit over generalized minutes (time plus money at a value of time).
 ## There is no transit until the player builds it: riders come only from drawn
 ## lines (TransitNetwork) that serve both ends of a trip. Calibrated to a
-## car-dependent town: without transit about three in four trips are driven and
+## car-dependent town: without transit about four in five trips are driven and
 ## the rest walked or cycled; a good line takes about a fifth of the trips it serves.
+## Driving takes what the road network says (car_minutes), waits at signs and
+## lights included.
 
 const CAR = 0
 const TRANSIT = 1
@@ -15,12 +17,20 @@ const MODE_NAMES = ["Car", "Transit", "Walk/bike"]
 const VALUE_OF_TIME_PER_MINUTE = 0.30 # dollars
 const SENSITIVITY = 0.035 # utility per generalized minute
 const TRANSIT_CONSTANT = -0.3
-const ACTIVE_CONSTANT = -1.2
+const ACTIVE_CONSTANT = -1.6
 
 ## Effective speed over straight-line distance, including detours and traffic.
 const CAR_SPEED_KMH = 30.0
 const CAR_TERMINAL_MINUTES = 4.0 # getting to the car, parking and walking to the door
+const PARKING_MINUTES = 3.0 # on top of network times: to the car, parking, to the door
 const CAR_COST_PER_KM = 0.15
+
+## People in a car, by what the trip is for.
+const PER_CAR_WORK = 1.2
+const PER_CAR_SHOPPING = 1.5
+const PER_CAR_SOCIAL = 1.8
+## Cars on the road for each one a resident drives: delivery vans, trades, trucks.
+const WITH_VANS = 1.2
 
 const TRANSIT_FARE = 2.5
 
@@ -30,18 +40,26 @@ const BIKE_SETUP_MINUTES = 3.0
 const ACTIVE_FATIGUE_KM = 15.7
 
 
+## Door-to-door minutes by car over the roads as they are, or -1 if unknown.
+static func car_minutes(region, origin: int, destination: int) -> float:
+	if origin == destination or origin >= region.travel_times.size() or destination >= region.travel_times[origin].size():
+		return -1.0
+	var minutes: float = region.travel_times[origin][destination]
+	return minutes + PARKING_MINUTES if minutes < 100000.0 else -1.0
+
+
 ## Door-to-door minutes per mode (car, transit, active). Pass network car minutes
 ## when known; otherwise a straight-line estimate is used. line_minutes is the
 ## time by the best drawn line (INF: none).
-static func mode_minutes(distance_km: float, car_minutes: float = -1.0, line_minutes: float = INF) -> Vector3:
-	var car: float = car_minutes if car_minutes > 0.0 else CAR_TERMINAL_MINUTES + distance_km / CAR_SPEED_KMH * 60.0
+static func mode_minutes(distance_km: float, by_car: float = -1.0, line_minutes: float = INF) -> Vector3:
+	var car: float = by_car if by_car > 0.0 else CAR_TERMINAL_MINUTES + distance_km / CAR_SPEED_KMH * 60.0
 	var active: float = minf(distance_km / WALK_SPEED_KMH * 60.0, BIKE_SETUP_MINUTES + distance_km / BIKE_SPEED_KMH * 60.0)
 	return Vector3(car, line_minutes, active)
 
 
 ## Share of trips by car, transit and walk/bike; components sum to 1.
-static func shares(distance_km: float, parking_fee: float = 0.0, line_minutes: float = INF, car_minutes: float = -1.0) -> Vector3:
-	var minutes: Vector3 = mode_minutes(distance_km, car_minutes, line_minutes)
+static func shares(distance_km: float, parking_fee: float = 0.0, line_minutes: float = INF, by_car: float = -1.0) -> Vector3:
+	var minutes: Vector3 = mode_minutes(distance_km, by_car, line_minutes)
 	var car_cost: float = minutes.x + (CAR_COST_PER_KM * distance_km + maxf(0.0, parking_fee)) / VALUE_OF_TIME_PER_MINUTE
 	var transit_cost: float = minutes.y + TRANSIT_FARE / VALUE_OF_TIME_PER_MINUTE
 	var active_cost: float = minutes.z * (1.0 + distance_km / ACTIVE_FATIGUE_KM)
@@ -56,8 +74,8 @@ static func shares(distance_km: float, parking_fee: float = 0.0, line_minutes: f
 	return Vector3(car_weight, transit_weight, active_weight) / total
 
 
-static func car_share(distance_km: float, parking_fee: float = 0.0, line_minutes: float = INF) -> float:
-	return shares(distance_km, parking_fee, line_minutes).x
+static func car_share(distance_km: float, parking_fee: float = 0.0, line_minutes: float = INF, by_car: float = -1.0) -> float:
+	return shares(distance_km, parking_fee, line_minutes, by_car).x
 
 
 ## Parking charge a car pays when arriving in a neighborhood (district plus city fee).

@@ -69,6 +69,8 @@ static func _copy_region(source):
 	copy.transit_riders = source.transit_riders.duplicate()
 	if source.has_meta("city_peak_road_use"):
 		copy.set_meta("city_peak_road_use", source.get_meta("city_peak_road_use").duplicate())
+	if source.has_meta("junction_delays"):
+		copy.set_meta("junction_delays", source.get_meta("junction_delays")) # never edited
 	copy.cities = source.cities.duplicate(true)
 	for original in source.neighborhoods:
 		var n = NeighborhoodData.new()

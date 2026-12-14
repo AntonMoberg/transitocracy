@@ -323,7 +323,29 @@ func _spill_queues() -> void:
 ## Cars on a way: those driving along it or waiting their turn at its end,
 ## and its queue.
 func expected(way: int) -> float:
-	return minf(_storage(way), flow[way] / 3600.0 * (lanes.way_length[way] / lanes.way_speed[way] + lanes.delay(way)) + queue[way])
+	if flow[way] <= 0.0 and queue[way] <= 0.0:
+		return 0.0
+	var seconds: float = lanes.way_length[way] / lanes.way_speed[way] + _wait(way)
+	return minf(_storage(way), flow[way] / 3600.0 * seconds + queue[way])
+
+
+## Seconds the cars through a junction wait there on average, in the traffic of
+## the moment; -1 without any.
+func node_wait(node: int) -> float:
+	var cars := 0.0
+	var seconds := 0.0
+	for way in lanes.node_in[node]:
+		cars += flow[way]
+		seconds += flow[way] * _wait(way)
+	return seconds / cars if cars > 0.0 else -1.0
+
+
+## Seconds a car waits at the end of a way.
+func _wait(way: int) -> float:
+	var traffic := 0.0
+	for rival in lanes.rivals(way):
+		traffic += flow[rival]
+	return Lanes.wait_seconds(lanes.way_control[way], lanes.way_phase[way], traffic)
 
 
 func expected_total() -> float:
@@ -577,6 +599,8 @@ func _drive(delta: float) -> void:
 						ahead = minf(ahead, maxf(s, stop))
 						if speed < 0.5 and stop - s < 1.5 and car_halted[id] < 0.0:
 							car_halted[id] = now
+			else:
+				car_go[id] = 0 # a car that pulled out in front goes first; look again
 			if ahead < INF:
 				wanted = minf(wanted, sqrt(2.0 * BRAKING * 0.7 * maxf(0.0, ahead - s)))
 			speed = minf(wanted, speed + ACCELERATION * delta) if wanted > speed else maxf(wanted, speed - BRAKING * 2.0 * delta)

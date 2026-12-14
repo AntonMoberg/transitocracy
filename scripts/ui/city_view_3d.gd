@@ -1650,7 +1650,8 @@ func _prism(batch: Batch, footprint: PackedVector2Array, height: float, color: C
 ## (msec ticks), so a large district spreads over frames. True when done.
 func _build_details(neighborhood_id: int, deadline: int) -> bool:
 	var chunk: Dictionary = chunks.get(neighborhood_id, {})
-	if chunk.is_empty() or not is_instance_valid(chunk.node):
+	# The district may be gone: undoing its placement removes it.
+	if chunk.is_empty() or not is_instance_valid(chunk.node) or neighborhood_id >= host.region.neighborhoods.size():
 		detail_jobs.erase(neighborhood_id)
 		return true
 	var neighborhood = host.region.neighborhoods[neighborhood_id]

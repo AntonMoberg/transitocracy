@@ -30,6 +30,8 @@ const GREEN := [16.0, 11.0]
 const YELLOW := 3.0
 const ALL_RED := 1.5
 const CYCLE := 36.0
+const MAX_WAIT := 90.0 # seconds; beyond that cars queue (MultiScaleTraffic)
+const ALL_STOP_FLOW := 1400.0 # cars an hour an all-way stop gets through, all together
 
 
 ## A line cars follow: a lane of a way, or a curve through a junction.
@@ -95,6 +97,7 @@ var way_phase := PackedByteArray() # traffic lights: 0 the main road, 1 across i
 var way_stop := PackedFloat32Array() # where waiting cars stand, before the lane's end
 var way_line: Array = [] # its painted line (StreetDetailGeometry's stop_lines), or {}
 var _conflicts: Dictionary = {}
+var _rivals: Array[PackedInt32Array] = [] # way -> rivals, until controls change
 var _curves: Dictionary = {}
 
 
@@ -124,14 +127,15 @@ static func collect(region, city_id: int, reach: Rect2) -> Array:
 
 
 ## `busy`: JunctionTypes.busy_cells of the city.
-static func build(streets: Array, origin_km: Vector2, busy: Dictionary = {}):
+## `driven` false: only the junctions and who goes first there (JunctionDelays).
+static func build(streets: Array, origin_km: Vector2, busy: Dictionary = {}, driven: bool = true):
 	var result = new()
-	result._build(streets, origin_km)
+	result._build(streets, origin_km, driven)
 	result._set_controls(busy, origin_km)
 	return result
 
 
-func _build(streets: Array, origin_km: Vector2) -> void:
+func _build(streets: Array, origin_km: Vector2, driven: bool) -> void:
 	var kept: Array = []
 	for street in streets:
 		var line := PackedVector2Array()
@@ -158,7 +162,8 @@ func _build(streets: Array, origin_km: Vector2) -> void:
 		for index in range(1, cuts.size()):
 			_add_street(street, _cut(street.line, cuts[index - 1], cuts[index]), index - 1, lookup)
 	for way in range(way_from.size()):
-		_lay_tracks(way)
+		if driven:
+			_lay_tracks(way)
 
 
 # --- Who goes first ---------------------------------------------------------------
@@ -200,6 +205,7 @@ func _set_controls(busy: Dictionary, origin_km: Vector2) -> void:
 ## junction_controls). Cars already on their way in carry on.
 func apply_choices(choices: Array, origin_km: Vector2) -> void:
 	revision += 1
+	_rivals.clear()
 	way_control.fill(FREE)
 	for node in range(node_points.size()):
 		var control: String = node_automatic[node]
@@ -212,6 +218,16 @@ func apply_choices(choices: Array, origin_km: Vector2) -> void:
 					main = choice.main
 					node_chosen[node] = 1
 		_control_node(node, control, node_arms[node], main)
+
+
+## The same streets under other choices; these lanes stay as they are. Only the
+## junctions and who goes first there: no lanes to drive in.
+func controlled(choices: Array, origin_km: Vector2):
+	var result = get_script().new()
+	for field in ["node_points", "node_out", "node_in", "way_from", "way_to", "way_class", "way_length", "way_source", "sources", "node_automatic", "node_arms", "node_control", "node_main", "node_chosen", "node_offset", "way_control", "way_phase"]:
+		result.set(field, get(field))
+	result.apply_choices(choices, origin_km)
+	return result
 
 
 ## The junction nearest to a point (metres), within `reach`, that can have signs
@@ -302,16 +318,41 @@ func light(way: int, time: float) -> int:
 	return 1 if at < GREEN[way_phase[way]] + YELLOW else 0
 
 
-## Seconds an average car loses at the end of a way.
-func delay(way: int) -> float:
-	match way_control[way]:
+## Seconds an average car loses at the end of a way, with `traffic` cars an hour
+## coming along the ways it has to let by (`rivals`).
+static func wait_seconds(control: int, phase: int, traffic: float) -> float:
+	match control:
 		LIGHT:
-			var red: float = CYCLE - GREEN[way_phase[way]]
+			var red: float = CYCLE - GREEN[phase]
 			return red * red / (2.0 * CYCLE) + 3.0
-		HALT: return 7.0
-		HALT_ALL: return 7.0
-		GIVE_WAY: return 3.0
+		HALT: return minf(MAX_WAIT, 5.0 + _gap_wait(traffic, 6.0))
+		GIVE_WAY: return minf(MAX_WAIT, 2.0 + _gap_wait(traffic, 5.0))
+		HALT_ALL: return minf(MAX_WAIT, 5.0 + 2.0 / maxf(0.02, 1.0 - traffic / ALL_STOP_FLOW))
 	return 0.0
+
+
+## Seconds until a gap of `gap` seconds in randomly spaced traffic.
+static func _gap_wait(traffic: float, gap: float) -> float:
+	var rate: float = minf(traffic, 3600.0) / 3600.0
+	return 0.0 if rate < 0.0001 else (exp(rate * gap) - 1.0) / rate - gap
+
+
+## The ways whose cars a way has to let by at its end.
+func rivals(way: int) -> PackedInt32Array:
+	if _rivals.is_empty():
+		for other in range(way_from.size()):
+			_rivals.append(_find_rivals(other))
+	return _rivals[way]
+
+
+func _find_rivals(way: int) -> PackedInt32Array:
+	var result := PackedInt32Array()
+	if way_control[way] == FREE or way_control[way] == LIGHT:
+		return result
+	for other in node_in[way_to[way]]:
+		if other != way and (way_control[way] == HALT_ALL or way_control[other] == FREE):
+			result.append(other)
+	return result
 
 
 ## Cars wait at the painted lines (StreetDetailGeometry's stop_lines, km).
