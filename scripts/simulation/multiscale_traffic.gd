@@ -85,17 +85,9 @@ static func new_day(region, flow_profile, unix_seconds: int, previous_state = nu
 	return state
 
 
+## Also when the player changes how a junction is controlled.
 static func _prepare_junctions(region, state) -> void:
-	state.junction_capacity_hr.resize(region.road_nodes.size())
-	for link in region.road_links:
-		var capacity: float = RoadGraph.capacity_per_lane(link.road_class) * link.lanes_per_direction
-		state.junction_capacity_hr[link.from_node_id] += capacity
-		state.junction_capacity_hr[link.to_node_id] += capacity
-	# Each junction's automatic control (G6) keeps a share of that capacity.
-	var classes: Array = JunctionTypes.approaches(region)
-	for node_index in range(region.road_nodes.size()):
-		var control: String = JunctionTypes.classify(region.road_nodes[node_index], classes[node_index])
-		state.junction_capacity_hr[node_index] *= float(JunctionTypes.CAPACITY_SHARE[control])
+	state.junction_capacity_hr = JunctionTypes.capacities(region)
 
 
 static func _new_profile(region, state):

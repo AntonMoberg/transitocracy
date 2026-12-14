@@ -24,16 +24,14 @@ func _run() -> void:
 	var city: int = region.start_city_id
 	# Junction types.
 	var counts: Dictionary = {}
-	var classes: Array = Junctions.approaches(region)
-	for index in range(region.road_nodes.size()):
-		var control: String = Junctions.classify(region.road_nodes[index], classes[index])
+	for control in Junctions.all(region):
 		counts[control] = int(counts.get(control, 0)) + 1
 	print("Junctions: %s" % str(counts))
-	for control in [Junctions.PRIORITY, Junctions.STOP]:
+	for control in [Junctions.ALL_STOP, Junctions.STOP]:
 		if int(counts.get(control, 0)) == 0:
 			errors.append("No %s junctions in the region" % control)
-	if int(counts.get(Junctions.SIGNALS, 0)) + int(counts.get(Junctions.ROUNDABOUT, 0)) == 0:
-		errors.append("No arterial crossing got signals or a roundabout")
+	if int(counts.get(Junctions.SIGNALS, 0)) == 0:
+		errors.append("No arterial crossing got signals")
 	# Patterns: the sites the town would grow next.
 	InfillTest.frame_open_land(region, city, 0, 2.2)
 	var sites: Array = Planner.proposals(region, [city])

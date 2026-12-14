@@ -13,11 +13,23 @@ extends RefCounted
 const Roads = preload("res://scripts/simulation/road_link_data.gd")
 const Section = preload("res://scripts/simulation/street_cross_section.gd")
 const RoadGraph = preload("res://scripts/simulation/road_graph.gd")
+const Junctions = preload("res://scripts/simulation/junction_types.gd")
 
 const MERGE_M := 2.5 # street ends this close are one junction
 const TEE_M := 2.0 # an end this close to another street's line joins it there
 const MIN_STREET_M := 6.0
 const CELL_M := 60.0
+const STOP_BACK_M := 7.5 # a waiting car's centre is this far before its lane's end: clear of the crosswalk
+const CAR_FRONT_M := 2.8 # from a waiting car's centre to the stop line
+const CLEARANCE_M := 2.3 # paths closer than this cross
+
+## What a way meets at its far end.
+enum {FREE, GIVE_WAY, HALT, HALT_ALL, LIGHT}
+## Traffic light timing in seconds: green for the main road and the side road.
+const GREEN := [16.0, 11.0]
+const YELLOW := 3.0
+const ALL_RED := 1.5
+const CYCLE := 36.0
 
 
 ## A line cars follow: a lane of a way, or a curve through a junction.
@@ -32,6 +44,7 @@ class Track:
 	## whether cars fade through (highway ramps are not part of the network).
 	var target: Track = null
 	var turn_speed := INF
+	var bend := 0.0 # radians, right turns positive
 	var ramp := false
 	## Car ids, the one furthest along first (kept by the traffic layer).
 	var cars: Array[int] = []
@@ -69,6 +82,19 @@ var way_source := PackedInt32Array()
 ## [1, neighborhood id, edge id]. A way takes direction `way % 2` of it.
 var sources: Array = []
 var curves: Array = []
+var node_curves: Array = [] # node -> the curves made there
+var node_control := PackedStringArray() # a JunctionTypes control
+var node_automatic := PackedStringArray() # what it would be without the player
+var node_arms: Array = [] # node -> its streets (_arms)
+var node_main := PackedVector2Array() # direction of the road that goes first
+var node_chosen := PackedByteArray() # 1: the player chose
+var revision := 0 # goes up when controls change
+var node_offset := PackedFloat32Array() # traffic lights: seconds ahead
+var way_control := PackedByteArray() # FREE, GIVE_WAY...
+var way_phase := PackedByteArray() # traffic lights: 0 the main road, 1 across it
+var way_stop := PackedFloat32Array() # where waiting cars stand, before the lane's end
+var way_line: Array = [] # its painted line (StreetDetailGeometry's stop_lines), or {}
+var _conflicts: Dictionary = {}
 var _curves: Dictionary = {}
 
 
@@ -97,9 +123,11 @@ static func collect(region, city_id: int, reach: Rect2) -> Array:
 	return result
 
 
-static func build(streets: Array, origin_km: Vector2):
+## `busy`: JunctionTypes.busy_cells of the city.
+static func build(streets: Array, origin_km: Vector2, busy: Dictionary = {}):
 	var result = new()
 	result._build(streets, origin_km)
+	result._set_controls(busy, origin_km)
 	return result
 
 
@@ -131,6 +159,201 @@ func _build(streets: Array, origin_km: Vector2) -> void:
 			_add_street(street, _cut(street.line, cuts[index - 1], cuts[index]), index - 1, lookup)
 	for way in range(way_from.size()):
 		_lay_tracks(way)
+
+
+# --- Who goes first ---------------------------------------------------------------
+
+## Each junction's control and what it means for each way into it.
+func _set_controls(busy: Dictionary, origin_km: Vector2) -> void:
+	var nodes: int = node_points.size()
+	node_control.resize(nodes)
+	node_automatic.resize(nodes)
+	node_main.resize(nodes)
+	node_chosen.resize(nodes)
+	node_offset.resize(nodes)
+	way_control.resize(way_from.size())
+	way_phase.resize(way_from.size())
+	way_stop.resize(way_from.size())
+	way_stop.fill(STOP_BACK_M)
+	way_line.resize(way_from.size())
+	way_line.fill({})
+	var wanted: Array = []
+	var lit: Array = []
+	for node in range(nodes):
+		node_curves.append([])
+		var arms: Array = _arms(node)
+		node_arms.append(arms)
+		var classes: Array = arms.map(func(arm: Dictionary) -> String: return arm.class)
+		var control: String = Junctions.control(classes, Junctions.busy_at(busy, origin_km + node_points[node] * 0.001))
+		if control == Junctions.SIGNALS:
+			wanted.append([classes, node_points[node].length() * 0.001, node_points[node] * 0.001])
+			lit.append(node)
+			continue
+		node_automatic[node] = control
+	var kept: Array[bool] = Junctions.space_lights(wanted)
+	for index in range(lit.size()):
+		node_automatic[lit[index]] = Junctions.SIGNALS if kept[index] else Junctions.unlit(wanted[index][0])
+	apply_choices([], origin_km)
+
+
+## Control every junction automatically, or as the player chose (RegionData's
+## junction_controls). Cars already on their way in carry on.
+func apply_choices(choices: Array, origin_km: Vector2) -> void:
+	revision += 1
+	way_control.fill(FREE)
+	for node in range(node_points.size()):
+		var control: String = node_automatic[node]
+		var main := Vector2.ZERO
+		node_chosen[node] = 0
+		if control != Junctions.NONE:
+			for choice in choices:
+				if Junctions.CHOICES.has(choice.control) and ((choice.point - origin_km) * 1000.0).distance_to(node_points[node]) < Junctions.MATCH_KM * 1000.0:
+					control = choice.control
+					main = choice.main
+					node_chosen[node] = 1
+		_control_node(node, control, node_arms[node], main)
+
+
+## The junction nearest to a point (metres), within `reach`, that can have signs
+## or lights; -1 for none.
+func pick(point: Vector2, reach: float) -> int:
+	var best := -1
+	for node in range(node_points.size()):
+		var distance: float = node_points[node].distance_to(point)
+		if distance < reach and node_automatic[node] != Junctions.NONE:
+			best = node
+			reach = distance
+	return best
+
+
+## The direction of the road that now gives way at a crossing of two roads;
+## zero where there is no choice (a street ending at another).
+func side_direction(node: int) -> Vector2:
+	if node_arms[node].size() != 4:
+		return Vector2.ZERO
+	var best := Vector2.ZERO
+	for arm in node_arms[node]:
+		if best == Vector2.ZERO or absf(arm.direction.dot(node_main[node])) < absf(best.dot(node_main[node])):
+			best = arm.direction
+	return best
+
+
+## The streets meeting at a junction: their class, direction out and ways in.
+## Two streets on one line are one.
+func _arms(node: int) -> Array:
+	var result: Array = []
+	for way in node_out[node]:
+		var direction: Vector2 = way_tracks[way][0].heading_at_start()
+		var same: Dictionary = {}
+		for arm in result:
+			if arm.direction.dot(direction) > 0.96:
+				same = arm
+		if same.is_empty():
+			result.append({"class": way_class[way], "direction": direction, "length": way_length[way], "ways": [way ^ 1]})
+			continue
+		same.ways.append(way ^ 1)
+		if Junctions.RANK[way_class[way]] > Junctions.RANK[same.class]:
+			same.class = way_class[way]
+	return result
+
+
+## `wanted`: the direction of the road that goes first, or zero.
+func _control_node(node: int, control: String, arms: Array, wanted: Vector2 = Vector2.ZERO) -> void:
+	node_control[node] = control
+	node_main[node] = Vector2.ZERO
+	if control == Junctions.NONE:
+		return
+	# The main road: the two biggest streets, as straight on as can be; between
+	# equals the one with the longer blocks.
+	var main: Array = []
+	var best := -INF
+	for a in range(arms.size()):
+		for b in range(a + 1, arms.size()):
+			var ranks: int = Junctions.RANK[arms[a].class] + Junctions.RANK[arms[b].class]
+			var score: float = ranks * 4.0 - arms[a].direction.dot(arms[b].direction) * 3.0 + minf(1.0, (arms[a].length + arms[b].length) / 500.0)
+			if wanted != Vector2.ZERO:
+				score = absf(arms[a].direction.dot(wanted)) + absf(arms[b].direction.dot(wanted)) - arms[a].direction.dot(arms[b].direction)
+			if score > best:
+				best = score
+				main = [a, b]
+	node_main[node] = arms[main[0]].direction
+	# A green wave along the streets.
+	node_offset[node] = fposmod(-(node_points[node].x + node_points[node].y) / 12.0, CYCLE)
+	for index in range(arms.size()):
+		var on_main: bool = main.has(index)
+		for way in arms[index].ways:
+			way_phase[way] = 0 if on_main else 1
+			match control:
+				Junctions.SIGNALS: way_control[way] = LIGHT
+				Junctions.ALL_STOP: way_control[way] = HALT_ALL
+				Junctions.STOP: way_control[way] = FREE if on_main else HALT
+				Junctions.YIELD: way_control[way] = FREE if on_main else GIVE_WAY
+
+
+## The light a way sees at `time`: 2 green, 1 yellow, 0 red.
+func light(way: int, time: float) -> int:
+	var at: float = fposmod(time + node_offset[way_to[way]], CYCLE)
+	if way_phase[way] == 1:
+		at -= GREEN[0] + YELLOW + ALL_RED
+	if at < 0.0:
+		return 0
+	if at < GREEN[way_phase[way]]:
+		return 2
+	return 1 if at < GREEN[way_phase[way]] + YELLOW else 0
+
+
+## Seconds an average car loses at the end of a way.
+func delay(way: int) -> float:
+	match way_control[way]:
+		LIGHT:
+			var red: float = CYCLE - GREEN[way_phase[way]]
+			return red * red / (2.0 * CYCLE) + 3.0
+		HALT: return 7.0
+		HALT_ALL: return 7.0
+		GIVE_WAY: return 3.0
+	return 0.0
+
+
+## Cars wait at the painted lines (StreetDetailGeometry's stop_lines, km).
+func place_lines(lines: Array, origin_km: Vector2) -> void:
+	var cells: Dictionary = {}
+	for line in lines:
+		var cell := Vector2i(((line.node - origin_km) * 1000.0 / 10.0).floor())
+		if not cells.has(cell):
+			cells[cell] = []
+		cells[cell].append(line)
+	for way in range(way_from.size()):
+		way_line[way] = {}
+		way_stop[way] = STOP_BACK_M
+		if node_control[way_to[way]] == Junctions.NONE:
+			continue
+		var node: Vector2 = node_points[way_to[way]]
+		var track: Track = way_tracks[way][0]
+		var heading: Vector2 = track.heading_at_end()
+		var cell := Vector2i((node / 10.0).floor())
+		for dx in range(-1, 2):
+			for dy in range(-1, 2):
+				for line in cells.get(cell + Vector2i(dx, dy), []):
+					if line.direction.dot(heading) < -0.95 and ((line.node - origin_km) * 1000.0).distance_to(node) < MERGE_M + 0.6:
+						way_line[way] = line
+						# How far before the lane's end the line crosses it.
+						var back: float = (track.points[-1] - (line.point - origin_km) * 1000.0).dot(heading)
+						way_stop[way] = clampf(back + CAR_FRONT_M, 2.0, 25.0)
+
+
+## Whether cars on two ways through a junction would meet.
+func conflict(a: Track, b: Track) -> bool:
+	var key := Vector2i(mini(a.curve_id, b.curve_id), maxi(a.curve_id, b.curve_id))
+	if _conflicts.has(key):
+		return _conflicts[key]
+	var result := false
+	for i in range(1, a.points.size()):
+		for j in range(1, b.points.size()):
+			if not result:
+				var near: PackedVector2Array = Geometry2D.get_closest_points_between_segments(a.points[i - 1], a.points[i], b.points[j - 1], b.points[j])
+				result = near[0].distance_to(near[1]) < CLEARANCE_M
+	_conflicts[key] = result
+	return result
 
 
 ## Streets ending partway along another (not over or under it) join it there.
@@ -260,13 +483,15 @@ func curve(from: Track, to: Track) -> Track:
 	result.way = to.way
 	result.lane = to.lane
 	result.target = to
-	var bend: float = absf(leaving.angle_to(entering))
+	result.bend = leaving.angle_to(entering)
+	var bend: float = absf(result.bend)
 	if bend > 0.2:
 		# About 2.5 m/s2 sideways on the turn's radius.
 		result.turn_speed = clampf(sqrt(2.5 * result.length / bend), 2.5, 25.0)
 	result.ramp = (way_class[from.way] == Roads.HIGHWAY) != (way_class[to.way] == Roads.HIGHWAY)
 	result.curve_id = curves.size()
 	curves.append(result)
+	node_curves[way_to[from.way]].append(result)
 	_curves[key] = result
 	return result
 

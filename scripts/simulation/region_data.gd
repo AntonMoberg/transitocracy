@@ -54,6 +54,10 @@ var development_area_cache: Dictionary = {}
 var growth_policies: Array = []
 var next_growth_policy_id: int = 0
 var growth_policy_revision: int = 0
+## Junctions whose signs or lights the player chose: {point (km), control, main}.
+## See scripts/simulation/junction_types.gd. Replaced, never edited in place.
+var junction_controls: Array = []
+var junction_control_revision: int = 0
 ## Per city: "Joined" (the player's), "Discovered" (visible and simulated,
 ## locked) or "Hidden" (a site only). See scripts/world/city_unlocks.gd.
 var city_status: Array = []

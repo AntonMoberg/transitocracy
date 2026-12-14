@@ -26,6 +26,8 @@ const LocalTraffic = preload("res://scripts/simulation/local_street_traffic.gd")
 const TransitStreets = preload("res://scripts/simulation/transit_streets.gd")
 const TrafficLayer = preload("res://scripts/ui/traffic_layer.gd")
 const ParkedCars = preload("res://scripts/ui/parked_cars.gd")
+const JunctionSigns = preload("res://scripts/ui/junction_signs.gd")
+const Junctions = preload("res://scripts/simulation/junction_types.gd")
 const TRAFFIC_SHADER = """
 shader_type spatial;
 render_mode unshaded, cull_disabled;
@@ -88,6 +90,8 @@ var draft_key := 0
 var draft_node: Node3D
 var road_draft_key := 0
 var road_draft_node: Node3D
+var junction_marks_key := 0
+var junction_marks_node: Node3D # the Signs & lights tool's discs
 var info_key := -1
 var info_node: Node3D
 var flow_key := -1
@@ -107,6 +111,7 @@ var traffic_cursor := 0
 var traffic_next_msec := 0
 var cars_node # TrafficLayer: animated cars
 var parked_node # ParkedCars: cars in the kerbside bays
+var signs_node # JunctionSigns: signs, traffic lights and stop lines
 var street_key := ""
 var street_node: Node3D
 var street_thread: Thread
@@ -265,11 +270,12 @@ func clear() -> void:
 	pending.clear()
 	pending_details.clear()
 	detail_jobs.clear()
-	for node in [static_node, roads_node, transit_node, draft_node, road_draft_node, street_node, labels_node, info_node, flow_node, traffic_node, cars_node, parked_node]:
+	for node in [static_node, roads_node, transit_node, draft_node, road_draft_node, junction_marks_node, street_node, labels_node, info_node, flow_node, traffic_node, cars_node, parked_node, signs_node]:
 		if node != null:
 			node.queue_free()
 	cars_node = null
 	parked_node = null
+	signs_node = null
 	street_node = null
 	labels_node = null
 	street_key = ""
@@ -280,6 +286,7 @@ func clear() -> void:
 	transit_node = null
 	draft_node = null
 	road_draft_node = null
+	junction_marks_node = null
 	info_node = null
 	info_key = -1
 	flow_node = null
@@ -486,6 +493,7 @@ func _process(delta: float) -> void:
 		_replace("transit_node", _build_transit(host.region))
 	_sync_draft()
 	_sync_road_draft()
+	_sync_junction_marks()
 	if map != null and map.info_revision != info_key:
 		info_key = map.info_revision
 		_replace("info_node", _build_info(map.info_overlay))
@@ -1166,10 +1174,13 @@ func _build_info(overlay: Dictionary) -> Node3D:
 
 func _sync_cars(delta: float) -> void:
 	var region = host.region
-	if map == null or distance > TrafficLayer.SHOW_WITHIN_M:
+	# The Signs & lights tool picks junctions from the cars' lanes at any zoom.
+	if map == null or (distance > TrafficLayer.SHOW_WITHIN_M and not host.junction_tool.visible):
 		if cars_node != null and cars_node.visible:
 			cars_node.visible = false
 			cars_node.clear_cars()
+			if signs_node != null:
+				signs_node.visible = false
 		return
 	if cars_node == null:
 		cars_node = TrafficLayer.new()
@@ -1178,6 +1189,14 @@ func _sync_cars(delta: float) -> void:
 	cars_node.road_sample = map._road_sample
 	cars_node.local_districts = map.live_traffic_state.local_districts if map.live_traffic_state != null else {}
 	cars_node.sync_streets(region, city_id, city_bounds.grow(0.5), origin_km, hash([city_id, region.generation_seed, TransitStreets._revision(region)]))
+	var source: Dictionary = _detail_source()
+	if cars_node.lanes != null and not source.is_empty():
+		if signs_node == null:
+			signs_node = JunctionSigns.new()
+			world.add_child(signs_node)
+		signs_node.visible = true
+		signs_node.sync(cars_node.lanes, source, origin_km)
+		signs_node.show_lights(cars_node.now, distance)
 	cars_node.advance(delta if host.playing else 0.0)
 
 
@@ -1488,6 +1507,37 @@ func _sync_road_draft() -> void:
 			_disc(batch, ghost.cursor, 7.0 * scale, 1.6, Color("7fd0a8") if ghost.get("ok", false) else Color("e86a5f"))
 	_add_mesh(node, batch, "transit")
 	_replace("road_draft_node", node)
+
+
+## With the Signs & lights tool: a disc on each junction in the colour of its
+## control, ringed where the player chose it, and the selected one highlighted.
+func _sync_junction_marks() -> void:
+	var tool = host.junction_tool if host != null else null
+	var lanes = cars_node.lanes if cars_node != null else null
+	var on: bool = tool != null and tool.visible and lanes != null and cars_node.visible
+	var key: int = hash([lanes.get_instance_id(), lanes.revision, tool.selected_km, tool.hovered_km, snappedf(distance, distance * 0.1)]) if on else 0
+	if key == junction_marks_key:
+		return
+	junction_marks_key = key
+	var node := Node3D.new()
+	node.name = "JunctionMarks"
+	if on:
+		var batch := Batch.new()
+		var scale: float = clampf(distance / 260.0, 0.6, 4.0)
+		for index in range(lanes.node_points.size()):
+			if lanes.node_automatic[index] == Junctions.NONE:
+				continue
+			var at: Vector2 = origin_km + lanes.node_points[index] * 0.001
+			if at.distance_to(tool.selected_km) < Junctions.MATCH_KM:
+				_disc(batch, at, 7.5 * scale, 1.0, Color("26363c"))
+				_disc(batch, at, 6.3 * scale, 1.1, Color("ffd65c"))
+			elif at.distance_to(tool.hovered_km) < Junctions.MATCH_KM:
+				_disc(batch, at, 6.0 * scale, 1.0, Color.WHITE)
+			if lanes.node_chosen[index] == 1:
+				_disc(batch, at, 5.0 * scale, 1.2, Color("26363c"))
+			_disc(batch, at, 3.9 * scale, 1.3, tool.COLORS[lanes.node_control[index]])
+		_add_mesh(node, batch, "transit")
+	_replace("junction_marks_node", node)
 
 
 ## Short centre-line dashes along a path, every `spacing_m` metres.

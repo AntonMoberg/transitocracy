@@ -53,6 +53,8 @@ static func _copy_region(source):
 	copy.growth_policies = source.growth_policies.duplicate(true)
 	copy.next_growth_policy_id = source.next_growth_policy_id
 	copy.growth_policy_revision = source.growth_policy_revision
+	copy.junction_controls = source.junction_controls.duplicate(true)
+	copy.junction_control_revision = source.junction_control_revision
 	copy.city_status = source.city_status.duplicate()
 	copy.start_city_id = source.start_city_id
 	copy.inhabited_city_ids = source.inhabited_city_ids.duplicate()

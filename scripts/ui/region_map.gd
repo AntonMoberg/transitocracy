@@ -27,6 +27,8 @@ signal road_link_clicked(link_id: int, world_position: Vector2)
 signal road_empty_clicked(world_position: Vector2)
 signal road_draw_clicked(world_position: Vector2)
 signal road_cancel_requested
+signal junction_clicked(world_position: Vector2)
+signal junction_hovered(world_position: Vector2)
 signal jurisdiction_selected(jurisdiction_id: int)
 signal overlay_changed(layer: String, enabled: bool)
 ## Double-click on an area: the player wants to open it as a level.
@@ -674,6 +676,10 @@ func set_road_input_mode(mode: String, snap_enabled: bool) -> void:
 ## How far from the cursor the road tool joins roads and junctions.
 func road_snap_tolerance_km() -> float:
 	return 14.0 / maxf(0.001, _map_scale() * view_zoom)
+
+
+func _controlling_junctions() -> bool:
+	return map_mode == "Roads" and road_tool == "Signs & lights"
 
 
 func _drawing_roads() -> bool:
@@ -3404,6 +3410,12 @@ func _gui_input(event: InputEvent) -> void:
 					pointer_double_clicked = false
 					accept_event()
 					return
+				if pointer_down and not pointer_dragged and _controlling_junctions():
+					junction_clicked.emit(_screen_to_world(mouse_button.position))
+					pointer_down = false
+					pointer_double_clicked = false
+					accept_event()
+					return
 				if pointer_down and not pointer_dragged and _drawing_roads():
 					road_draw_clicked.emit(_screen_to_world(mouse_button.position))
 					pointer_down = false
@@ -3491,6 +3503,8 @@ func _gui_input(event: InputEvent) -> void:
 			return
 		if transit_drawing:
 			transit_hovered.emit(_screen_to_world(motion.position))
+		if _controlling_junctions():
+			junction_hovered.emit(_screen_to_world(motion.position))
 		_sync_view()
 		hover_world_position = _screen_to_world(motion.position)
 		if pointer_down:

@@ -332,6 +332,9 @@ static func prepare(source:Dictionary) -> void:
 	var nodes:Dictionary={}
 	var additions:Array=[]
 	var bays:Array=[]
+	# Where traffic reaching each junction would stop; JunctionSigns paints the
+	# lines of those that have to.
+	var stop_lines:Array=[]
 	var label_grid:Dictionary={}
 	for f in source.features:
 		if f.layer!="roads" or f.kind!="line" or f.get("highway",false) or f.get("separated",false): continue
@@ -625,9 +628,9 @@ static func prepare(source:Dictionary) -> void:
 				var across:Vector2=arm.band.across
 				var slant:float=across.dot(direction)
 				stop=center+direction*((CROSSWALK_M*.5+2.0)*.001/slant+walk_half*.9*absf(normal.dot(across))/slant)
-				additions.append({"identity":"stop:%s:%d"%[key,arm_id],"kind":"line","layer":"street_details","points":PackedVector2Array([stop,stop+normal*walk_half*.90]),"meters":.35,"slot":-7,"min_ppk":2000.0})
+				stop_lines.append({"node":node.point,"point":stop,"direction":direction,"lanes":walk_half,"kerb":arm.half})
 				continue
-			additions.append({"identity":"stop:%s:%d"%[key,arm_id],"kind":"line","layer":"street_details","points":PackedVector2Array([stop,stop+normal*walk_half*.90]),"meters":.35,"slot":-7,"min_ppk":2000.0})
+			stop_lines.append({"node":node.point,"point":stop,"direction":direction,"lanes":walk_half,"kerb":arm.half})
 			if arm.get("no_crosswalk",false): continue
 			# Kerb to kerb (parking stops short of it).
 			var stripes:int=floori(arm.half*2.0/.0009)
@@ -642,3 +645,4 @@ static func prepare(source:Dictionary) -> void:
 	source.features.append_array(additions)
 	source["label_grid"]=label_grid
 	source["parking_bays"]=bays
+	source["stop_lines"]=stop_lines

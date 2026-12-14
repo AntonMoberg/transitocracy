@@ -53,6 +53,7 @@ const FlowTrace = preload("res://scripts/game/flow_trace.gd")
 const SummaryPanel = preload("res://scripts/ui/summary_panel.gd")
 const ModeChoice = preload("res://scripts/simulation/mode_choice.gd")
 const TransitTool = preload("res://scripts/game/transit_tool.gd")
+const JunctionTool = preload("res://scripts/game/junction_tool.gd")
 const CityView3D = preload("res://scripts/ui/city_view_3d.gd")
 const TransitNetwork = preload("res://scripts/simulation/transit_network.gd")
 ## Toolbar sections and road tool indices offered at each level.
@@ -61,7 +62,7 @@ const TransitNetwork = preload("res://scripts/simulation/transit_network.gd")
 const LEVEL_TOOLS = {
 	"State": [["Map", "Statistics"], []],
 	"Region": [["Roads", "Map", "Statistics"], [1, 2, 3, 4, 5, 6, 7]],
-	"City": [["Roads", "Transit", "Zoning", "Map", "Statistics"], [1, 2, 4, 6, 7]],
+	"City": [["Roads", "Transit", "Zoning", "Map", "Statistics"], [1, 2, 4, 6, 7, 8]],
 }
 ## Game speeds as (simulation mode, pace index). The mode is chosen for the player.
 const SPEED_PRESETS = [[MultiScaleTraffic.MINUTE, 1], [MultiScaleTraffic.HOUR, 0], [MultiScaleTraffic.DAY, 0]]
@@ -110,6 +111,7 @@ var flow_timeline
 var levels
 var summaries
 var transit_tool
+var junction_tool
 ## The active info view (InfoViews), and whether it switched the road traffic colours on.
 var info_view := ""
 var info_traffic_roads := false
@@ -636,7 +638,7 @@ func _build_interface() -> void:
 	hud.add_child(map_mode_selector)
 	map_mode_selector.hide()
 	road_tool_selector = OptionButton.new()
-	for tool_name in ["Inspect", "Collector", "Arterial", "Highway", "Junction", "Interchange", "Widen", "Demolish"]:
+	for tool_name in ["Inspect", "Collector", "Arterial", "Highway", "Junction", "Interchange", "Widen", "Demolish", JunctionTool.TITLE]:
 		road_tool_selector.add_item(tool_name)
 	road_tool_selector.item_selected.connect(_on_road_tool_selected)
 	hud.add_child(road_tool_selector)
@@ -667,6 +669,12 @@ func _build_interface() -> void:
 	road_cancel_button.text = "Cancel"
 	road_cancel_button.pressed.connect(_cancel_road_preview)
 	road_controls.add_child(road_cancel_button)
+	junction_tool = JunctionTool.new()
+	junction_tool.host = self
+	junction_tool.visible = false
+	hud.slots.Roads.add_child(junction_tool)
+	map_view.junction_clicked.connect(junction_tool.click)
+	map_view.junction_hovered.connect(junction_tool.hover)
 	road_status_label = Label.new()
 	road_status_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	road_status_label.clip_text = true
@@ -922,6 +930,8 @@ func _dismiss_hud() -> void:
 		else:
 			park_tool_selector.select(0)
 			_set_park_tool(0)
+		return
+	if junction_tool.visible and junction_tool.deselect():
 		return
 	if road_draw.active:
 		road_draw.back()
@@ -2169,8 +2179,10 @@ func _on_road_tool_selected(index: int) -> void:
 	road_draw_selector.visible = road_tool_selector.get_item_text(index) in ["Collector", "Arterial", "Highway"]
 	road_snap_toggle.visible = road_draw_selector.visible
 	road_build_button.text = "Demolish" if road_tool_selector.get_item_text(index) == "Demolish" else "Build"
-	road_build_button.visible = not road_draw_selector.visible
-	road_cancel_button.visible = not road_draw_selector.visible
+	junction_tool.set_active(road_tool_selector.get_item_text(index) == JunctionTool.TITLE)
+	road_build_button.visible = not road_draw_selector.visible and not junction_tool.visible
+	road_cancel_button.visible = road_build_button.visible
+	road_status_label.visible = not junction_tool.visible
 	_cancel_road_preview()
 	_update_road_snapping()
 	_update_road_status()
@@ -3566,6 +3578,29 @@ func transit_pick_km() -> float:
 	return 1.0 / maxf(0.001, map_view._map_scale() * map_view.zoom)
 
 
+# --- Signs and lights ---------------------------------------------------------
+
+## Control a junction the player's way (or automatically: "").
+func set_junction_control(point_km: Vector2, control: String, main: Vector2, label: String) -> void:
+	_edit_junctions(func() -> void:
+		var before: Array = JunctionTypes.choose(region, point_km, control, main)
+		if recording_undo:
+			undo_stack.push_action(label, func() -> void: _edit_junctions(func() -> void: JunctionTypes.restore(region, before)), _current_day_key()))
+
+
+## Apply now, or once background workers release the region.
+func _edit_junctions(change: Callable) -> void:
+	if region == null:
+		return
+	if _region_snapshot_busy():
+		deferred_region_edits.append(func() -> void: _edit_junctions(change))
+		return
+	change.call()
+	if traffic_state != null:
+		MultiScaleTraffic._prepare_junctions(region, traffic_state)
+	_discard_pending_day()
+
+
 # --- Who uses this -------------------------------------------------------------
 
 ## Selecting a road shows where its rush-hour cars come from and go to.
@@ -3782,7 +3817,7 @@ func set_3d_view(on: bool) -> void:
 		return
 	city_tilted = on
 	if on:
-		if hud.section in ["Roads", "Zoning"]:
+		if hud.section in ["Roads", "Zoning"] and not junction_tool.visible:
 			hud.select_section("")
 		var center: Vector2 = map_view._screen_to_world(map_view.size * 0.5)
 		var width_km: float = map_view.size.x / maxf(0.001, map_view._map_scale() * map_view.zoom)
@@ -3833,6 +3868,9 @@ func _on_city_view_clicked(world: Vector2, double_click: bool) -> void:
 		else:
 			transit_tool.add_point(world)
 		return
+	if junction_tool.visible:
+		junction_tool.click(world)
+		return
 	if map_view._drawing_roads():
 		_on_road_draw_clicked(world, _city_view_tolerance_km(world))
 		return
@@ -3848,6 +3886,9 @@ func _on_city_view_hovered(world: Vector2, screen_position: Vector2) -> void:
 		return
 	if transit_tool.drawing:
 		transit_tool.hover(world)
+		return
+	if junction_tool.visible:
+		junction_tool.hover(world)
 		return
 	if map_view._drawing_roads():
 		road_draw.hover(region, world, _city_view_tolerance_km(world))
