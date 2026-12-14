@@ -53,6 +53,9 @@ var access_minutes: float = 0.0
 var built_fraction: float = 0.0
 var block_zoning: PackedInt32Array = PackedInt32Array()
 var character_profile: String = ""
+## A district built onto another (a placed shape joined to it): the id of
+## the first district of the group, which they share a name and border with.
+var fused_with: int = -1
 var building_model_version:int = 0
 var buildings:Array[Dictionary] = []
 var building_geometry_revision:int = 0

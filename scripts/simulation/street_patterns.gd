@@ -92,6 +92,14 @@ static func shape(layout, pattern: String, fixed: Dictionary, seed_value: int, w
 		_warp(layout, fixed, seed_value, warp_km, frequency)
 
 
+## Blocks too shallow for a row of lots become green (a placed district's
+## wedges along a slanted side), so the streets beside them stay.
+static func green_slivers(layout) -> void:
+	for block in layout.blocks:
+		if not block.get("park", false) and _depth(block["polygon"]) < MIN_BLOCK_DEPTH_KM:
+			block["park"] = true
+
+
 ## Joins blocks too shallow for a row of lots (slivers where the chart meets
 ## a slanted road or district edge) to the neighbour they share the longest
 ## local street with; that street is left out.

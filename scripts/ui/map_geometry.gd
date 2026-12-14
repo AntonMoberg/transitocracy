@@ -4,6 +4,8 @@ const Style = preload("res://scripts/ui/map_style.gd")
 const ParcelGeometry = preload("res://scripts/simulation/parcel_geometry.gd")
 const RoadLand = preload("res://scripts/simulation/road_land.gd")
 const RiverGeometry = preload("res://scripts/ui/river_geometry.gd")
+const StreetDetail = preload("res://scripts/ui/street_detail_geometry.gd")
+const CrossSection = preload("res://scripts/simulation/street_cross_section.gd")
 const GRID = 64
 const MAX_VERTICES = 12288
 
@@ -70,6 +72,8 @@ static func index_source(source: Dictionary) -> Dictionary:
 	timings["landcover"]=Time.get_ticks_usec()-measured
 	measured=Time.get_ticks_usec()
 	_prepare_junctions_and_crossings(source)
+	_prepare_tee_junctions(source)
+	_prepare_end_cuts(source)
 	preload("res://scripts/ui/street_detail_geometry.gd").prepare(source)
 	preload("res://scripts/ui/interchange_geometry.gd").prepare(source)
 	timings["street_details"]=Time.get_ticks_usec()-measured
@@ -207,7 +211,7 @@ static func build(source: Dictionary, key: Vector3i, layer: String) -> Dictionar
 	var ids:=query(source,rect.grow(24.0 / ppk),layer)
 	for id in ids:
 		var feature: Dictionary = source.features[id]
-		if feature.layer != layer or float(feature.get("min_ppk", 0.0)) > ppk * 2.0:
+		if feature.layer != layer or float(feature.get("min_ppk", 0.0)) > ppk * 2.0 or feature.get("view_only", false):
 			continue
 		if feature.get("local", false):
 			streets += 1
@@ -238,13 +242,15 @@ static func build(source: Dictionary, key: Vector3i, layer: String) -> Dictionar
 				var road_half_m: float = preload("res://scripts/simulation/street_cross_section.gd").carriageway("Highway" if highway else String(feature.get("road_class","Local")),lanes)*.5
 				# A continuous road bed remains visible at every scale. Individual
 				# lanes only appear when their physical widths are resolvable.
-				append_line(buffer, chunks, points, rect, Color(road_half_m + (2.0 if highway else 0.8), body_min + (0.35 if local else 0.45), slot + 1, 1.0))
-				append_line(buffer, chunks, points, rect, Color(road_half_m, body_min, slot + 1, 4.0))
+				var cuts: Array = feature.get("end_normals", [])
+				var breaks: Dictionary = feature.get("breaks", {})
+				append_line(buffer, chunks, points, rect, Color(road_half_m + (2.0 if highway else 0.8), body_min + (0.35 if local else 0.45), slot + 1, 1.0), 0.0, cuts, breaks)
+				append_line(buffer, chunks, points, rect, Color(road_half_m, body_min, slot + 1, 4.0), 0.0, cuts, breaks)
 				if ppk >= 500.0 and not local:
 					for direction in range(2):
 						for lane in range(lanes):
 							var offset: float = (median_m + lane_m * (lane + 0.5)) * (-1.0 if direction == 0 else 1.0)
-							append_line(buffer, chunks, points, rect, Color(lane_m * 0.43, 0.0, slot + 1, 2.0 + direction), offset)
+							append_line(buffer, chunks, points, rect, Color(lane_m * 0.43, 0.0, slot + 1, 2.0 + direction), offset, cuts, breaks)
 					flush(buffer, chunks)
 					buffer["line"] = false
 					append_arrows(buffer, chunks, points, rect, ppk, lanes, highway)
@@ -252,7 +258,7 @@ static func build(source: Dictionary, key: Vector3i, layer: String) -> Dictionar
 				if layer == "water":
 					append_river(buffer, chunks, feature, rect, ppk, slot)
 				else:
-					append_line(buffer, chunks, points, rect, Color(width * 0.5, pixel_width * 0.5, slot + 1, 0.0))
+					append_line(buffer, chunks, points, rect, Color(width * 0.5, pixel_width * 0.5, slot + 1, 0.0), 0.0, feature.get("end_normals", []), feature.get("breaks", {}))
 		elif feature.kind == "block":
 			if buffer.get("line", false) and not buffer.vertices.is_empty():
 				flush(buffer, chunks)
@@ -327,17 +333,34 @@ static func append_river(buffer: Dictionary, chunks: Array, feature: Dictionary,
 		emit_triangle(buffer,chunks,[a,a,b],[-na,na,nb],ca,[-1.0,1.0,1.0],[ca,ca,cb],[fa,fa,fb])
 		emit_triangle(buffer,chunks,[a,b,b],[-na,nb,-nb],ca,[-1.0,1.0,-1.0],[ca,cb,cb],[fa,fb,fb])
 
-static func append_line(buffer: Dictionary, chunks: Array, points: PackedVector2Array, rect: Rect2, color: Color, offset_m: float = 0.0) -> void:
+static func append_line(buffer: Dictionary, chunks: Array, points: PackedVector2Array, rect: Rect2, color: Color, offset_m: float = 0.0, end_normals: Array = [], breaks: Dictionary = {}) -> void:
 	var expanded := rect.grow(maxf(0.04, rect.size.x * 0.05))
 	for i in range(1, points.size()):
 		if not Rect2(points[i - 1], Vector2.ZERO).expand(points[i]).grow(expanded.size.x * 0.001).intersects(expanded):
 			continue
 		var a_normal := normal(points, i - 1)
 		var b_normal := normal(points, i)
+		# Ends cut along the road they meet (_prepare_end_cuts).
+		if not end_normals.is_empty():
+			if i == 1 and end_normals[0] != Vector2.ZERO:
+				a_normal = end_normals[0]
+			if i == points.size() - 1 and end_normals[1] != Vector2.ZERO:
+				b_normal = end_normals[1]
+		# A sharp turn at a junction: two ends there, each cut.
+		if not breaks.is_empty():
+			if i > 1 and breaks.has(StreetDetail.node_key(points[i - 1])):
+				a_normal = _or_square(breaks[StreetDetail.node_key(points[i - 1])][1], points[i] - points[i - 1])
+			if i < points.size() - 1 and breaks.has(StreetDetail.node_key(points[i])):
+				b_normal = _or_square(breaks[StreetDetail.node_key(points[i])][0], points[i] - points[i - 1])
 		var a: Vector2 = points[i - 1] + a_normal * offset_m * 0.001
 		var b: Vector2 = points[i] + b_normal * offset_m * 0.001
 		emit_triangle(buffer, chunks, [a, a, b], [-a_normal, a_normal, b_normal], color, [-1.0, 1.0, 1.0])
 		emit_triangle(buffer, chunks, [a, b, b], [-a_normal, b_normal, -b_normal], color, [-1.0, 1.0, -1.0])
+
+## A break's cut, or the square end of a segment along `direction`.
+static func _or_square(cut: Vector2, direction: Vector2) -> Vector2:
+	return cut if cut != Vector2.ZERO else direction.normalized().orthogonal()
+
 
 static func append_polygon(buffer: Dictionary, chunks: Array, polygon: PackedVector2Array, color: Color, rect: Rect2, prepared:PackedInt32Array=PackedInt32Array()) -> void:
 	# Clip triangles, not concave polygons, so disconnected pieces remain valid.
@@ -455,12 +478,204 @@ static func _prepare_junctions_and_crossings(source: Dictionary) -> void:
 			span_index += 1
 	source.features.append_array(structures)
 
+## A street ending partway along another road's segment (a district's
+## street ending on its neighbour's street, between that street's own
+## junctions) is a junction like any other: its end is moved onto that road's
+## centre line and the point put into the road's line, so the road has a
+## node there for junction details, cuts and markings to find.
+const TEE_KM := 0.002
+static func _prepare_tee_junctions(source: Dictionary) -> void:
+	const CELL := 0.05
+	var roads: Array = source.features.filter(func(f: Dictionary) -> bool: return f.layer == "roads" and f.kind == "line" and not f.get("elevated", false) and not f.get("slip_road", false) and f.points.size() >= 2)
+	var grid: Dictionary = {}
+	for road_id in range(roads.size()):
+		var points: PackedVector2Array = roads[road_id].points
+		for i in range(1, points.size()):
+			var box := Rect2(points[i - 1], Vector2.ZERO).expand(points[i]).grow(TEE_KM)
+			for y in range(floori(box.position.y / CELL), floori(box.end.y / CELL) + 1):
+				for x in range(floori(box.position.x / CELL), floori(box.end.x / CELL) + 1):
+					var cell := Vector2i(x, y)
+					if not grid.has(cell):
+						grid[cell] = []
+					grid[cell].append(Vector2i(road_id, i))
+	var inserts: Dictionary = {}
+	for road_id in range(roads.size()):
+		var road: Dictionary = roads[road_id]
+		var points: PackedVector2Array = road.points
+		# Its ends, and the corners of a path turning there.
+		for index in range(points.size()):
+			var point: Vector2 = points[index]
+			var best := TEE_KM
+			var at := Vector2.ZERO
+			var hits: Array = []
+			# Ending a metre or three from one of the road's own junctions
+			# (too near to be a junction of its own, too far to share its
+			# point): it meets that junction.
+			var vertex := Vector2.INF
+			var shared := false
+			for entry in grid.get(Vector2i(floori(point.x / CELL), floori(point.y / CELL)), []):
+				if entry.x == road_id:
+					continue
+				var other: PackedVector2Array = roads[entry.x].points
+				var a: Vector2 = other[entry.y - 1]
+				var b: Vector2 = other[entry.y]
+				var closest := Geometry2D.get_closest_point_to_segment(point, a, b)
+				var distance := closest.distance_to(point)
+				if point.distance_to(a) < 0.0001 or point.distance_to(b) < 0.0001:
+					shared = true
+				if distance < TEE_KM:
+					for end in [a, b]:
+						if point.distance_to(end) > 0.0001 and point.distance_to(end) < 0.004 and closest.distance_to(end) <= 0.003 and (vertex == Vector2.INF or point.distance_to(end) < point.distance_to(vertex)):
+							vertex = end
+				# Well inside the segment: not at one of its own junctions.
+				if distance < TEE_KM and closest.distance_to(a) > 0.003 and closest.distance_to(b) > 0.003:
+					hits.append(entry)
+					if distance < best or at == Vector2.ZERO:
+						best = distance
+						at = closest
+			if hits.is_empty():
+				if vertex != Vector2.INF and not shared:
+					points[index] = vertex
+				continue
+			# Two streets ending at one point (within half a metre): put in
+			# once, and both end there.
+			for entry in hits:
+				for known in inserts.get(entry.x, []):
+					if Vector2(known[1]).distance_to(at) < 0.0005:
+						at = known[1]
+			points[index] = at
+			# Two districts' streets along one seam both get the point.
+			for entry in hits:
+				if not inserts.has(entry.x):
+					inserts[entry.x] = []
+				if not inserts[entry.x].any(func(known: Array) -> bool: return Vector2(known[1]).distance_to(at) < 0.0005):
+					inserts[entry.x].append([entry.y, at])
+		road.points = points
+	for road_id in inserts:
+		var road: Dictionary = roads[road_id]
+		var points: PackedVector2Array = road.points
+		var fixed: PackedInt32Array = road.get("fixed", PackedInt32Array())
+		var entries: Array = inserts[road_id]
+		# Back to front, and along each segment from its far end, so the
+		# indices still to come stay valid.
+		entries.sort_custom(func(p: Array, q: Array) -> bool: return p[0] > q[0] or (p[0] == q[0] and Vector2(p[1]).distance_to(points[p[0] - 1]) > Vector2(q[1]).distance_to(points[q[0] - 1])))
+		for entry in entries:
+			var index: int = entry[0]
+			points.insert(index, entry[1])
+			for k in range(fixed.size()):
+				if fixed[k] >= index:
+					fixed[k] += 1
+			fixed.append(index)
+		road.points = points
+		if road.has("fixed") or not fixed.is_empty():
+			fixed.sort()
+			road["fixed"] = fixed
+
+
+## How each road's ends are cut where it meets other roads ("end_normals",
+## the extrusion at its first and last point; ZERO keeps the square end).
+## Ending on a road that runs through, it is cut along that road, so a
+## street meeting it at a slant stops on its centre line rather than poking
+## out past its far kerb. Meeting one other road end to end, the two are
+## mitred along the bisector of their angle. Where three or more roads end
+## at a corner with none running through (two arterials and a diagonal
+## street between them), each ends square at the corner and a pad, the hull
+## of their edges there, fills it. A path turning sharply at a junction on
+## its way (a collector down one street and up the next) is drawn as two
+## ends there ("breaks", by node key: the cut in and the cut out), not
+## mitred: a mitre that sharp pokes out past the road it turns on.
+static func _prepare_end_cuts(source: Dictionary) -> void:
+	var arms: Dictionary = {}
+	var points_at: Dictionary = {}
+	var add := func(point: Vector2, direction: Vector2, feature: Dictionary) -> void:
+		if direction == Vector2.ZERO:
+			return
+		var key: Vector2i = StreetDetail.node_key(point)
+		if not arms.has(key):
+			arms[key] = []
+			points_at[key] = point
+		if arms[key].any(func(arm: Dictionary) -> bool: return Vector2(arm.direction).dot(direction) > 0.995):
+			return
+		var highway: bool = feature.get("highway", false)
+		var half_m: float = CrossSection.carriageway("Highway" if highway else String(feature.get("road_class", "Local")), feature.get("lanes", 1)) * 0.5
+		var style: int = int(feature.get("style", Style.RoadStyle.HIGHWAY if highway else Style.RoadStyle.ARTERIAL))
+		arms[key].append({"direction": direction, "half": half_m * 0.001, "casing": (half_m + (2.0 if highway else 0.8)) * 0.001, "style": style})
+	var roads: Array = []
+	for feature in source.features:
+		if feature.layer != "roads" or feature.kind != "line" or feature.get("elevated", false) or feature.points.size() < 2:
+			continue
+		roads.append(feature)
+		var points: PackedVector2Array = feature.points
+		add.call(points[0], (points[1] - points[0]).normalized(), feature)
+		add.call(points[-1], (points[-2] - points[-1]).normalized(), feature)
+		# Through points (junction stations, a managed path's corners).
+		for index in range(1, points.size() - 1):
+			add.call(points[index], (points[index - 1] - points[index]).normalized(), feature)
+			add.call(points[index], (points[index + 1] - points[index]).normalized(), feature)
+	var corners: Dictionary = {}
+	# The extrusion for an end at `point` leaving along `own` (`sign` 1 for a
+	# start, -1 for a finish), or ZERO for the square end.
+	var cut := func(point: Vector2, own: Vector2, sign_value: float) -> Vector2:
+		var key: Vector2i = StreetDetail.node_key(point)
+		var others: Array = arms.get(key, []).map(func(arm: Dictionary) -> Vector2: return arm.direction).filter(func(arm: Vector2) -> bool: return arm.dot(own) < 0.995)
+		var along := Vector2.ZERO
+		for a in others:
+			for b in others:
+				if a.dot(b) < -0.95:
+					along = a
+		var side: Vector2 = own.orthogonal()
+		if along == Vector2.ZERO and others.size() >= 2:
+			corners[key] = true
+			return side * sign_value
+		if along == Vector2.ZERO and others.size() == 1 and (own + others[0]).length() > 0.1:
+			along = (own + others[0]).normalized()
+		if along == Vector2.ZERO or absf(along.dot(side)) < 0.35:
+			return Vector2.ZERO
+		return along / along.dot(side) * sign_value
+	for feature in roads:
+		var points: PackedVector2Array = feature.points
+		var cuts: Array = [cut.call(points[0], (points[1] - points[0]).normalized(), 1.0), cut.call(points[-1], (points[-2] - points[-1]).normalized(), -1.0)]
+		if cuts[0] != Vector2.ZERO or cuts[1] != Vector2.ZERO:
+			feature["end_normals"] = cuts
+		var breaks: Dictionary = {}
+		for index in range(1, points.size() - 1):
+			var back: Vector2 = (points[index - 1] - points[index]).normalized()
+			var ahead: Vector2 = (points[index + 1] - points[index]).normalized()
+			var key: Vector2i = StreetDetail.node_key(points[index])
+			if back.dot(ahead) < -0.5 or arms.get(key, []).size() < 3:
+				continue
+			breaks[key] = [cut.call(points[index], back, -1.0), cut.call(points[index], ahead, 1.0)]
+		if not breaks.is_empty():
+			feature["breaks"] = breaks
+	for key in corners:
+		var point: Vector2 = points_at[key]
+		var casing := PackedVector2Array()
+		var bed := PackedVector2Array()
+		var widest: Dictionary = {}
+		for arm in arms[key]:
+			var side: Vector2 = Vector2(arm.direction).orthogonal()
+			for sign_value in [-1.0, 1.0]:
+				casing.append(point + side * arm.casing * sign_value)
+				bed.append(point + side * arm.half * sign_value)
+			if widest.is_empty() or arm.casing > widest.casing:
+				widest = arm
+		var style: int = widest.style
+		var bed_color: Color = Color(0.68, 0.74, 0.80) if style <= Style.RoadStyle.COLLECTOR else Style.ROAD_COLORS[style]
+		# Under the junction patches, over the roads; the map's own road
+		# shader draws its corners from the square ends (city view only).
+		source.features.append({"identity": "corner:casing:%s" % key, "kind": "block", "layer": "junctions", "points": Geometry2D.convex_hull(casing), "color": Style.kerb_color(style), "lift": 0.095, "view_only": true, "min_ppk": 0.0})
+		source.features.append({"identity": "corner:bed:%s" % key, "kind": "block", "layer": "junctions", "points": Geometry2D.convex_hull(bed), "color": bed_color, "lift": 0.112, "view_only": true, "min_ppk": 0.0})
+
+
 static func append_arrows(buffer: Dictionary, chunks: Array, points: PackedVector2Array, rect: Rect2, ppk: float, lanes: int, highway: bool) -> void:
 	var spacing: float = 180.0 / ppk
 	var offset: float = (1.5 if highway else 0.35) * 0.001 + lanes * (3.6 if highway else 3.25) * 0.0005
 	var length: float = maxf(5.0 / ppk, 0.0015)
 	var corners := [rect.position, Vector2(rect.end.x, rect.position.y), rect.end, Vector2(rect.position.x, rect.end.y)]
 	var traveled := 0.0
+	var total := 0.0
+	for i in range(1, points.size()):
+		total += points[i - 1].distance_to(points[i])
 	for i in range(1, points.size()):
 		var distance := points[i - 1].distance_to(points[i])
 		if distance < 0.000001:
@@ -475,6 +690,9 @@ static func append_arrows(buffer: Dictionary, chunks: Array, points: PackedVecto
 		var begin := ceili((traveled + maxf(0.0, first)) / spacing)
 		var end := floori((traveled + minf(distance, last)) / spacing)
 		for arrow in range(begin, end + 1):
+			# None at its ends: those are junctions.
+			if arrow * spacing < 0.015 or arrow * spacing > total - 0.015:
+				continue
 			var point := points[i - 1] + tangent * (arrow * spacing - traveled)
 			for sign_value in [-1.0, 1.0]:
 				var tip: Vector2 = point + tangent.orthogonal() * offset * sign_value

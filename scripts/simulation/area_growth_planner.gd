@@ -282,13 +282,16 @@ static func make_layout(region, city_id: int, piece: Dictionary, variant: int = 
 	# A street along the border with a district already there is shared: the
 	# new district fronts it and does not build a second one beside it.
 	road_context["district_streets"] = district_streets(region, layout.bounds.grow(0.02))
-	var filled: Dictionary = GridFamily.fill(layout, chart, {"uniform_far": true, "far_chart": chart}, variant, road_context, region.generation_seed)
+	# A fused placed district (DistrictTemplates) lays each piece on its own chart.
+	var filled: Dictionary = GridFamily.fill_pieces(layout, piece["pieces"], variant, road_context, region.generation_seed) if piece.has("pieces") else GridFamily.fill(layout, chart, {"uniform_far": true, "far_chart": chart}, variant, road_context, region.generation_seed)
 	if layout.blocks.is_empty() or layout.edges.is_empty():
 		return {"layout": layout, "frontage_id": -1}
 	var fixed: Dictionary = {}
 	for key in filled["boundary_nodes"]:
 		if filled["node_ids"].has(key):
 			fixed[int(filled["node_ids"][key])] = true
+	if piece.get("green_slivers", false):
+		StreetPatterns.green_slivers(layout)
 	StreetPatterns.shape(layout, pattern, fixed, pattern_seed, float(piece.get("warp_km", StreetPatterns.WARP_KM)), float(piece.get("warp_frequency", StreetPatterns.WARP_FREQUENCY)))
 	var access: Dictionary = UrbanGraph._find_access(region, layout, filled["node_ids"], filled["boundary_nodes"], 0.25)
 	var frontage_id: int = int(access.get("link_id", -1))

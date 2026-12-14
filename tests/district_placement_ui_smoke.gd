@@ -1,7 +1,8 @@
 extends SceneTree
 ## The district tool in the running game: hovering shows a snapped ghost
 ## quickly, R turns it, a click builds the district on the background worker,
-## the step can be undone, and Esc stops placing.
+## the step can be undone, Add shape stages a second shape with the first as
+## one district (pulled against it from further off), and Esc stops placing.
 
 const Fixture = preload("res://tests/ui_fixture.gd")
 const Templates = preload("res://scripts/simulation/district_templates.gd")
@@ -128,6 +129,54 @@ func _run() -> void:
 			await process_frame
 		if main.region.neighborhoods.size() != count:
 			errors.append("Undo did not remove the placed district")
+	# Add shape: a second shape snapped against the staged one, staged with
+	# it as one district; Esc while adding goes back to the district.
+	main._choose_district(Templates.make_id("rect", [3, 2], [3, 3]))
+	main.map_view.district_hovered.emit(spot)
+	main.map_view.district_clicked.emit(spot)
+	if main.district_staged.is_empty():
+		errors.append("Could not stage a district to add a shape to (%s)" % main.district_status.text)
+	else:
+		var first_outline: PackedVector2Array = Templates.outline(main.district_staged.placement)
+		main._add_staged_shape()
+		if main.district_fusing.is_empty() or not main.district_staged.is_empty():
+			errors.append("Add shape did not go back to placing a shape to add")
+		main._dismiss_hud()
+		if main.district_staged.is_empty() or Templates.outline(main.district_staged.placement) != first_outline:
+			errors.append("Esc while adding a shape did not stage the district again")
+		main._add_staged_shape()
+		var box: Rect2 = Rect2(first_outline[0], Vector2.ZERO)
+		for point in first_outline: box = box.expand(point)
+		# Hovered well off the district, the shape is pulled against it; far
+		# off, it shows on its own, refused, with the district as it is.
+		var pulled := false
+		for offset in [Vector2(box.size.x * 0.5 + 0.35, 0), Vector2(-box.size.x * 0.5 - 0.35, 0), Vector2(0, box.size.y * 0.5 + 0.35), Vector2(0, -box.size.y * 0.5 - 0.35)]:
+			var hover_started: int = Time.get_ticks_usec()
+			main.map_view.district_hovered.emit(box.get_center() + offset)
+			print("Pulled ghost update: %.2f ms" % ((Time.get_ticks_usec() - hover_started) / 1000.0))
+			if main.map_view.district_ghost.placement.get("parts", []).size() == 2 and not main.map_view.district_ghost.has("detached"):
+				pulled = true
+				break
+		if not pulled:
+			errors.append("A shape hovered 350 m off the district was not pulled against it")
+		main.map_view.district_hovered.emit(box.get_center() + Vector2(3.0, 3.0))
+		if not main.map_view.district_ghost.has("detached") or main.map_view.district_ghost.ok:
+			errors.append("A shape far from the district does not show on its own, refused")
+		var added := Vector2.INF
+		for offset in [Vector2(box.size.x * 0.5 + 0.15, 0), Vector2(-box.size.x * 0.5 - 0.15, 0), Vector2(0, box.size.y * 0.5 + 0.12), Vector2(0, -box.size.y * 0.5 - 0.12)]:
+			main.map_view.district_hovered.emit(box.get_center() + offset)
+			if main.map_view.district_ghost.get("ok", false):
+				added = box.get_center() + offset
+				break
+		if added == Vector2.INF:
+			errors.append("No spot beside the staged district to add a shape (%s)" % main.district_status.text)
+		else:
+			main.map_view.district_clicked.emit(added)
+			if main.district_staged.is_empty() or main.district_staged.placement.get("parts", []).size() != 2:
+				errors.append("Clicking did not stage both shapes as one district")
+			else:
+				print("Fused district staged: %d blocks" % main.district_staged.layout.blocks.size())
+	main._dismiss_hud()
 	# Fill a gap between districts with a park.
 	main._choose_district("fill:Park")
 	var gap_point := Vector2.INF

@@ -1092,6 +1092,7 @@ func _draw_dynamic_content(pen) -> void:
 		# when switching modes or crossing a zoom band.
 		if park_mode.is_empty() and district_placing.is_empty(): _draw_zoning_candidates(pen)
 		_draw_park_selection(pen)
+		_draw_districts_under_construction(pen)
 		_draw_district_ghost(pen)
 	# Accessibility/desirability circles belong to trip analysis. The normal
 	# map shows the actual developed blocks and ordinary place labels.
@@ -4010,6 +4011,23 @@ func _draw_staged_district(pen,outline:PackedVector2Array) -> void:
 	outline.append(outline[0])
 	pen.draw_polyline(outline,Color("1f6f95"),2.5,true)
 
+## Districts still laying out their streets: a placed one shows nothing on
+## the map until its first step opens, so it gets a dashed outline here, and
+## the placement tool can be seen to snap to it and refuse to overlap it.
+func _draw_districts_under_construction(pen) -> void:
+	var visible: Rect2 = world_bounds_of(view_rect())
+	for neighborhood in region.neighborhoods:
+		var layout = neighborhood.street_layout
+		var plan = neighborhood.development_plan
+		if layout == null or plan == null or neighborhood.initially_developed or plan.completed_phase >= layout.phase_count() or not layout.bounds.intersects(visible):
+			continue
+		var outline:=_screen_polyline(layout.polygon)
+		if outline.size()<3: continue
+		if not Geometry2D.triangulate_polygon(outline).is_empty():
+			pen.draw_colored_polygon(outline,Color("62c89d",.14 if plan.completed_phase==0 else .07))
+		outline.append(outline[0])
+		_draw_dashed_polyline(pen,outline,Color("2f8f68",.9),2.0)
+
 func _draw_district_ghost(pen) -> void:
 	if district_placing.is_empty() or district_ghost.is_empty(): return
 	var ok:bool=district_ghost.get("ok",false)
@@ -4025,3 +4043,11 @@ func _draw_district_ghost(pen) -> void:
 		pen.draw_polyline(_screen_polyline(street),Color("f4f1e8",.85),1.5,true)
 	outline.append(outline[0])
 	pen.draw_polyline(outline,Color("1f6f95") if ok else Color("a33a2c"),2.5,true)
+	# A shape being added that does not touch the district yet.
+	if district_ghost.has("detached"):
+		var shape:=_screen_polyline(district_ghost.detached.polygon)
+		pen.draw_colored_polygon(shape,Color("e07a6a",.28))
+		for street in district_ghost.detached.streets:
+			pen.draw_polyline(_screen_polyline(street),Color("f4f1e8",.85),1.5,true)
+		shape.append(shape[0])
+		pen.draw_polyline(shape,Color("a33a2c"),2.5,true)

@@ -6,6 +6,7 @@ signal continue_requested
 signal quit_requested
 signal save_requested
 signal load_requested
+signal delete_save_requested
 
 const GameHUD = preload("res://scripts/ui/game_hud.gd")
 const MAX_SEED = 9999999
@@ -19,6 +20,7 @@ var continue_button: Button
 var replace_note: Label
 var save_button: Button
 var load_button: Button
+var delete_save_button: Button
 var save_note: Label
 var can_continue := false
 var rng := RandomNumberGenerator.new()
@@ -76,6 +78,12 @@ func _ready() -> void:
 	load_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	load_button.pressed.connect(func(): load_requested.emit())
 	save_row.add_child(load_button)
+	# Deleting cannot be undone: the first click asks, the second deletes.
+	delete_save_button = Button.new()
+	delete_save_button.text = "Delete save"
+	delete_save_button.tooltip_text = "Delete the saved state"
+	delete_save_button.pressed.connect(_on_delete_save_pressed)
+	save_row.add_child(delete_save_button)
 	save_note = _caption("")
 	save_note.visible = false
 	column.add_child(save_note)
@@ -117,7 +125,7 @@ func _ready() -> void:
 
 func open(allow_continue: bool, can_load: bool = false) -> void:
 	set_can_continue(allow_continue)
-	load_button.visible = can_load
+	set_can_load(can_load)
 	show()
 	(continue_button if allow_continue else start_button).grab_focus()
 
@@ -129,6 +137,27 @@ func set_can_continue(value: bool) -> void:
 	continue_button.visible = value
 	replace_note.visible = value
 	save_button.visible = value
+
+
+## Shows the load and delete buttons while a save exists.
+func set_can_load(value: bool) -> void:
+	load_button.visible = value
+	delete_save_button.visible = value
+	_disarm_delete()
+
+
+func _on_delete_save_pressed() -> void:
+	if delete_save_button.get_meta("armed", false):
+		_disarm_delete()
+		delete_save_requested.emit()
+		return
+	delete_save_button.set_meta("armed", true)
+	delete_save_button.text = "Click again to delete"
+
+
+func _disarm_delete() -> void:
+	delete_save_button.set_meta("armed", false)
+	delete_save_button.text = "Delete save"
 
 
 ## A line under the save buttons ("Saved at 21:04", or why saving failed).
@@ -143,6 +172,7 @@ func set_busy(busy: bool) -> void:
 	start_button.disabled = busy
 	save_button.disabled = busy
 	load_button.disabled = busy
+	delete_save_button.disabled = busy
 
 
 func reroll_seed() -> void:

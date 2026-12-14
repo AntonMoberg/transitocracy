@@ -20,6 +20,7 @@ const Roads = preload("res://scripts/simulation/road_link_data.gd")
 const Section = preload("res://scripts/simulation/street_cross_section.gd")
 const MapStyle = preload("res://scripts/ui/map_style.gd")
 const MapGeometry = preload("res://scripts/ui/map_geometry.gd")
+const StreetDetail = preload("res://scripts/ui/street_detail_geometry.gd")
 const TransitNetwork = preload("res://scripts/simulation/transit_network.gd")
 const LocalTraffic = preload("res://scripts/simulation/local_street_traffic.gd")
 const TRAFFIC_SHADER = """
@@ -695,7 +696,7 @@ func _street_feature(street_batch: Batch, feature: Dictionary) -> void:
 		return
 	match feature.layer:
 		"sidewalks":
-			_ribbon(street_batch, points, float(feature.get("meters", 4.0)), 0.06, SIDEWALK_COLOR)
+			_ribbon(street_batch, points, float(feature.get("meters", 4.0)), 0.06, SIDEWALK_COLOR, PackedFloat32Array(), true, feature.get("end_normals", []), feature.get("breaks", {}))
 		"roads":
 			if feature.kind != "line":
 				return
@@ -705,8 +706,10 @@ func _street_feature(street_batch: Batch, feature: Dictionary) -> void:
 			var base: Color = MapStyle.ROAD_COLORS[clampi(style, 0, MapStyle.ROAD_COLORS.size() - 1)]
 			var half: float = Section.carriageway("Highway" if highway else String(feature.get("road_class", "Local")), lanes) * 0.5
 			# As on the map up close: a curb-coloured edge around the carriageway.
-			_ribbon(street_batch, points, (half + (2.0 if highway else 0.8)) * 2.0, 0.09, base.lerp(CASING_TINT, 0.28))
-			_ribbon(street_batch, points, half * 2.0, 0.11, ROAD_TINT if style <= MapStyle.RoadStyle.COLLECTOR else base)
+			var cuts: Array = feature.get("end_normals", [])
+			var breaks: Dictionary = feature.get("breaks", {})
+			_ribbon(street_batch, points, (half + (2.0 if highway else 0.8)) * 2.0, 0.09, base.lerp(CASING_TINT, 0.28), PackedFloat32Array(), true, cuts, breaks)
+			_ribbon(street_batch, points, half * 2.0, 0.11, ROAD_TINT if style <= MapStyle.RoadStyle.COLLECTOR else base, PackedFloat32Array(), true, cuts, breaks)
 		"junctions":
 			if feature.kind == "block":
 				# Kerb paint stands a little above the junction patches so
@@ -1906,7 +1909,11 @@ func _trunk(batch: Batch, base: Vector3, half: float, height: float) -> void:
 
 ## A flat strip of the given width (metres) along a polyline, with square ends
 ## pushed out by half a width so consecutive strips overlap at bends.
-func _ribbon(batch: Batch, path: PackedVector2Array, width_m: float, height: float, color: Color, widths_km: PackedFloat32Array = PackedFloat32Array(), extend_ends: bool = true) -> void:
+## `cuts` and `breaks` are a road's end cuts as the map prepares them
+## ("end_normals" and "breaks"): an end cut along the road it meets is not
+## extended past its point, so it stops at that road's centre line instead of
+## poking out past its far side.
+func _ribbon(batch: Batch, path: PackedVector2Array, width_m: float, height: float, color: Color, widths_km: PackedFloat32Array = PackedFloat32Array(), extend_ends: bool = true, cuts: Array = [], breaks: Dictionary = {}) -> void:
 	for index in range(1, path.size()):
 		var a: Vector2 = _to_metres(path[index - 1])
 		var b: Vector2 = _to_metres(path[index])
@@ -1920,8 +1927,37 @@ func _ribbon(batch: Batch, path: PackedVector2Array, width_m: float, height: flo
 		var side := Vector2(-along.y, along.x) * w * 0.5
 		var start: Vector2 = a - along * w * 0.5 if extend_ends else a
 		var end: Vector2 = b + along * w * 0.5 if extend_ends else b
-		batch.quad(Vector3(start.x + side.x, height, start.y + side.y), Vector3(end.x + side.x, height, end.y + side.y),
-			Vector3(end.x - side.x, height, end.y - side.y), Vector3(start.x - side.x, height, start.y - side.y), Vector3.UP, color)
+		var start_side: Vector2 = side
+		var end_side: Vector2 = side
+		var start_cut: Variant = null
+		var end_cut: Variant = null
+		if not cuts.is_empty():
+			if index == 1 and cuts[0] != Vector2.ZERO:
+				start_cut = cuts[0]
+			if index == path.size() - 1 and cuts[1] != Vector2.ZERO:
+				end_cut = cuts[1]
+		if not breaks.is_empty():
+			if index > 1 and breaks.has(StreetDetail.node_key(path[index - 1])):
+				start_cut = breaks[StreetDetail.node_key(path[index - 1])][1]
+			if index < path.size() - 1 and breaks.has(StreetDetail.node_key(path[index])):
+				end_cut = breaks[StreetDetail.node_key(path[index])][0]
+		if start_cut != null:
+			start = a
+			start_side = _cut_side(start_cut, side, w)
+		if end_cut != null:
+			end = b
+			end_side = _cut_side(end_cut, side, w)
+		batch.quad(Vector3(start.x + start_side.x, height, start.y + start_side.y), Vector3(end.x + end_side.x, height, end.y + end_side.y),
+			Vector3(end.x - end_side.x, height, end.y - end_side.y), Vector3(start.x - start_side.x, height, start.y - start_side.y), Vector3.UP, color)
+
+
+## The half-width offset along an end cut (ZERO: the square end), on the
+## same side as `side`.
+static func _cut_side(cut: Vector2, side: Vector2, width_m: float) -> Vector2:
+	if cut == Vector2.ZERO:
+		return side
+	var offset: Vector2 = cut * width_m * 0.5
+	return offset if offset.dot(side) > 0.0 else -offset
 
 
 func _disc(batch: Batch, point_km: Vector2, radius_m: float, height: float, color: Color) -> void:

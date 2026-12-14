@@ -98,6 +98,106 @@ static func fill(layout, base: Dictionary, rotated: Dictionary, variant: int, ro
 	return {"node_ids": node_ids, "boundary_nodes": boundary_nodes}
 
 
+## A fused district: each piece {polygon, chart} gets its own street grid,
+## all in one layout. Where pieces meet, their streets along the seam become
+## one street, split at every junction from either side, so the grids join.
+static func fill_pieces(layout, pieces: Array, variant: int, road_context: Dictionary, seed_value: int) -> Dictionary:
+	var node_ids: Dictionary = {}
+	var boundary_nodes: Dictionary = {}
+	var edge_ids: Dictionary = {}
+	var families: Array[Dictionary] = []
+	var largest: Dictionary = {}
+	var largest_area := -1.0
+	for piece in pieces:
+		families.append(piece.chart.duplicate(true))
+		_add_lattice(layout, piece.polygon, piece.chart, variant, road_context, seed_value, node_ids, boundary_nodes, edge_ids)
+		var area: float = absf(Geography.polygon_area(piece.polygon))
+		if area > largest_area:
+			largest_area = area
+			largest = piece.chart
+	layout.grid_families = families
+	layout.grid_axis = largest["axis"]
+	layout.grid_origin = largest["origin"]
+	layout.grid_column_spacing_km = largest["column_spacing"]
+	layout.grid_row_spacing_km = largest["row_spacing"]
+	_merge_seams(layout, node_ids)
+	return {"node_ids": node_ids, "boundary_nodes": boundary_nodes}
+
+
+## Joins the street grids of a fused district's pieces: junctions a few
+## metres apart become one, a street with another grid's junction on it is
+## split there, and streets the pieces both laid along their seam are kept
+## once.
+static func _merge_seams(layout, node_ids: Dictionary) -> void:
+	const SAME_KM := 0.004
+	const ON_KM := 0.0008
+	var merged: PackedInt32Array = PackedInt32Array()
+	merged.resize(layout.nodes.size())
+	for id in range(layout.nodes.size()):
+		merged[id] = id
+		for other in range(id):
+			if merged[other] == other and layout.nodes[id].distance_to(layout.nodes[other]) < SAME_KM:
+				merged[id] = other
+				break
+	for key in node_ids:
+		node_ids[key] = merged[int(node_ids[key])]
+	for block in layout.blocks:
+		var nodes := PackedInt32Array()
+		for id in block.nodes:
+			nodes.append(merged[id])
+		block["nodes"] = nodes
+	var old_edges: Array = []
+	for edge_id in range(layout.edges.size()):
+		old_edges.append([merged[int(layout.edges[edge_id].x)], merged[int(layout.edges[edge_id].y)], layout.classes[edge_id], layout.phases[edge_id]])
+	layout.edges = PackedVector2Array()
+	layout.classes = PackedStringArray()
+	layout.phases = PackedInt32Array()
+	layout.lengths = PackedFloat32Array()
+	layout.canonical_edges = {}
+	for index in range(layout.phase_costs.size()):
+		layout.phase_costs[index] = 0
+		layout.phase_upkeep[index] = 0.0
+	var live: Array[int] = []
+	for id in range(layout.nodes.size()):
+		if merged[id] == id:
+			live.append(id)
+	var seen: Dictionary = {}
+	for edge in old_edges:
+		var first: int = edge[0]
+		var last: int = edge[1]
+		if first == last:
+			continue
+		var a: Vector2 = layout.nodes[first]
+		var b: Vector2 = layout.nodes[last]
+		var on: Array = []
+		for id in live:
+			if id == first or id == last:
+				continue
+			var point: Vector2 = layout.nodes[id]
+			var t: float = (point - a).dot(b - a) / maxf(0.000001, a.distance_squared_to(b))
+			if t > 0.0 and t < 1.0 and point.distance_to(a.lerp(b, t)) < ON_KM:
+				on.append([t, id])
+		on.sort_custom(func(x: Array, y: Array) -> bool: return float(x[0]) < float(y[0]))
+		var chain: Array = [first]
+		for item in on:
+			chain.append(item[1])
+		chain.append(last)
+		for index in range(1, chain.size()):
+			var from_id: int = chain[index - 1]
+			var to_id: int = chain[index]
+			var pair: String = "%d|%d" % [mini(from_id, to_id), maxi(from_id, to_id)]
+			if seen.has(pair):
+				# A seam street both pieces laid: keep the collector if either is one.
+				if edge[2] == Roads.COLLECTOR:
+					layout.classes[int(seen[pair])] = Roads.COLLECTOR
+				continue
+			seen[pair] = layout.edges.size()
+			StreetLayoutOps._append_edge(layout, from_id, to_id, edge[2], edge[3])
+			var from_key: String = layout.canonical_nodes.get(from_id, str(from_id))
+			var to_key: String = layout.canonical_nodes.get(to_id, str(to_id))
+			layout.canonical_edges[layout.edges.size() - 1] = "%s|%s" % [from_key, to_key] if from_key < to_key else "%s|%s" % [to_key, from_key]
+
+
 ## The variant a chart can take: a skipped row or column only where the
 ## doubled block stays within MAX_BLOCK_SHORT_KM by MAX_BLOCK_LONG_KM.
 static func block_variant(chart: Dictionary, variant: int) -> int:
@@ -257,7 +357,7 @@ static func _point_on_arterial(point: Vector2, road_context: Dictionary) -> bool
 
 
 static func _road_already_covers(first: Vector2, last: Vector2, road_context: Dictionary) -> bool:
-	return StreetLayoutOps._near_field_arterial(first, last, road_context, 0.075) or _on_district_street(first, last, road_context)
+	return StreetLayoutOps._near_field_arterial(first, last, road_context, StreetLayoutOps.ARTERIAL_SERVED_KM) or _on_district_street(first, last, road_context)
 
 
 ## Neighbouring districts already have streets along this edge (within

@@ -55,6 +55,14 @@ static func exists(path: String = DEFAULT_PATH) -> bool:
 
 
 ## Reads a save and rebuilds the simulation for it. Returns what
+## Deletes the save at `path`: {ok, reason}.
+static func delete(path: String = DEFAULT_PATH) -> Dictionary:
+	if not FileAccess.file_exists(path):
+		return {"ok": true, "reason": ""}
+	var error: Error = DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+	return {"ok": error == OK, "reason": "" if error == OK else "Could not delete the save (%s)." % error_string(error)}
+
+
 ## RegionSetup.build returns: region, flow, traffic_state, clock, errors.
 static func load_game(path: String = DEFAULT_PATH) -> Dictionary:
 	var file := FileAccess.open_compressed(path, FileAccess.READ, FileAccess.COMPRESSION_ZSTD)

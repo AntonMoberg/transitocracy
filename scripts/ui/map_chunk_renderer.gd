@@ -3,6 +3,7 @@ extends Node2D
 const Style = preload("res://scripts/ui/map_style.gd")
 const LocalTraffic = preload("res://scripts/simulation/local_street_traffic.gd")
 const Geometry = preload("res://scripts/ui/map_geometry.gd")
+const DistrictTemplates = preload("res://scripts/simulation/district_templates.gd")
 const FILL_SHADER = preload("res://scripts/ui/shaders/map_fill.gdshader")
 const LINE_SHADER = preload("res://scripts/ui/shaders/map_line.gdshader")
 const LAYERS = ["water", "borders", "blocks", "clearance", "sidewalks", "roads", "junctions", "structures", "street_details", "buildings"]
@@ -136,7 +137,7 @@ func tick(features_only: bool = false) -> void:
 	visible_world = map.world_bounds_of(Rect2(Vector2.ZERO, map.size))
 	_watch_geometry(started + 200)
 	var next_signature := signature()
-	if next_signature != requested_signature:
+	if next_signature != requested_signature and not _snapshot_running():
 		_start_snapshot(next_signature)
 	_poll_workers()
 	# Capture and publication share the budget. Once a mesh is ready, capture
@@ -159,6 +160,21 @@ func tick(features_only: bool = false) -> void:
 		_update_materials(ppk)
 		_evict(started + 2000)
 	last_tick_us = Time.get_ticks_usec() - started
+
+## Whether a capture of the same world is still being taken or indexed. A
+## newer state waits for it to publish rather than restart it: at fast speed a
+## day passes before a capture finishes, and restarting every day published
+## nothing, so streets opened while playing never appeared. A new world
+## (other terrain) restarts at once.
+func _snapshot_running() -> bool:
+	if snapshot_region == null or map.region.terrain != snapshot_region.terrain:
+		return false
+	if not snapshot.is_empty():
+		return true
+	for worker in workers:
+		if worker.kind in ["index", "base_index"] and int(worker.epoch) == epoch:
+			return true
+	return false
 
 func _start_snapshot(next_signature: String) -> void:
 	var old_data:Dictionary={"region":snapshot_region,"snapshot":snapshot}
@@ -238,6 +254,10 @@ func _capture_snapshot(deadline: int) -> void:
 					snapshot_cursor += 1
 					continue
 				var polygon: PackedVector2Array = area.polygon_km.duplicate()
+				# Districts joined into one (DistrictTemplates.join) share
+				# one border, drawn round the group by its first district.
+				if area.kind == "Neighborhood" and not area.neighborhood_ids.is_empty():
+					polygon = _group_border(region, region.neighborhoods[area.neighborhood_ids[0]], polygon)
 				if not polygon.is_empty():
 					polygon.append(polygon[0])
 					snapshot.features.append({"identity": "border:%d" % area.id, "kind": "line", "layer": "borders", "points": polygon, "min_ppk": 25.0 if area.kind == "Neighborhood" else (3.0 if area.kind == "City" else 0.0), "pixels": 1.0})
@@ -359,6 +379,19 @@ func _capture_neighborhood(neighborhood) -> bool:
 		developed = minf(developed, clampf(float(snapshot_region.current_day_key - int(block.redevelopment_day)) / 180.0, 0.0, 1.0))
 	snapshot.features.append({"identity": "building:%d:%d" % [neighborhood.id, block_id], "kind": "buildings", "layer": "buildings", "points": block.polygon.duplicate(), "block": block.duplicate(true), "zone": zone, "density": code % 3, "character": neighborhood.character_profile, "developed": developed, "masks": neighborhood_masks, "color": map.urban_layer.ZoneColors[zone], "min_ppk": 200.0})
 	return false
+
+## The border to draw for a district: none for one joined to another, the
+## outline round the whole group for a group's first district.
+func _group_border(region, neighborhood, polygon: PackedVector2Array) -> PackedVector2Array:
+	if neighborhood.fused_with >= 0:
+		return PackedVector2Array()
+	var members: Array = [polygon]
+	for other in region.neighborhoods:
+		if other.fused_with == neighborhood.id:
+			members.append(region.jurisdictions[other.jurisdiction_id].polygon_km)
+	if members.size() == 1:
+		return polygon
+	return DistrictTemplates._union(members)
 
 func _poll_workers() -> void:
 	for i in range(workers.size() - 1, -1, -1):

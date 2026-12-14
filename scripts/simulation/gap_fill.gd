@@ -29,6 +29,11 @@ const KINDS := {
 const WINDOW_KM := 0.6
 const MIN_KM2 := 0.002
 const MAX_KM2 := 0.3
+## Neighbouring districts rarely meet exactly: seams between them would join
+## an enclosed gap to the open land outside, so blockers are grown by this
+## much while the gap is cut out (closing openings under 20 m, narrower than
+## a street), and the gap is grown back after.
+const SEAM_KM := 0.010
 
 
 ## The gap under `point`: {polygon, area_km2} or {reason}.
@@ -48,20 +53,34 @@ static func find(region, city_id: int, point: Vector2) -> Dictionary:
 		var local: PackedVector2Array = _local(blocker, point)
 		if Geometry2D.is_point_in_polygon(Vector2.ZERO, local):
 			return {"reason": "Already built: pick land between districts."}
+		var grown: PackedVector2Array = _outer(Geometry2D.offset_polygon(local, SEAM_KM, Geometry2D.JOIN_MITER), local)
 		var next: Array = []
 		for piece in pieces:
-			for part in Geometry2D.clip_polygons(piece, local):
+			for part in Geometry2D.clip_polygons(piece, grown):
 				# A blocker wholly inside a piece comes back as a hole: keep
 				# the outline only (the check below refuses such a gap).
 				if Geometry2D.is_polygon_clockwise(part) == Geometry2D.is_polygon_clockwise(piece):
 					next.append(part)
 		pieces = next
+	# The cursor may sit in the seam margin at the gap's edge.
+	var chosen := PackedVector2Array()
 	for piece in pieces:
-		if not Geometry2D.is_point_in_polygon(Vector2.ZERO, piece):
-			continue
-		for vertex in piece:
+		if Geometry2D.is_point_in_polygon(Vector2.ZERO, piece):
+			chosen = piece
+			break
+	if chosen.is_empty():
+		for piece in pieces:
+			for index in range(piece.size()):
+				if Geometry2D.get_closest_point_to_segment(Vector2.ZERO, piece[index], piece[(index + 1) % piece.size()]).length() < SEAM_KM * 2.0:
+					chosen = piece
+					break
+			if not chosen.is_empty():
+				break
+	if not chosen.is_empty():
+		for vertex in chosen:
 			if absf(vertex.x) > WINDOW_KM - 0.001 or absf(vertex.y) > WINDOW_KM - 0.001:
 				return {"reason": "This open land is too large for a fill: place a district."}
+		var piece: PackedVector2Array = _outer(Geometry2D.offset_polygon(chosen, SEAM_KM, Geometry2D.JOIN_MITER), chosen)
 		var polygon := PackedVector2Array()
 		for vertex in piece:
 			polygon.append(vertex + point)
@@ -171,6 +190,18 @@ static func _blockers(region, box: Rect2) -> Array:
 				world.append(vertex + anchor)
 			result.append(world)
 	return result
+
+
+## The outline among offset results (the largest), or `fallback`.
+static func _outer(parts: Array, fallback: PackedVector2Array) -> PackedVector2Array:
+	var best: PackedVector2Array = fallback
+	var best_area := -1.0
+	for part in parts:
+		var area: float = absf(Geography.polygon_area(part))
+		if area > best_area:
+			best_area = area
+			best = part
+	return best
 
 
 static func _local(points: PackedVector2Array, anchor: Vector2) -> PackedVector2Array:

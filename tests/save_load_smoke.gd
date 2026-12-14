@@ -102,7 +102,12 @@ func _run() -> void:
 		errors.append("Joining after loading failed: %s" % again.get("reason", again.get("errors")))
 	else:
 		print("Joined %s after loading: %d provinces" % [after.cities[next].name, again.region.provinces.size()])
-	DirAccess.remove_absolute(ProjectSettings.globalize_path(PATH))
+	# The menu's Delete save removes it, and deleting nothing is fine.
+	var deleted: Dictionary = SaveGame.delete(PATH)
+	if not deleted.ok or SaveGame.exists(PATH):
+		errors.append("Deleting the save failed: %s" % deleted.reason)
+	if not SaveGame.delete(PATH).ok:
+		errors.append("Deleting a missing save reported a failure")
 	_finish(errors)
 
 
