@@ -290,12 +290,23 @@ static func _initialize_neighborhood(region,n,road_index:Dictionary) -> void:
 	var job_ratio:float=float(n.jobs)/maxf(1,n.job_capacity)
 	var people:float=float(n.population)/maxf(1,n.households)
 	rebuild(region,n,true,false,{},road_index)
+	_retail_share(n)
 	n.households=roundi(n.housing_capacity*clampf(home_ratio,.68,.88)) if n.initially_developed else 0
 	set_jobs(n,roundi(n.job_capacity*clampf(job_ratio,.64,.86)) if n.initially_developed else 0)
 	n.population=roundi(n.households*maxf(2.0,people))
 	allocate_occupancy(n)
 	if n.development_plan!=null:
 		n.development_plan.design_demand=maxf(1,n.base_housing_capacity*2+n.base_job_capacity)
+
+## The share of a founding district's jobs that are in shops, from what was
+## built there.
+static func _retail_share(n) -> void:
+	var jobs:=0.0
+	var retail:=0.0
+	for b in n.buildings:
+		jobs+=b.jobs
+		retail+=b.jobs*(1.0 if b.zone=="Commercial" else .5 if b.zone=="Mixed" else 0.0)
+	if jobs>0.0: n.development_retail_share=retail/jobs
 
 static func rebuild(region,n,initial:bool=false,preserve_completed:bool=false,timings:Dictionary={},road_index:Dictionary={}) -> void:
 	var started:=Time.get_ticks_usec()
@@ -577,7 +588,7 @@ static func _refabric(region,n,block_id:int,fabric:String,block_lots:Array) -> f
 	var spent:=0.0
 	for b in block_lots:
 		if b.has("upgrade_day"): continue
-		var zone:=Fabric.zone(fabric,int(block.seed))
+		var zone:=Fabric.zone(block,fabric)
 		var level:=Fabric.start_level(fabric,zone)
 		if zone==b.zone and level<=int(b.get("level",0)): continue
 		spent+=_start_upgrade(region,b,zone,level,character)

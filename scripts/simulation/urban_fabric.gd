@@ -6,8 +6,10 @@ extends RefCounted
 ## tool); a chosen fabric is a target and a cap for densification.
 ##
 ## A block stores "fabric" (an id below), "fabric_auto" (false once the
-## player chose it) and "lots_fabric" (the fabric its lots were laid out in;
-## densification moves "fabric" up and rebuilds on the same lots).
+## player chose it), "lots_fabric" (the fabric its lots were laid out in;
+## densification moves "fabric" up and rebuilds on the same lots) and
+## "lots_zone" (the use they were laid out for; blocks of older saves have
+## none and keep the use GROWN_ZONES gives them).
 
 const Character = preload("res://scripts/simulation/neighborhood_character.gd")
 const Roads = preload("res://scripts/simulation/road_link_data.gd")
@@ -33,10 +35,10 @@ const ORDER := [DOWNTOWN, CORE, MAIN_STREET, APARTMENTS, ROWS, SUBURBAN, SHOPS, 
 ## the fabric was chosen; density: the lot geometry (ParcelGeometry);
 ## character: the lot character.
 const FABRICS := {
-	DOWNTOWN: {"zones": [["Office", 45], ["Mixed", 55]], "level": {"Office": 3, "Mixed": 4}, "max": 4, "density": 2, "character": Character.COURTYARD,
-		"blurb": "Office and mixed-use towers"},
-	CORE: {"zones": [["Mixed", 80], ["Office", 20]], "level": {"Mixed": 3, "Office": 2}, "max": 4, "density": 2, "character": Character.COURTYARD,
-		"blurb": "Shops below five-floor flats"},
+	DOWNTOWN: {"zones": [["Office", 60], ["Commercial", 20], ["Mixed", 20]], "level": {"Office": 2, "Commercial": 2, "Mixed": 4}, "max": 4, "density": 2, "character": Character.COURTYARD,
+		"blurb": "Office towers and big stores, a few flats"},
+	CORE: {"zones": [["Office", 35], ["Commercial", 30], ["Mixed", 35]], "level": {"Office": 1, "Commercial": 1, "Mixed": 3}, "max": 4, "density": 2, "character": Character.COURTYARD,
+		"blurb": "Offices, shopping streets and some five-floor flats"},
 	MAIN_STREET: {"zones": [["Mixed", 100]], "level": {"Mixed": 2}, "max": 3, "density": 1, "character": Character.FINE_GRAIN,
 		"blurb": "Shops below two or three floors of flats"},
 	APARTMENTS: {"zones": [["Residential", 100]], "level": {"Residential": 2}, "max": 3, "density": 2, "character": Character.FINE_GRAIN,
@@ -51,8 +53,15 @@ const FABRICS := {
 		"blurb": "Works and warehouses"},
 }
 
+## Uses of blocks that grew into a fabric (and of blocks from older saves):
+## mostly mixed, so a growing town keeps the homes it builds over.
+const GROWN_ZONES := {
+	DOWNTOWN: [["Office", 45], ["Mixed", 55]],
+	CORE: [["Mixed", 80], ["Office", 20]],
+}
+
 ## Intensity bands, from the top: a block at or above a band's floor takes it.
-const BANDS := [[0.87, DOWNTOWN], [0.77, CORE], [0.63, APARTMENTS], [0.40, ROWS]]
+const BANDS := [[0.87, DOWNTOWN], [0.72, CORE], [0.60, APARTMENTS], [0.40, ROWS]]
 ## Main roads lift intensity within this reach, by up to ARTERIAL_LIFT.
 const ARTERIAL_REACH_KM := 0.14
 const ARTERIAL_LIFT := 0.12
@@ -84,10 +93,23 @@ static func spec(fabric: String) -> Dictionary:
 	return FABRICS.get(fabric, FABRICS[ROWS])
 
 
-## The zone a block of a fabric holds: drawn from its seed by the fabric's
-## shares, so a downtown has office and mixed-use blocks side by side.
-static func zone(fabric: String, seed_value: int) -> String:
-	var zones: Array = spec(fabric).zones
+## The use a new block of a fabric is laid out for: drawn from its seed by the
+## fabric's shares, so a downtown has offices, shops and flats side by side.
+static func new_zone(fabric: String, seed_value: int) -> String:
+	return _draw(spec(fabric).zones, seed_value)
+
+
+## The use a block holds in `fabric` (its own, or one it may rise to): the one
+## its lots were laid out for while the fabric has that, else drawn anew.
+static func zone(block: Dictionary, fabric: String) -> String:
+	var laid_out: String = block.get("lots_zone", "")
+	for option in spec(fabric).zones:
+		if option[0] == laid_out:
+			return laid_out
+	return _draw(GROWN_ZONES.get(fabric, spec(fabric).zones), int(block.get("seed", 0)))
+
+
+static func _draw(zones: Array, seed_value: int) -> String:
 	var choice: int = posmod(seed_value, 100)
 	for option in zones:
 		choice -= int(option[1])
@@ -107,7 +129,7 @@ static func block_plan(block: Dictionary) -> Dictionary:
 	# block that moved up since rebuilds on the same lots.
 	var fabric: String = block.get("lots_fabric", block.get("fabric", ROWS))
 	var data: Dictionary = spec(fabric)
-	var zone_name: String = zone(fabric, int(block.get("seed", 0)))
+	var zone_name: String = zone(block, fabric)
 	return {"fabric": fabric, "zone": zone_name, "density": int(data.density), "character": data.character, "level": start_level(fabric, zone_name)}
 
 
@@ -334,11 +356,13 @@ static func assign(region, city_id: int, layout, chosen: Dictionary = {}, shown:
 			if block.get("fabric", "") != wanted or block.get("fabric_auto", true):
 				block["fabric"] = wanted
 				block["lots_fabric"] = wanted
+				block["lots_zone"] = new_zone(wanted, int(block.get("seed", 0)))
 				block["fabric_auto"] = false
 				changed = true
 		elif not block.has("fabric"):
 			block["fabric"] = auto if FABRICS.has(auto) else auto_fabric(ctx, block_center(block))
 			block["lots_fabric"] = block.fabric
+			block["lots_zone"] = new_zone(block.fabric, int(block.get("seed", 0)))
 			block["fabric_auto"] = true
 			changed = true
 		layout.blocks[index] = block
@@ -365,7 +389,7 @@ static func zone_shares(layout) -> Dictionary:
 		if block.park or block.get("demolished", false) or not block.has("fabric"):
 			continue
 		var area: float = float(block.get("area_ha", 1.0))
-		areas[zone(block.fabric, int(block.seed))] += area
+		areas[zone(block, block.fabric)] += area
 		total += area
 	if total <= 0.0:
 		return {}

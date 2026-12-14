@@ -26,7 +26,8 @@ const FADE_SECONDS := 0.5
 const REFRESH_SECONDS := 0.5
 const REFRESH_BUDGET_USEC := 800
 const ROAD_HEIGHT := 0.16
-const COLORS := [Color("f4f4f1"), Color("d5d9dc"), Color("8d969c"), Color("3f474d"), Color("b5483f"), Color("3f6f9e"), Color("5d7f63"), Color("d8b25a")]
+## Mostly white, greys and black, as on real streets.
+const COLORS := [Color("f4f4f1"), Color("f4f4f1"), Color("d5d9dc"), Color("d5d9dc"), Color("8d969c"), Color("8d969c"), Color("3f474d"), Color("3f474d"), Color("3f474d"), Color("b5483f"), Color("3f6f9e"), Color("5d7f63"), Color("d8b25a")]
 
 var region
 ## (link index, link) -> Vector4(served x, served y, queue x, queue y); x is INF
@@ -79,7 +80,7 @@ func _init() -> void:
 	multimesh = MultiMesh.new()
 	multimesh.transform_format = MultiMesh.TRANSFORM_3D
 	multimesh.use_colors = true
-	multimesh.mesh = _car_mesh()
+	multimesh.mesh = car_mesh()
 	custom_aabb = AABB(Vector3(-50000, -10, -50000), Vector3(100000, 100, 100000))
 
 
@@ -655,7 +656,7 @@ func _draw_cars() -> void:
 
 
 ## A low-poly car along +x: body in the car's colour, dark glass, lighter roof.
-static func _car_mesh() -> ArrayMesh:
+static func car_mesh() -> ArrayMesh:
 	var tool := SurfaceTool.new()
 	tool.begin(Mesh.PRIMITIVE_TRIANGLES)
 	_box(tool, Vector3(-2.2, 0.25, -0.9), Vector3(2.2, 0.85, 0.9), 0.0, Color.WHITE)

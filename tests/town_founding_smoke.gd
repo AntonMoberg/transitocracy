@@ -8,6 +8,7 @@ const TestWorld = preload("res://tests/test_world.gd")
 const RoadGraph = preload("res://scripts/simulation/road_graph.gd")
 const TownFounding = preload("res://scripts/world/town_founding.gd")
 const ProvinceWorld = preload("res://scripts/world/province_world.gd")
+const Fabric = preload("res://scripts/simulation/urban_fabric.gd")
 
 var errors := PackedStringArray()
 
@@ -15,6 +16,7 @@ var errors := PackedStringArray()
 func _initialize() -> void:
 	for seed_value in [1729, 8752568]:
 		_run(seed_value)
+	_older_blocks()
 	if errors.is_empty():
 		print("Town founding passed.")
 	else:
@@ -55,7 +57,30 @@ func _run(seed_value: int) -> void:
 						errors.append("seed %d: districts of %s overlap by %.3f km²" % [seed_value, region.cities[city_id].name, absf(_area(part))])
 			polygons.append(layout.polygon)
 		counts.append(polygons.size())
+	# Downtown (the four districts at the cross) is where people work.
+	var people := 0
+	var jobs := 0
+	for neighborhood_id in start.neighborhood_ids.slice(0, 4):
+		people += region.neighborhoods[neighborhood_id].population
+		jobs += region.neighborhoods[neighborhood_id].jobs
+	print("seed %d: downtown has %d residents and %d jobs" % [seed_value, people, jobs])
+	if jobs < people * 1.4:
+		errors.append("seed %d: downtown has only %d jobs for %d residents" % [seed_value, jobs, people])
 	print("seed %d: towns founded with %s districts" % [seed_value, counts])
+
+
+## Blocks of saves from before downtowns had shops keep their use, and a block
+## laid out for a use keeps it as it grows.
+func _older_blocks() -> void:
+	for value in range(100):
+		var core: String = Fabric.block_plan({"fabric": "Core", "lots_fabric": "Core", "seed": value}).zone
+		var downtown: String = Fabric.block_plan({"fabric": "Downtown", "lots_fabric": "Downtown", "seed": value}).zone
+		if core != ("Mixed" if value < 80 else "Office") or downtown != ("Office" if value < 45 else "Mixed"):
+			errors.append("a block of an older save changed use (seed %d: %s, %s)" % [value, core, downtown])
+			return
+		if Fabric.zone({"lots_fabric": "Core", "lots_zone": "Commercial", "seed": value}, "Downtown") != "Commercial":
+			errors.append("shops changed use when their block grew into downtown")
+			return
 
 
 ## Origin-shifted, so float32 coordinates near 1,200 km keep their precision.

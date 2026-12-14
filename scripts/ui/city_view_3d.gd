@@ -25,6 +25,7 @@ const TransitNetwork = preload("res://scripts/simulation/transit_network.gd")
 const LocalTraffic = preload("res://scripts/simulation/local_street_traffic.gd")
 const TransitStreets = preload("res://scripts/simulation/transit_streets.gd")
 const TrafficLayer = preload("res://scripts/ui/traffic_layer.gd")
+const ParkedCars = preload("res://scripts/ui/parked_cars.gd")
 const TRAFFIC_SHADER = """
 shader_type spatial;
 render_mode unshaded, cull_disabled;
@@ -105,6 +106,7 @@ var traffic_material: ShaderMaterial
 var traffic_cursor := 0
 var traffic_next_msec := 0
 var cars_node # TrafficLayer: animated cars
+var parked_node # ParkedCars: cars in the kerbside bays
 var street_key := ""
 var street_node: Node3D
 var street_thread: Thread
@@ -263,10 +265,11 @@ func clear() -> void:
 	pending.clear()
 	pending_details.clear()
 	detail_jobs.clear()
-	for node in [static_node, roads_node, transit_node, draft_node, road_draft_node, street_node, labels_node, info_node, flow_node, traffic_node, cars_node]:
+	for node in [static_node, roads_node, transit_node, draft_node, road_draft_node, street_node, labels_node, info_node, flow_node, traffic_node, cars_node, parked_node]:
 		if node != null:
 			node.queue_free()
 	cars_node = null
+	parked_node = null
 	street_node = null
 	labels_node = null
 	street_key = ""
@@ -491,6 +494,7 @@ func _process(delta: float) -> void:
 		_replace("flow_node", _build_flows(map.flow_trace))
 	_sync_traffic()
 	_sync_cars(delta)
+	_sync_parked_cars()
 	var started: int = Time.get_ticks_msec()
 	while not pending.is_empty() and Time.get_ticks_msec() - started < BUILD_BUDGET_MSEC:
 		_build_neighborhood(pending.pop_front())
@@ -1175,6 +1179,20 @@ func _sync_cars(delta: float) -> void:
 	cars_node.local_districts = map.live_traffic_state.local_districts if map.live_traffic_state != null else {}
 	cars_node.sync_streets(region, city_id, city_bounds.grow(0.5), origin_km, hash([city_id, region.generation_seed, TransitStreets._revision(region)]))
 	cars_node.advance(delta if host.playing else 0.0)
+
+
+func _sync_parked_cars() -> void:
+	var source: Dictionary = _detail_source()
+	if source.is_empty() or distance > TrafficLayer.SHOW_WITHIN_M:
+		if parked_node != null:
+			parked_node.visible = false
+		return
+	if parked_node == null:
+		parked_node = ParkedCars.new()
+		world.add_child(parked_node)
+	parked_node.visible = true
+	parked_node.sync(host.region, city_id, source, origin_km)
+	parked_node.update(host.region, host.traffic_state, distance)
 
 
 # --- Live traffic ---------------------------------------------------------------
