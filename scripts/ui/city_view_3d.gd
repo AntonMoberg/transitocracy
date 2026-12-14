@@ -26,6 +26,10 @@ const LocalTraffic = preload("res://scripts/simulation/local_street_traffic.gd")
 const TransitStreets = preload("res://scripts/simulation/transit_streets.gd")
 const TrafficLayer = preload("res://scripts/ui/traffic_layer.gd")
 const ParkedCars = preload("res://scripts/ui/parked_cars.gd")
+const PeopleLayer = preload("res://scripts/ui/people_layer.gd")
+const Footways = preload("res://scripts/ui/footways.gd")
+const FootTraffic = preload("res://scripts/simulation/foot_traffic.gd")
+const PEOPLE_CELL_M := 40.0
 const JunctionSigns = preload("res://scripts/ui/junction_signs.gd")
 const Junctions = preload("res://scripts/simulation/junction_types.gd")
 const TRAFFIC_SHADER = """
@@ -110,6 +114,8 @@ var traffic_material: ShaderMaterial
 var traffic_cursor := 0
 var traffic_next_msec := 0
 var cars_node # TrafficLayer: animated cars
+var footways_key := 0
+var foot_traffic := FootTraffic.new()
 var parked_node # ParkedCars: cars in the kerbside bays
 var red_kerbs_node: Node3D # in parked_node: no parking where buses and trams turn
 var red_kerbs_key := 0
@@ -1201,8 +1207,48 @@ func _sync_cars(delta: float) -> void:
 		signs_node.visible = true
 		signs_node.sync(cars_node.lanes, source, origin_km)
 		signs_node.show_lights(cars_node.now, distance)
+	_sync_people(source)
 	cars_node.fleet.sync(region, city_id, origin_km, fposmod(host.calendar_clock.unix_seconds / 3600.0, 24.0))
 	cars_node.advance(delta if host.playing else 0.0)
+
+
+## People and cyclists: the sidewalks once the crosswalks are known, and the
+## numbers for the hour.
+func _sync_people(source: Dictionary) -> void:
+	var region = host.region
+	cars_node.show_people(distance < PeopleLayer.SHOW_WITHIN_M)
+	if cars_node.lanes == null or source.is_empty() or distance >= PeopleLayer.SHOW_WITHIN_M:
+		return
+	var ids: Array = region.cities[city_id].neighborhood_ids
+	var parts: Array = [cars_node.lanes.get_instance_id(), source.epoch, source.stop_lines.size(), city_id]
+	for id in ids:
+		parts.append(region.neighborhoods[id].building_geometry_revision)
+	var key: int = hash(parts)
+	if key != footways_key or not cars_node.people.ready_to_walk:
+		footways_key = key
+		var lanes = cars_node.lanes
+		var built: Dictionary = {}
+		for cell in ParkedCars._buildings(region, city_id):
+			var middle: Vector2 = ((Vector2(cell) + Vector2(0.5, 0.5)) * ParkedCars.BUILDING_CELL_KM - origin_km) * 1000.0
+			built[Vector2i((middle / PEOPLE_CELL_M).floor())] = true
+		var districts := PackedInt32Array()
+		for way in range(lanes.way_from.size()):
+			var from: Array = lanes.sources[lanes.way_source[way]]
+			var place: int = ids.find(from[1]) if from[0] == 1 else -1
+			if from[0] == 0:
+				# A main road: the nearest district's.
+				var middle: Vector2 = origin_km + lanes.way_tracks[way][0].points[lanes.way_tracks[way][0].points.size() / 2] * 0.001
+				var best := 1.2
+				for index in range(ids.size()):
+					var away: float = middle.distance_to(region.neighborhoods[ids[index]].position_km)
+					if away < best:
+						best = away
+						place = index
+			districts.append(place)
+		cars_node.set_footways(Footways.build(lanes, built, PEOPLE_CELL_M, districts), ids.size())
+	if foot_traffic.update(region, host.flow_profile, city_id, int(fposmod(host.calendar_clock.unix_seconds / 3600.0, 24.0)), 500) or not foot_traffic.walking.is_empty():
+		cars_node.people.targets = foot_traffic.walking
+		cars_node.bikes.target = Array(foot_traffic.cycling).reduce(func(sum: float, value: float) -> float: return sum + value, 0.0)
 
 
 func _sync_parked_cars() -> void:

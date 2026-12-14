@@ -50,6 +50,7 @@ class Track:
 	var ramp := false
 	## Car ids, the one furthest along first (kept by the traffic layer).
 	var cars: Array[int] = []
+	var bikes: Array[int] = [] # cyclists likewise (BikeLayer)
 	var active := false
 	## Curves: their place in `curves`. Lanes: the curve a car last took into
 	## them (an index, as a reference back would keep both alive for good).
@@ -417,6 +418,8 @@ func place_lines(lines: Array, origin_km: Vector2) -> void:
 				for line in cells.get(cell + Vector2i(dx, dy), []):
 					if line.direction.dot(heading) < -0.95 and ((line.node - origin_km) * 1000.0).distance_to(node) < MERGE_M + 0.6:
 						way_line[way] = line
+						if line.has("crossing"):
+							line["crossing_m"] = line.crossing.map(func(end: Vector2) -> Vector2: return (end - origin_km) * 1000.0)
 						# How far before the lane's end the line crosses it.
 						var back: float = (track.points[-1] - (line.point - origin_km) * 1000.0).dot(heading)
 						way_stop[way] = clampf(back + CAR_FRONT_M, 2.0, 25.0)

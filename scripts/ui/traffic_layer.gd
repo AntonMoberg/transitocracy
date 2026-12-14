@@ -23,12 +23,16 @@ const Lanes = preload("res://scripts/simulation/traffic_lanes.gd")
 const LocalTraffic = preload("res://scripts/simulation/local_street_traffic.gd")
 const Junctions = preload("res://scripts/simulation/junction_types.gd")
 const TransitFleet = preload("res://scripts/ui/transit_fleet.gd")
+const PeopleLayer = preload("res://scripts/ui/people_layer.gd")
+const BikeLayer = preload("res://scripts/ui/bike_layer.gd")
 
 const PACE := 2.0 # seconds on the streets (cars, lights, stops) in one of the player's
 const STEP_SECONDS := 0.1 # at most, of the streets' time
 const MAX_CARS := 2000
 const SHOW_WITHIN_M := 3000.0 # camera distance; cars are specks beyond
 const SPACING_M := 7.0 # centre to centre in a standing queue
+const CAR_FRONT := 2.8 # from a car's middle to the line it waits at (TrafficLanes.CAR_FRONT_M)
+const START_M := 10.0 # trips start this far into a street, past its crosswalk
 const CLOSE_M := 4.8 # ... from the rear of the one ahead to the next one's centre
 const GAP_SECONDS := 5.0 # room a car wants in the traffic it gives way to...
 const SHORT_GAP_SECONDS := 2.5 # ... and what it makes do with after half a minute
@@ -94,6 +98,8 @@ var car_ride := PackedInt32Array() # a bus or tram: its number in the fleet; -1 
 var let_in: Dictionary = {} # junction -> the bus or tram the others let in
 var let_in_full: Dictionary = {} # ... whether it waits for room in the street beyond
 var fleet: TransitFleet # not in `count` and way_count: those are cars
+var people: PeopleLayer
+var bikes: BikeLayer # they have ids of their own among the cars'
 var free_ids: Array[int] = []
 var count := 0
 var active: Array = [] # Tracks with cars
@@ -111,6 +117,12 @@ func _init() -> void:
 	fleet = TransitFleet.new()
 	fleet.layer = self
 	add_child(fleet)
+	people = PeopleLayer.new()
+	people.layer = self
+	add_child(people)
+	bikes = BikeLayer.new()
+	bikes.layer = self
+	add_child(bikes)
 
 
 func _exit_tree() -> void:
@@ -147,6 +159,9 @@ func _finish_build(discard: bool) -> void:
 ## Drive on new lanes; cars on streets that did not change stay where they are.
 func set_lanes(new_lanes) -> void:
 	fleet.recall()
+	bikes.clear()
+	bikes.set_ways(null)
+	people.ready_to_walk = false # until the sidewalks are laid out again
 	var staying: Dictionary = {}
 	for track in active:
 		if track.target == null:
@@ -199,6 +214,8 @@ func set_lanes(new_lanes) -> void:
 
 func clear_cars() -> void:
 	fleet.recall()
+	bikes.clear()
+	people.clear()
 	for track in active:
 		track.cars.clear()
 		track.active = false
@@ -229,8 +246,14 @@ func advance(delta: float) -> void:
 			_start_trips(remaining / steps)
 			fleet.set_off(remaining / steps)
 			_drive(remaining / steps)
+			if people.visible:
+				people.step(remaining / steps)
+				bikes.step(remaining / steps)
 	_draw_cars()
 	fleet.draw()
+	if people.visible:
+		people.draw(delta * pace)
+		bikes.draw(delta * pace)
 	last_step_usec = Time.get_ticks_usec() - started
 
 
@@ -453,7 +476,25 @@ func _activate(track) -> void:
 		active.append(track)
 
 
-func _new_car(track, s: float, speed: float, at: int) -> int:
+## Where people walk and cycle, once the crosswalks are painted.
+func set_footways(footways, districts: int) -> void:
+	people.set_ways(footways, districts)
+	bikes.set_ways(footways)
+
+
+## People and bikes come and go with the camera's height.
+func show_people(on: bool) -> void:
+	if people.visible == on:
+		return
+	people.visible = on
+	bikes.visible = on
+	if not on:
+		people.clear()
+		bikes.clear()
+
+
+## An id for someone who keeps the cars' rules but is none of them.
+func take_id() -> int:
 	var id: int
 	if free_ids.is_empty():
 		id = car_track.size()
@@ -463,20 +504,32 @@ func _new_car(track, s: float, speed: float, at: int) -> int:
 			field.append(0)
 	else:
 		id = free_ids.pop_back()
-	car_track[id] = track
 	car_next[id] = null
 	car_decided[id] = 0
+	car_s[id] = 0.0
+	car_speed[id] = 0.0
+	car_wait[id] = 0.0
+	car_go[id] = 0
+	car_halted[id] = -1.0
+	car_ride[id] = -1
+	return id
+
+
+func free_id(id: int) -> void:
+	car_next[id] = null
+	free_ids.append(id)
+
+
+func _new_car(track, s: float, speed: float, at: int) -> int:
+	var id: int = take_id()
+	car_track[id] = track
 	car_s[id] = s
 	car_speed[id] = speed
 	car_pace[id] = rng.randf_range(0.92, 1.08)
 	car_size[id] = 0.0 if fresh else 1.0
 	car_leaving[id] = 0
-	car_wait[id] = 0.0
-	car_go[id] = 0
-	car_halted[id] = -1.0
 	car_color[id] = rng.randi() % COLORS.size()
 	car_tail[id] = SPACING_M - CLOSE_M
-	car_ride[id] = -1
 	car_plan[id] = -1
 	track.cars.insert(at, id)
 	way_count[track.way] += 1
@@ -562,8 +615,9 @@ func _start_trips(delta: float) -> void:
 			if way >= 0:
 				var tracks: Array = lanes.way_tracks[way]
 				var track = tracks[rng.randi() % tracks.size()]
-				if track.cars.is_empty() or car_s[track.cars[-1]] > room(track.cars[-1]):
-					_new_car(track, 0.0, 3.0, track.cars.size())
+				var s: float = minf(START_M, track.length * 0.3)
+				if track.cars.is_empty() or car_s[track.cars[-1]] > s + room(track.cars[-1]):
+					_new_car(track, s, 1.0, track.cars.size())
 			break
 
 
@@ -697,6 +751,10 @@ func _drive(delta: float) -> void:
 					var line: float = maxf(0.0, track.length - lanes.way_stop[track.way])
 					if s < line + 0.3 and line + 0.3 - s >= speed * speed / (2.0 * BRAKING) and lanes.light(track.way, now) < 2:
 						ahead = minf(ahead, maxf(s, line))
+				if not on_curve and people.before(track.way):
+					var line: float = maxf(0.0, track.length - lanes.way_stop[track.way])
+					if s < line + 0.3 and line - s < 40.0 and line + 0.3 - s >= speed * speed / (2.0 * BRAKING):
+						ahead = minf(ahead, maxf(s, line))
 			ahead = minf(ahead, hold)
 			if ride != null and car_leaving[id] == 1:
 				ahead = minf(ahead, s)
@@ -732,7 +790,9 @@ func _drive(delta: float) -> void:
 				else:
 					_remove_car(track, id)
 				continue
-			if s >= track.length and not blocked and (ride == null or next != null):
+			# A trip that ends here ends before the line and the crosswalk.
+			var last_m: float = track.length if on_curve or next != null or not first or ride != null or car_decided[id] == 0 else maxf(track.length * 0.5, track.length - lanes.way_stop[track.way])
+			if s >= last_m and not blocked and (ride == null or next != null):
 				if not on_curve:
 					_release(track.way)
 				if next == null:
@@ -758,8 +818,8 @@ func _drive(delta: float) -> void:
 					next.target.curve_id = next.curve_id
 				_activate(next)
 				continue
-			if next == null and first and not on_curve and ride == null and track.length - s < speed * FADE_SECONDS:
-				car_size[id] = minf(car_size[id], (track.length - s) / maxf(0.1, speed * FADE_SECONDS))
+			if next == null and first and not on_curve and ride == null and last_m - s < speed * FADE_SECONDS:
+				car_size[id] = minf(car_size[id], (last_m - s) / maxf(0.1, speed * FADE_SECONDS))
 			ahead = s - room(id)
 			first = false
 		if track.cars.is_empty():
@@ -817,6 +877,8 @@ func _may_enter(id: int, track, next, left: float) -> int:
 					return WAIT
 			elif _rank(car_track[waiting].way) >= 0 and lanes.conflict(car_next[waiting], next):
 				return WAIT
+	if people.visible and (people.blocks(next, left < car_speed[id] * car_speed[id] / (2.0 * BRAKING) - 0.5) or bikes.blocks(id, track, next, rank)):
+		return WAIT
 	for curve in lanes.node_curves[node]:
 		if curve.source == track and curve.tail < 0:
 			continue # it follows that one at a distance

@@ -628,10 +628,14 @@ static func prepare(source:Dictionary) -> void:
 				var across:Vector2=arm.band.across
 				var slant:float=across.dot(direction)
 				stop=center+direction*((CROSSWALK_M*.5+2.0)*.001/slant+walk_half*.9*absf(normal.dot(across))/slant)
-				stop_lines.append({"node":node.point,"point":stop,"direction":direction,"lanes":walk_half,"kerb":arm.half})
+				var crossing:Array=[]
+				for end in [-arm.half,arm.half]:
+					crossing.append(center+normal*end-direction*(normal.dot(across)*end/slant))
+				stop_lines.append({"node":node.point,"point":stop,"direction":direction,"lanes":walk_half,"kerb":arm.half,"crossing":crossing})
 				continue
 			stop_lines.append({"node":node.point,"point":stop,"direction":direction,"lanes":walk_half,"kerb":arm.half})
 			if arm.get("no_crosswalk",false): continue
+			stop_lines[-1]["crossing"]=[center-normal*arm.half,center+normal*arm.half]
 			# Kerb to kerb (parking stops short of it).
 			var stripes:int=floori(arm.half*2.0/.0009)
 			for stripe in range(stripes):
