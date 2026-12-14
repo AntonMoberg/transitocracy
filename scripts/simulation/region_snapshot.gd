@@ -118,6 +118,7 @@ static func _copy_region(source):
 		n.built_fraction = original.built_fraction
 		n.block_zoning = original.block_zoning.duplicate()
 		n.character_profile = original.character_profile
+		n.fused_with = original.fused_with
 		n.building_model_version = original.building_model_version
 		n.buildings = original.buildings.duplicate(true)
 		n.building_geometry_revision = original.building_geometry_revision

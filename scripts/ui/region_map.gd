@@ -146,6 +146,9 @@ var transit_draft_line: Dictionary = {}
 var transit_hover_point := Vector2(NAN, NAN)
 ## TransitTool task ("stops", "line" or "") and the stop selected for editing.
 var transit_task := ""
+var transit_mode := "Bus"
+## The placed stop the pointer has snapped to, or -1.
+var transit_hover_stop := -1
 var transit_selected_stop := -1
 ## Stops of the line being drawn, and the travel direction a stop placed at the
 ## hover point would serve (ZERO when none).
@@ -1089,6 +1092,7 @@ func _draw_dynamic_content(pen) -> void:
 		# when switching modes or crossing a zoom band.
 		if park_mode.is_empty() and district_placing.is_empty(): _draw_zoning_candidates(pen)
 		_draw_park_selection(pen)
+		_draw_districts_under_construction(pen)
 		_draw_district_ghost(pen)
 	# Accessibility/desirability circles belong to trip analysis. The normal
 	# map shows the actual developed blocks and ordinary place labels.
@@ -1575,7 +1579,9 @@ func _offset_polyline(screen_points: PackedVector2Array, offset: float) -> Packe
 		var first_normal: Vector2 = first_segment.orthogonal()
 		var second_normal: Vector2 = second_segment.orthogonal()
 		var bisector: Vector2 = (first_normal + second_normal).normalized()
-		var direction: Vector2 = second_normal if bisector == Vector2.ZERO else bisector / maxf(0.35, bisector.dot(second_normal))
+		# Turning back (a line reversing): the lane runs to the end on its
+		# own side and crosses over on the way back.
+		var direction: Vector2 = first_normal if bisector == Vector2.ZERO or first_segment.dot(second_segment) < -0.85 else bisector / maxf(0.35, bisector.dot(second_normal))
 		shifted.append(screen_points[index] + direction * offset)
 	return shifted
 
@@ -2420,12 +2426,20 @@ func _draw_transit(pen) -> void:
 		if not transit_draft_line.is_empty():
 			_draw_transit_line(pen, transit_draft_line, Color("26363c", 0.75), ribbon, true)
 		_draw_transit_stops(pen, ribbon)
+	elif transit_drawing:
+		# Over the 3D top view, which shows stops as street furniture: the
+		# chosen mode's stops as circles to click.
+		_draw_transit_stops(pen, ribbon, transit_mode)
 	for index in range(transit_draft_points.size()):
 		var stop: Dictionary = TransitNetwork.find_stop(region, int(transit_draft_stop_ids[index])) if index < transit_draft_stop_ids.size() else {}
 		var at: Vector2 = _stop_screen_position(stop, ribbon) if not stop.is_empty() else _world_to_screen(transit_draft_points[index])
 		pen.draw_arc(at, ribbon + 8.0, 0.0, TAU, 24, Color("26363c"), 2.5, true)
 	if transit_drawing and not is_nan(transit_hover_point.x):
-		var hover_at: Vector2 = _world_to_screen(transit_hover_point)
+		var hovered: Dictionary = TransitNetwork.find_stop(region, transit_hover_stop) if transit_hover_stop >= 0 else {}
+		var hover_at: Vector2 = _world_to_screen(transit_hover_point) if hovered.is_empty() else _stop_screen_position(hovered, ribbon)
+		if not hovered.is_empty():
+			# Snapped to a stop: a ring round it.
+			pen.draw_arc(hover_at, ribbon + 9.0, 0.0, TAU, 28, Color("287b88"), 3.0, true)
 		if transit_hover_travel != Vector2.ZERO:
 			var travel: Vector2 = transit_hover_travel.rotated(map_rotation).normalized()
 			hover_at += Vector2(-travel.y, travel.x) * (ribbon + 6.0)
@@ -2437,12 +2451,8 @@ func _draw_transit(pen) -> void:
 
 
 ## Where a placed stop is drawn: beside the street on its side (metro on the line).
-func _stop_screen_position(stop: Dictionary, width: float) -> Vector2:
-	var at: Vector2 = _world_to_screen(stop.point)
-	if String(stop.mode) == "Metro" or not stop.has("side"):
-		return at
-	var travel: Vector2 = TransitNetwork.travel_vector(stop).rotated(map_rotation)
-	return at + Vector2(-travel.y, travel.x) * (width * 1.5 + 5.0)
+func _stop_screen_position(stop: Dictionary, _width: float = 0.0) -> Vector2:
+	return _world_to_screen(TransitNetwork.stop_marker(stop, 1.0 / maxf(0.001, _map_scale() * zoom)))
 
 
 ## A chevron pointing along `direction`.
@@ -2454,7 +2464,7 @@ func _draw_transit_arrow(pen, at: Vector2, direction: Vector2, size_px: float, c
 
 ## Placed stops: circles for bus, diamonds for tram, squares for metro; outlined
 ## in the colour of a line that serves them, grey while no line does.
-func _draw_transit_stops(pen, width: float) -> void:
+func _draw_transit_stops(pen, width: float, only_mode: String = "") -> void:
 	if region.transit_stops.is_empty():
 		return
 	var colors: Dictionary = {}
@@ -2466,12 +2476,15 @@ func _draw_transit_stops(pen, width: float) -> void:
 	var font := get_theme_default_font()
 	var names: bool = transit_drawing and _pixels_per_meter() >= 0.25
 	for stop in region.transit_stops:
+		if not only_mode.is_empty() and String(stop.mode) != only_mode:
+			continue
 		var at: Vector2 = _stop_screen_position(stop, width)
 		if not Rect2(Vector2.ZERO, size).grow(20.0).has_point(at):
 			continue
 		var color: Color = colors.get(int(stop.id), Color("7a8a90"))
 		var outline := PackedVector2Array()
-		match String(stop.mode):
+		# Drawing a line every stop is a circle to click.
+		match "" if transit_task == "line" else String(stop.mode):
 			"Metro":
 				outline = PackedVector2Array([at + Vector2(-radius, -radius), at + Vector2(radius, -radius), at + Vector2(radius, radius), at + Vector2(-radius, radius)])
 			"Tram":
@@ -2495,24 +2508,37 @@ func _draw_transit_stops(pen, width: float) -> void:
 ## forth is two, one on each side of the street.
 func _draw_transit_line(pen, line: Dictionary, color: Color, width: float, dashed: bool) -> void:
 	var path := PackedVector2Array()
-	for point in line.path_points:
+	var mode: String = String(line.get("mode", "Bus"))
+	var loop: bool = bool(line.get("loop", false))
+	var world: PackedVector2Array = TransitNetwork.rounded_path(line.path_points, mode, loop)
+	if loop and mode != "Metro" and world.size() > 1:
+		world.append(world[0])
+	for point in world:
 		path.append(_world_to_screen(point))
 	if path.size() < 2 or not Rect2(Vector2.ZERO, size).grow(200.0).intersects(_points_rect(path)):
 		return
-	var mode: String = String(line.get("mode", "Bus"))
-	var loop: bool = bool(line.get("loop", false))
-	if loop and mode != "Metro":
-		path.append(path[0])
 	if mode == "Metro":
 		width += 1.5
 	var kinds: Array = line.get("segments", [])
+	# Half a stroke plus a clear gap from the centreline, so the two
+	# directions read as separate lines.
+	var gap: float = width * 0.5 + 3.0
 	for direction in ([1] if loop else [1, -1]):
 		var points: PackedVector2Array = path.duplicate()
 		if direction < 0:
 			points.reverse()
-		# Half a stroke plus a clear gap from the centreline, so the two
-		# directions read as separate lines.
-		var lane: PackedVector2Array = _offset_polyline(points, -(width * 0.5 + 3.0))
+		var lane: PackedVector2Array
+		if loop and mode != "Metro":
+			# Laid out at its termini: one track past the platform.
+			var layout: Dictionary = TransitNetwork.lane_layout(line, world)
+			lane = PackedVector2Array()
+			var dense: PackedVector2Array = layout.points
+			for index in range(dense.size()):
+				var screen: Vector2 = _world_to_screen(dense[index])
+				var ahead: Vector2 = _world_to_screen(dense[index] + TransitNetwork.travel_normal(dense, index) * 0.001)
+				lane.append(screen + (ahead - screen).normalized() * gap * float(layout.place[index]))
+		else:
+			lane = _offset_polyline(points, -gap)
 		if mode == "Metro":
 			# Tunnels dashed, viaducts solid with a dark casing.
 			for leg in range(lane.size() - 1):
@@ -3985,6 +4011,23 @@ func _draw_staged_district(pen,outline:PackedVector2Array) -> void:
 	outline.append(outline[0])
 	pen.draw_polyline(outline,Color("1f6f95"),2.5,true)
 
+## Districts still laying out their streets: a placed one shows nothing on
+## the map until its first step opens, so it gets a dashed outline here, and
+## the placement tool can be seen to snap to it and refuse to overlap it.
+func _draw_districts_under_construction(pen) -> void:
+	var visible: Rect2 = world_bounds_of(view_rect())
+	for neighborhood in region.neighborhoods:
+		var layout = neighborhood.street_layout
+		var plan = neighborhood.development_plan
+		if layout == null or plan == null or neighborhood.initially_developed or plan.completed_phase >= layout.phase_count() or not layout.bounds.intersects(visible):
+			continue
+		var outline:=_screen_polyline(layout.polygon)
+		if outline.size()<3: continue
+		if not Geometry2D.triangulate_polygon(outline).is_empty():
+			pen.draw_colored_polygon(outline,Color("62c89d",.14 if plan.completed_phase==0 else .07))
+		outline.append(outline[0])
+		_draw_dashed_polyline(pen,outline,Color("2f8f68",.9),2.0)
+
 func _draw_district_ghost(pen) -> void:
 	if district_placing.is_empty() or district_ghost.is_empty(): return
 	var ok:bool=district_ghost.get("ok",false)
@@ -4000,3 +4043,11 @@ func _draw_district_ghost(pen) -> void:
 		pen.draw_polyline(_screen_polyline(street),Color("f4f1e8",.85),1.5,true)
 	outline.append(outline[0])
 	pen.draw_polyline(outline,Color("1f6f95") if ok else Color("a33a2c"),2.5,true)
+	# A shape being added that does not touch the district yet.
+	if district_ghost.has("detached"):
+		var shape:=_screen_polyline(district_ghost.detached.polygon)
+		pen.draw_colored_polygon(shape,Color("e07a6a",.28))
+		for street in district_ghost.detached.streets:
+			pen.draw_polyline(_screen_polyline(street),Color("f4f1e8",.85),1.5,true)
+		shape.append(shape[0])
+		pen.draw_polyline(shape,Color("a33a2c"),2.5,true)

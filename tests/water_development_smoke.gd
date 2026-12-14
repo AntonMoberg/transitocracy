@@ -37,6 +37,47 @@ func _initialize() -> void:
 	_check(layout.grade_separated_edges.size()==1 and layout.closed_edges.size()==1,"Parallel grid crossings were all bridged or disconnected")
 	for path in layout.core_paths:
 		for edge in path.edges: _check(not layout.closed_edges.has(edge),"Closed river crossing survived in the routing backbone")
+	# A grid laid across the channel with only local streets crossing it: the
+	# far bank keeps its streets through one crossing made a collector bridge.
+	var across=Layout.new()
+	var xs:=[.3,.2,.1,-.1,-.2,-.3]
+	for y in [0.0,.1]:
+		for x in xs: across.nodes.append(Vector2(x,y))
+	var edges:=[]
+	for row in range(2):
+		for i in range(xs.size()-1): edges.append(Vector2(row*6+i,row*6+i+1))
+	for i in range(xs.size()): edges.append(Vector2(i,6+i))
+	for edge in edges:
+		across.edges.append(edge); across.classes.append("Local"); across.phases.append(1)
+		across.lengths.append(across.nodes[int(edge.x)].distance_to(across.nodes[int(edge.y)]))
+	across.arterial_nodes=PackedInt32Array([0])
+	Streets.apply(across,Channel.new())
+	var bridges:=0
+	for id in across.grade_separated_edges:
+		bridges+=1
+		_check(across.classes[id]=="Collector","A bridge to the far bank was left a local street")
+	_check(bridges==1,"The far bank needs exactly one bridge, got %d" % bridges)
+	var west_open:=0
+	for id in range(across.edges.size()):
+		if not across.closed_edges.has(id) and across.nodes[int(across.edges[id].x)].x<0.0 and across.nodes[int(across.edges[id].y)].x<0.0: west_open+=1
+	_check(west_open==7,"Far-bank streets closed although a bridge reaches them (%d open)" % west_open)
+	# Blocks the water cuts keep a green strip along the bank; buildings keep
+	# the street side.
+	var banked=Layout.new()
+	banked.blocks.append({"polygon":Water.rectangle(Rect2(-.2,-.2,.4,.4)),"park":false,"seed":1})
+	water.clip_layout(banked)
+	var green:=0
+	for block in banked.blocks:
+		if block.park:
+			_check(block.get("park_kind","")=="Riverside","A bank strip is not riverside green")
+			green+=1
+			continue
+		for point in block.polygon:
+			# Distance from the lake (the square of half-side .05 at the origin);
+			# round offsets are drawn in chords, a few metres inside the arc.
+			var outside:=Vector2(maxf(absf(point.x)-.05,0.0),maxf(absf(point.y)-.05,0.0)).length()
+			_check(outside>Water.SETBACK_KM+Water.BANK_GREEN_KM-.004,"Built land reaches into the bank green %s %f" % [point, outside])
+	_check(green>=1,"No riverside green along a cut block")
 	print("Water exclusion holes, bank setbacks and curved channels: PASS")
 	quit(0 if errors.is_empty() else 1)
 func _check(ok:bool,message:String) -> void:

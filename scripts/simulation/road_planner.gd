@@ -439,6 +439,14 @@ static func nearest_junction_gap_km(link, station: float) -> float:
 	return gap
 
 
+## Whether a path's inner vertex is a sample along a curve (the path bends
+## there by under 20°) rather than a corner.
+static func _arc_sample(points: PackedVector2Array, index: int) -> bool:
+	var before: Vector2 = (points[index] - points[index - 1]).normalized()
+	var after: Vector2 = (points[index + 1] - points[index]).normalized()
+	return before.dot(after) > cos(deg_to_rad(20.0))
+
+
 static func _split_link(region, link_id: int, new_node_id: int, point: Vector2) -> void:
 	var index: int = RoadGraph.link_index(region, link_id)
 	if index < 0:
@@ -458,17 +466,20 @@ static func _split_link(region, link_id: int, new_node_id: int, point: Vector2) 
 	var second := PackedVector2Array([point])
 	# A mid-chord insertion shortens the legs of the adjacent arc samples,
 	# which halves their measured curve radius. Dropping the two nearest
-	# samples on each side keeps every vertex on full-length chords.
+	# samples on each side keeps every vertex on full-length chords. Only arc
+	# samples (where the path bends gently) are dropped: a corner of the path
+	# (a district's collector turning along its edge) stays, or the road
+	# would cut straight across the block.
 	var near_start: bool = point.distance_to(original_points[split_segment - 1]) < 0.01
 	var near_end: bool = point.distance_to(original_points[split_segment]) < 0.01
 	var drop_neighbors: bool = not near_start and not near_end
 	for i in range(split_segment):
-		if drop_neighbors and i >= split_segment - 2 and i > 0:
+		if drop_neighbors and i >= split_segment - 2 and i > 0 and _arc_sample(original_points, i):
 			continue
 		first.append(original_points[i])
 	first.append(point)
 	for i in range(split_segment, original_points.size()):
-		if drop_neighbors and i <= split_segment + 1 and i < original_points.size() - 1:
+		if drop_neighbors and i <= split_segment + 1 and i < original_points.size() - 1 and _arc_sample(original_points, i):
 			continue
 		second.append(original_points[i])
 	first = _clean_polyline(first)

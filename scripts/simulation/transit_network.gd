@@ -48,12 +48,30 @@ const METRO_BUILD = {
 ## Peak volume/capacity on a city's roads above which street-running lines slow.
 const CONGESTION_FREE_USE = 0.6
 const TRACK_SHARE_KM = 0.02 # a tram path this close to an existing track reuses it
+const OWN_TRACK_LAG_KM = 0.045 # a line's own track counts as laid this far behind it
 const LINE_COLORS = ["d64545", "2f7fd1", "e39a1b", "3b9a4f", "8a4fc7", "e0559b", "1f9e9a", "7a5a3a"]
 const WALK_KMH = 4.8
 const COVER_KM = 0.8 # bus and tram: neighborhoods within this walk of a stop are served
 const MIN_STOP_GAP_KM = 0.2
 const DEFAULT_HEADWAY_MIN = 10.0
 const DEFAULT_FARE = 2.5
+## A stop's marker stands this far off the street's centre line (at its kerb),
+## and at least this many screen pixels.
+const STOP_KERB_KM = 0.007
+const STOP_SIDE_PX = 11.0
+## Lines take corners on this radius (bus and tram; metro runs straight).
+const TURN_RADIUS_KM = {BUS: 0.012, TRAM: 0.02}
+const CORNER_STEPS = 8
+## A terminus: the single track from the tip back past the platform to the
+## crossover, and the crossover's length.
+const TERMINUS_SINGLE_KM = 0.036
+const CROSSOVER_KM = 0.02
+## With a platform on each side: the single track at the tip and the
+## crossover, both in the stub past the platforms.
+const TERMINUS_TWIN_KM = Vector2(0.004, 0.014)
+const CROSSOVER_STEPS = 8
+## A path turning back by more than this reverses rather than turns.
+const REVERSAL_RAD = deg_to_rad(150.0)
 
 
 ## Snap clicked points to the nearest street of one city (local streets included
@@ -84,9 +102,12 @@ static func plan_line(region, mode: String, points: Array, loop: bool = false, h
 		var stop: Dictionary = Streets.snap(Streets.graph(region, stop_city, _street_kind(mode)), point)
 		if stop.is_empty():
 			return {"ok": false, "reason": "Tram stops must be on an arterial or collector." if mode == TRAM else "Stops must be on a street in a city."}
-		if not stops.is_empty() and stop.point.distance_to(stops[stops.size() - 1].point) < (0.001 if not stop_ids.is_empty() else gap):
-			if not stop_ids.is_empty():
+		if not stop_ids.is_empty():
+			# Placed stops: two across the street from each other share a
+			# point, so only the same stop twice is refused.
+			if index > 0 and int(stop_ids[index]) == int(stop_ids[index - 1]):
 				return {"ok": false, "reason": "A line can't stop twice in a row at the same stop."}
+		elif not stops.is_empty() and stop.point.distance_to(stops[stops.size() - 1].point) < gap:
 			continue
 		stops.append(stop)
 		stop_cities.append(stop_city)
@@ -98,6 +119,7 @@ static func plan_line(region, mode: String, points: Array, loop: bool = false, h
 	var stop_offsets := PackedFloat32Array([0.0])
 	var legs := PackedFloat32Array()
 	var length := 0.0
+	var turnbacks: Array = []
 	var leg_count: int = stops.size() if loop else stops.size() - 1
 	var street_graph: Dictionary = {} if mode == METRO else Streets.graph(region, city_id, _street_kind(mode))
 	if loop and mode != METRO and stop_ids.size() == stops.size():
@@ -109,11 +131,12 @@ static func plan_line(region, mode: String, points: Array, loop: bool = false, h
 		if mode == METRO:
 			piece = {"points": PackedVector2Array([stops[leg].point, stops[to_index].point]), "length": stops[leg].point.distance_to(stops[to_index].point)}
 		else:
-			piece = Streets.route(street_graph, stops[leg], stops[to_index])
+			piece = Streets.route(street_graph, stops[leg], stops[to_index], true)
 		if piece.is_empty():
 			return {"ok": false, "reason": "No %s connects stops %d and %d." % ["arterial or collector" if mode == TRAM else "street", leg + 1, to_index + 1]}
 		for index in range(1, piece.points.size()):
 			path_points.append(piece.points[index])
+		turnbacks.append_array(piece.get("turnbacks", []))
 		length += float(piece.length)
 		legs.append(float(piece.length))
 		if leg + 1 < stops.size():
@@ -133,6 +156,8 @@ static func plan_line(region, mode: String, points: Array, loop: bool = false, h
 	}
 	if not stop_ids.is_empty():
 		line.stop_ids = stop_ids.duplicate()
+	if not turnbacks.is_empty():
+		line.turnbacks = turnbacks.duplicate(true)
 	if mode == METRO:
 		# Leg i arrives at stop i + 1; the closing leg of a loop takes the last choice.
 		var kinds: Array = []
@@ -183,6 +208,201 @@ static func _stop_dir(street_graph: Dictionary, snapped: Dictionary, stop: Dicti
 ## The direction vehicles travel past a stop (keeping right).
 static func travel_vector(stop: Dictionary) -> Vector2:
 	return Vector2.from_angle(float(stop.get("heading", 0.0))) * (1.0 if int(stop.get("side", 1)) > 0 else -1.0)
+
+
+## Where a stop is drawn and picked: at the kerb on its side (metro stations
+## on the line), and at least STOP_SIDE_PX screen pixels (at `km_per_px`) off
+## the centre line, so both sides of a street stay apart when zoomed out.
+static func stop_marker(stop: Dictionary, km_per_px: float = 0.0) -> Vector2:
+	if String(stop.get("mode", "")) == METRO or not stop.has("side"):
+		return stop.point
+	var travel: Vector2 = travel_vector(stop)
+	return stop.point + Vector2(-travel.y, travel.x) * maxf(STOP_KERB_KM, STOP_SIDE_PX * km_per_px)
+
+
+## A line's path with its corners drawn round at the mode's turning radius
+## (TURN_RADIUS_KM), as vehicles and tram track take them; reversals (a turn
+## back at a terminus) stay sharp. `closed`: a loop, its first point also a
+## corner.
+static func rounded_path(path: PackedVector2Array, mode: String, closed: bool = false) -> PackedVector2Array:
+	var radius: float = float(TURN_RADIUS_KM.get(mode, 0.0))
+	var count: int = path.size()
+	if count < 3 or radius <= 0.0:
+		return path
+	var result := PackedVector2Array()
+	for index in range(count):
+		var at: Vector2 = path[index]
+		if not closed and (index == 0 or index == count - 1):
+			result.append(at)
+			continue
+		var before: Vector2 = path[(index - 1 + count) % count]
+		var after: Vector2 = path[(index + 1) % count]
+		var incoming: float = before.distance_to(at)
+		var outgoing: float = at.distance_to(after)
+		if incoming < 0.000001 or outgoing < 0.000001:
+			result.append(at)
+			continue
+		var turn: float = absf((at - before).angle_to(after - at))
+		if turn < deg_to_rad(10.0) or turn > REVERSAL_RAD:
+			result.append(at)
+			continue
+		var cut: float = minf(radius * tan(turn * 0.5), minf(incoming, outgoing) * 0.45)
+		var start: Vector2 = at + (before - at) / incoming * cut
+		var end: Vector2 = at + (after - at) / outgoing * cut
+		for step in range(CORNER_STEPS + 1):
+			var t: float = float(step) / float(CORNER_STEPS)
+			result.append(start.lerp(at, t).lerp(at.lerp(end, t), t))
+	return result
+
+
+## How a line lies across its street, for drawing its lane and its track:
+## `path` (as drawn: rounded, a loop closed) with points added, and per point
+## its `place` (+1 the right-hand lane or track of travel, -1 the left, by
+## travel_normal: at a reversal, of the way in), whether it is `near` a
+## terminus and whether on its `single` track. Where the line turns back
+## (line.turnbacks) the terminus is laid out like a tram's stub end: double
+## track up to a crossover before the platform, then one track, on the
+## platform's side, up to the tip where the vehicle reverses. So coming in the
+## line crosses over to the platform's track, and going out it crosses back
+## (or it already is on it). With platforms on both sides (single 0) the
+## double track runs on past them and the crossover lies beyond, in the stub
+## (TERMINUS_TWIN_KM).
+static func lane_layout(line: Dictionary, path: PackedVector2Array) -> Dictionary:
+	var tips: PackedInt32Array = reversals(path)
+	# Points along each crossover, so it is drawn as a smooth S.
+	var distances: Array = []
+	for step in range(CROSSOVER_STEPS + 1):
+		var t: float = float(step) / CROSSOVER_STEPS
+		distances.append(TERMINUS_SINGLE_KM + CROSSOVER_KM * t)
+		distances.append(TERMINUS_TWIN_KM.x + TERMINUS_TWIN_KM.y * t)
+	var dense: PackedVector2Array = _with_terminus_points(path, tips, distances) if not tips.is_empty() else path
+	# No repeated points (a loop's last stop point and its closing copy):
+	# they have no direction to offset by.
+	var cleaned := PackedVector2Array()
+	for point in dense:
+		if cleaned.is_empty() or cleaned[cleaned.size() - 1].distance_to(point) > 0.000005:
+			cleaned.append(point)
+	dense = cleaned
+	tips = reversals(dense)
+	var along := PackedFloat32Array([0.0])
+	for index in range(1, dense.size()):
+		along.append(along[index - 1] + dense[index - 1].distance_to(dense[index]))
+	# A closed loop's distances wrap: a terminus at its first stop is
+	# approached at the end of the path.
+	var total: float = along[along.size() - 1]
+	var closed: bool = dense.size() > 2 and dense[0].distance_to(dense[dense.size() - 1]) < 0.0005
+	var gap_to := func(index: int, tip: int) -> float:
+		var gap: float = along[index] - along[tip]
+		if closed:
+			gap = fposmod(gap + total * 0.5, total) - total * 0.5
+		return gap
+	var sides: Array = []
+	for tip in tips:
+		# The platform's side, relative to the way in; without a record
+		# (an older save), the left: the far side of a street's end.
+		var side := -1
+		for turnback in line.get("turnbacks", []):
+			if Vector2(turnback.tip).distance_to(dense[tip]) < 0.003:
+				side = int(turnback.single)
+		sides.append(side)
+	var places := PackedFloat32Array()
+	var near := PackedByteArray()
+	var single_track := PackedByteArray()
+	for index in range(dense.size()):
+		var nearest := -1
+		var reach := 0.0
+		for k in range(tips.size()):
+			var gap: float = absf(gap_to.call(index, tips[k]))
+			var tip_reach: float = _terminus_reach(sides[k])
+			if gap <= tip_reach + 0.0001 and (nearest < 0 or gap < absf(gap_to.call(index, tips[nearest]))):
+				nearest = k
+				reach = tip_reach
+		if nearest < 0:
+			places.append(1.0)
+			near.append(0)
+			single_track.append(0)
+			continue
+		var gap: float = gap_to.call(index, tips[nearest]) # < 0 coming in
+		# Relative to the way in: the platform's track by the tip, the line's
+		# own further off (right coming in, left going out), a crossover
+		# between. Twin platforms: the way out's track by the tip.
+		var single: float = TERMINUS_SINGLE_KM if int(sides[nearest]) != 0 else TERMINUS_TWIN_KM.x
+		var crossover: float = CROSSOVER_KM if int(sides[nearest]) != 0 else TERMINUS_TWIN_KM.y
+		var own: float = 1.0 if gap <= 0.0 else -1.0
+		var share: float = smoothstep(0.0, 1.0, clampf((absf(gap) - single) / crossover, 0.0, 1.0))
+		var relative: float = lerpf(float(sides[nearest]) if int(sides[nearest]) != 0 else -1.0, own, share)
+		places.append(relative if gap <= 0.0 else -relative)
+		near.append(1 if absf(gap) < reach - 0.0001 else 0)
+		single_track.append(1 if absf(gap) <= single + 0.0001 else 0)
+	return {"points": dense, "place": places, "near": near, "single": single_track}
+
+
+static func _terminus_reach(side: int) -> float:
+	return TERMINUS_SINGLE_KM + CROSSOVER_KM if side != 0 else TERMINUS_TWIN_KM.x + TERMINUS_TWIN_KM.y
+
+
+## The lane a line drives in: `path` moved `offset_km` right of travel, laid
+## out at its termini as lane_layout says.
+static func lane_path(line: Dictionary, path: PackedVector2Array, offset_km: float) -> PackedVector2Array:
+	var layout: Dictionary = lane_layout(line, path)
+	var points: PackedVector2Array = layout.points
+	var result := PackedVector2Array()
+	for index in range(points.size()):
+		result.append(points[index] + travel_normal(points, index) * offset_km * float(layout.place[index]))
+	return result
+
+
+## Points added along `path` at the given distances before and after each
+## tip in `tips`, so a crossover starts and ends where it should.
+static func _with_terminus_points(path: PackedVector2Array, tips: PackedInt32Array, distances: Array) -> PackedVector2Array:
+	var along := PackedFloat32Array([0.0])
+	for index in range(1, path.size()):
+		along.append(along[index - 1] + path[index - 1].distance_to(path[index]))
+	var total: float = along[along.size() - 1]
+	var closed: bool = path.size() > 2 and path[0].distance_to(path[path.size() - 1]) < 0.0005
+	var wanted: Array = []
+	for tip in tips:
+		for distance in distances:
+			for at in [along[tip] - float(distance), along[tip] + float(distance)]:
+				# Round the seam of a closed loop.
+				wanted.append(fposmod(at, total) if closed else at)
+	wanted.sort()
+	var result := PackedVector2Array([path[0]])
+	var next := 0
+	for index in range(1, path.size()):
+		while next < wanted.size() and float(wanted[next]) <= along[index - 1] + 0.0002:
+			next += 1
+		while next < wanted.size() and float(wanted[next]) < along[index] - 0.0002:
+			var t: float = (float(wanted[next]) - along[index - 1]) / maxf(0.000001, along[index] - along[index - 1])
+			result.append(path[index - 1].lerp(path[index], t))
+			next += 1
+		result.append(path[index])
+	return result
+
+
+## The right-hand normal of travel at a path point; at a reversal, of the way
+## in.
+static func travel_normal(path: PackedVector2Array, index: int) -> Vector2:
+	var count: int = path.size()
+	var before: Vector2 = path[maxi(0, index - 1)]
+	var after: Vector2 = path[mini(count - 1, index + 1)]
+	var along: Vector2 = (after - before).normalized()
+	var incoming: Vector2 = (path[index] - before).normalized()
+	if along == Vector2.ZERO or (incoming != Vector2.ZERO and (after - path[index]).normalized().dot(incoming) < -0.85):
+		along = incoming if incoming != Vector2.ZERO else (after - path[index]).normalized()
+	return Vector2(-along.y, along.x)
+
+
+## Where a path turns back on itself (a vehicle reversing): the indices of
+## those points.
+static func reversals(path: PackedVector2Array) -> PackedInt32Array:
+	var result := PackedInt32Array()
+	for index in range(1, path.size() - 1):
+		var incoming: Vector2 = path[index] - path[index - 1]
+		var outgoing: Vector2 = path[index + 1] - path[index]
+		if incoming.length_squared() > 0.0 and outgoing.length_squared() > 0.0 and absf(incoming.angle_to(outgoing)) > REVERSAL_RAD:
+			result.append(index)
+	return result
 
 
 ## Cost of placing a stop (metro: underground or elevated station).
@@ -236,13 +456,18 @@ static func lines_at_stop(region, stop_id: int) -> Array:
 
 
 ## The nearest placed stop of the mode within radius_km of the point, or -1.
-static func stop_near(region, point: Vector2, radius_km: float, mode: String = "") -> int:
+## Stops are measured at their markers (stop_marker, `km_per_px` as there), so
+## the two stops across a street are told apart; with `travel` only stops
+## served in that direction (on that side) count.
+static func stop_near(region, point: Vector2, radius_km: float, mode: String = "", km_per_px: float = 0.0, travel: Vector2 = Vector2.ZERO) -> int:
 	var best := -1
 	var best_distance: float = radius_km
 	for stop in region.transit_stops:
 		if not mode.is_empty() and stop.mode != mode:
 			continue
-		var distance: float = point.distance_to(stop.point)
+		if travel != Vector2.ZERO and stop.mode != METRO and stop.has("side") and travel_vector(stop).dot(travel) < 0.0:
+			continue
+		var distance: float = point.distance_to(stop_marker(stop, km_per_px))
 		if distance <= best_distance:
 			best_distance = distance
 			best = int(stop.id)
@@ -278,17 +503,44 @@ static func new_track_km(region, path: PackedVector2Array, loop: bool = false, i
 	if loop and path.size() > 1:
 		points = path.duplicate()
 		points.append(path[0])
+	# Track the line has already laid counts too: a line that comes back
+	# along the same street (stops on both sides, a turn back at a terminus)
+	# uses the double track it laid on the way out. Its own points count once
+	# the line is OWN_TRACK_LAG_KM further on, so a stretch never covers itself.
+	var laid: Dictionary = {}
+	var pending: Array = []
+	var travelled := 0.0
 	var fresh := 0.0
 	for index in range(1, points.size()):
 		var a: Vector2 = points[index - 1]
 		var b: Vector2 = points[index]
 		var step_km: float = a.distance_to(b)
-		var samples: int = maxi(1, ceili(step_km / 0.05))
+		var samples: int = maxi(1, ceili(step_km / 0.01))
 		for sample in range(samples):
 			var at: Vector2 = a.lerp(b, (float(sample) + 0.5) / float(samples))
-			if not _on_track(tracks, at):
+			var here: float = travelled + step_km * (float(sample) + 0.5) / float(samples)
+			while not pending.is_empty() and float(pending[0].y) < here - OWN_TRACK_LAG_KM:
+				var point: Vector2 = Vector2(pending[0].x, pending[0].z)
+				var cell := Vector2i((point / TRACK_SHARE_KM).floor())
+				if not laid.has(cell):
+					laid[cell] = []
+				laid[cell].append(point)
+				pending.pop_front()
+			pending.append(Vector3(at.x, here, at.y))
+			if not _laid_near(laid, at) and not _on_track(tracks, at):
 				fresh += step_km / float(samples)
+		travelled += step_km
 	return fresh
+
+
+static func _laid_near(laid: Dictionary, point: Vector2) -> bool:
+	var cell := Vector2i((point / TRACK_SHARE_KM).floor())
+	for dx in [-1, 0, 1]:
+		for dy in [-1, 0, 1]:
+			for other in laid.get(cell + Vector2i(dx, dy), []):
+				if other.distance_to(point) <= TRACK_SHARE_KM:
+					return true
+	return false
 
 
 static func _on_track(tracks: Array, point: Vector2) -> bool:

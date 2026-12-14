@@ -18,6 +18,17 @@ const RoadTerrain = preload("res://scripts/simulation/road_terrain.gd")
 # roads and through collectors, regardless of approval order.
 const COLUMNS = 8
 const ROWS = 12
+## Local streets ending on, or just short of, an arterial join it. Only a
+## short gap is bridged (the road's own land and setback): a longer one would
+## run a row of parallel stubs across open land between the district and
+## the road, which the district's single access collector already crosses.
+const LOCAL_ARTERIAL_REACH_KM := 0.04
+## A street meeting an arterial at a slant reaches it along its own line
+## from up to this far (ARTERIAL_SERVED_KM square off it, at 45°); the
+## two sets of a 45° grid's streets meet a straight road alternately, 57 m
+## apart for 80 m blocks, so their junctions may stand this close.
+const SLANTED_REACH_KM := 0.11
+const SLANTED_SPACING_KM := 0.05
 
 
 static func _apply_terrain(region, layout) -> void:
@@ -123,54 +134,158 @@ static func _connect_access_to_collectors(layout, access_node: int) -> void:
 static func _connect_local_arterials(region, layout, road_context: Dictionary) -> void:
 	_split_local_arterial_crossings(region, layout)
 	var installed := PackedVector2Array()
+	# The layout node at each installed point, and for a junction put on the
+	# arterial here for a slanted street, its connector edge (else -1).
+	var installed_nodes: Array[int] = []
+	var installed_connectors: Array[int] = []
+	# The street each slanted connector carries on: [its end, direction].
+	var installed_lines: Array = []
 	var original_count: int = layout.edges.size()
+	# A collector left ending near the arterial (a slanted grid's, its side
+	# street left out) is linked too; collectors elsewhere already are.
+	var degree: Dictionary = {}
+	for edge in layout.edges:
+		degree[int(edge.x)] = degree.get(int(edge.x), 0) + 1
+		degree[int(edge.y)] = degree.get(int(edge.y), 0) + 1
 	for edge_id in range(original_count):
-		if layout.classes[edge_id] != Roads.LOCAL:
+		var road_class: String = layout.classes[edge_id]
+		if road_class != Roads.LOCAL and road_class != Roads.COLLECTOR:
 			continue
 		var edge: Vector2 = layout.edges[edge_id]
 		for end_id in [int(edge.x), int(edge.y)]:
+			if road_class == Roads.COLLECTOR and int(degree.get(end_id, 0)) != 1:
+				continue
 			var other_id: int = int(edge.y) if end_id == int(edge.x) else int(edge.x)
 			var point: Vector2 = layout.nodes[end_id]
 			var direction: Vector2 = (point - layout.nodes[other_id]).normalized()
 			var best_point := Vector2.ZERO
-			var best_distance := 0.17
+			var best_distance := LOCAL_ARTERIAL_REACH_KM
+			var slanted := false
 			# Only a connector carrying the street on straight (within ~10°):
-			# one at an angle cuts diagonally across the block beside it.
+			# one at an angle cuts diagonally across the block beside it. A
+			# street meeting the arterial at a slant (a 45° grid beside it)
+			# carries on along its own line to where that meets it, as far
+			# as the side street it would have met reached (one left out
+			# because the arterial serves that side: ARTERIAL_SERVED_KM).
 			for link_index in Spatial.near_links(region, point):
 				var link = region.road_links[link_index]
 				if link.road_class != Roads.ARTERIAL:
 					continue
 				var projected: Vector2 = RoadPlanner.closest_point(link.points, point)
-				var distance: float = point.distance_to(projected)
-				if distance >= best_distance or distance > 0.002 and (projected - point).normalized().dot(direction) < 0.985:
+				var square_on: float = point.distance_to(projected)
+				var ahead: Variant = _ray_hit(link.points, point, direction, SLANTED_REACH_KM)
+				if ahead != null and square_on >= 0.002 and (projected - point).normalized().dot(direction) < 0.985 and square_on < StreetLayoutOps.ARTERIAL_SERVED_KM:
+					var along: float = point.distance_to(ahead)
+					if along < SLANTED_REACH_KM and (not slanted or along < best_distance) and (slanted or best_distance >= LOCAL_ARTERIAL_REACH_KM):
+						best_point = ahead
+						best_distance = along
+						slanted = true
+					continue
+				var distance: float = square_on
+				if slanted or distance >= best_distance or distance > 0.002 and (projected - point).normalized().dot(direction) < 0.985:
 					continue
 				best_point = projected
 				best_distance = distance
-			if best_distance >= 0.17:
+			if best_distance >= (SLANTED_REACH_KM if slanted else LOCAL_ARTERIAL_REACH_KM):
 				continue
 			if best_distance >= 0.002 and not _near_layout_outline(point, layout.polygon, 0.03):
 				continue
 			var connector_middle: Vector2 = (point + best_point) * 0.5
 			if best_distance >= 0.002 and Geometry2D.is_point_in_polygon(connector_middle, layout.polygon) and not _near_layout_outline(connector_middle, layout.polygon, 0.03):
 				continue
-			if best_distance >= 0.002 and StreetLayoutOps._near_field_arterial(point, best_point, road_context, 0.075):
+			if best_distance >= 0.002 and StreetLayoutOps._near_field_arterial(point, best_point, road_context, StreetLayoutOps.ARTERIAL_SERVED_KM):
 				continue
+			# Junctions on the arterial stay apart, but a street reaching one
+			# already there (two streets of a slanted grid meeting the
+			# arterial at one point) shares it.
+			# A slanted street landing just beside one bends a little (under
+			# 25°) to meet the arterial there too.
 			var spaced := true
-			for previous in installed:
-				if previous.distance_to(best_point) < 0.07:
+			var shared := -1
+			for index in range(installed.size()):
+				if installed[index].distance_to(best_point) < 0.002:
+					shared = installed_nodes[index]
+				elif installed[index].distance_to(best_point) < (SLANTED_SPACING_KM if slanted else 0.07):
 					spaced = false
-					break
+					if slanted and shared < 0 and (installed[index] - point).normalized().dot(direction) > cos(deg_to_rad(25.0)):
+						shared = installed_nodes[index]
+						var connector: int = installed_connectors[index]
+						if connector < 0:
+							continue
+						# Two slanted streets crossing before the arterial run
+						# on to where they cross, one street on from there
+						# square to the arterial; with no room for that, they
+						# meet it halfway between where each would.
+						var line: Array = installed_lines[index]
+						var crossing: Variant = Geometry2D.line_intersects_line(point, direction, line[0], line[1])
+						var foot := Vector2.INF
+						if crossing != null and (Vector2(crossing) - point).dot(direction) > 0.0 and (Vector2(crossing) - Vector2(line[0])).dot(line[1]) > 0.0:
+							var arterial: PackedVector2Array = _arterial_near(region, crossing)
+							if arterial.size() >= 2:
+								foot = RoadPlanner.closest_point(arterial, crossing)
+						if foot != Vector2.INF and Vector2(crossing).distance_to(foot) > 0.008:
+							layout.nodes[shared] = crossing
+							layout.arterial_nodes.erase(shared)
+							var foot_id: int = layout.nodes.size()
+							layout.nodes.append(foot)
+							layout.arterial_nodes.append(foot_id)
+							StreetLayoutOps._append_edge(layout, shared, foot_id, Roads.COLLECTOR if road_class == Roads.COLLECTOR or layout.classes[connector] == Roads.COLLECTOR else Roads.LOCAL, 1 if road_class == Roads.COLLECTOR or layout.classes[connector] == Roads.COLLECTOR else 2)
+							installed[index] = foot
+							installed_nodes[index] = foot_id
+							installed_connectors[index] = -1
+						else:
+							var middle: Vector2 = (installed[index] + best_point) * 0.5
+							layout.nodes[shared] = middle
+							installed[index] = middle
+						var connector_edge: Vector2 = layout.edges[connector]
+						layout.lengths[connector] = layout.nodes[int(connector_edge.x)].distance_to(layout.nodes[int(connector_edge.y)])
+			if shared >= 0:
+				if layout.nodes[end_id].distance_to(layout.nodes[shared]) >= 0.002 and not Array(layout.edges).any(func(e: Vector2) -> bool: return int(e.x) == end_id and int(e.y) == shared or int(e.y) == end_id and int(e.x) == shared):
+					StreetLayoutOps._append_edge(layout, end_id, shared, road_class, 1 if road_class == Roads.COLLECTOR else 2)
+				continue
 			if not spaced:
 				continue
 			installed.append(best_point)
+			installed_connectors.append(layout.edges.size() if slanted else -1)
+			installed_lines.append([point, direction])
 			if best_distance < 0.002:
+				installed_nodes.append(end_id)
 				if not layout.arterial_nodes.has(end_id):
 					layout.arterial_nodes.append(end_id)
 			else:
 				var anchor_id: int = layout.nodes.size()
+				installed_nodes.append(anchor_id)
 				layout.nodes.append(best_point)
 				layout.arterial_nodes.append(anchor_id)
-				StreetLayoutOps._append_edge(layout, end_id, anchor_id, Roads.LOCAL, 2)
+				StreetLayoutOps._append_edge(layout, end_id, anchor_id, road_class, 1 if road_class == Roads.COLLECTOR else 2)
+
+
+## The points of the arterial nearest `point`.
+static func _arterial_near(region, point: Vector2) -> PackedVector2Array:
+	var best := PackedVector2Array()
+	var best_distance := INF
+	for link_index in Spatial.near_links(region, point):
+		var link = region.road_links[link_index]
+		if link.road_class != Roads.ARTERIAL:
+			continue
+		var distance: float = point.distance_to(RoadPlanner.closest_point(link.points, point))
+		if distance < best_distance:
+			best_distance = distance
+			best = link.points
+	return best
+
+
+## Where the ray from `point` along `direction` first meets `path` within
+## `reach` km, or null.
+static func _ray_hit(path: PackedVector2Array, point: Vector2, direction: Vector2, reach: float) -> Variant:
+	var best: Variant = null
+	var best_distance := reach
+	for index in range(1, path.size()):
+		var hit: Variant = Geometry2D.segment_intersects_segment(point, point + direction * reach, path[index - 1], path[index])
+		if hit != null and point.distance_to(hit) < best_distance:
+			best = hit
+			best_distance = point.distance_to(hit)
+	return best
 
 
 static func _split_local_arterial_crossings(region, layout) -> void:
@@ -287,7 +402,7 @@ static func _prune_redundant_edges(region, layout) -> void:
 		var edge: Vector2 = layout.edges[index]
 		var first: Vector2 = layout.nodes[int(edge.x)]
 		var last: Vector2 = layout.nodes[int(edge.y)]
-		var redundant_local: bool = layout.classes[index] == Roads.LOCAL and StreetLayoutOps._near_field_arterial(first, last, full_context, 0.075)
+		var redundant_local: bool = layout.classes[index] == Roads.LOCAL and StreetLayoutOps._near_field_arterial(first, last, full_context, StreetLayoutOps.ARTERIAL_SERVED_KM)
 		if _on_shared_city_border(region, layout.city_id, first, last, neighbors) or redundant_local:
 			if layout.classes[index] != Roads.ARTERIAL:
 				layout.phase_costs[layout.phases[index] - 1] -= roundi(layout.lengths[index] * Roads.construction_cost(layout.classes[index]))

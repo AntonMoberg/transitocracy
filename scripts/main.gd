@@ -168,6 +168,14 @@ var district_cursor := Vector2.INF
 ## → fabric), chosen (block index → fabric), selected (block index → true)};
 ## empty while the outline follows the cursor.
 var district_staged: Dictionary = {}
+## While adding a shape to a staged district: {city_id, parts, joins}; the
+## ghost snaps against the parts and is placed as one more of them.
+var district_fusing: Dictionary = {}
+var district_join_button: Button
+## The last placement's full buildability check, [key, plan]: laying out its
+## streets takes a few milliseconds, so it runs once per snapped placement
+## rather than on every mouse move.
+var district_plan_cache: Array = ["", {}]
 ## The block type palette and its buttons, shown in the shape bar while a
 ## district is staged.
 var fabric_controls: Array[Control] = []
@@ -534,6 +542,7 @@ func _build_interface() -> void:
 	main_menu.quit_requested.connect(_on_quit_pressed)
 	main_menu.save_requested.connect(_save_game)
 	main_menu.load_requested.connect(func(): _generate_region(0, save_path))
+	main_menu.delete_save_requested.connect(_delete_save)
 	seed_input = main_menu.seed_input
 	generate_button = main_menu.reroll_button
 	seed_generate_button = main_menu.start_button
@@ -898,6 +907,9 @@ func _dismiss_hud() -> void:
 		return
 	if not district_staged.is_empty():
 		_unstage_district()
+		return
+	if not district_fusing.is_empty():
+		_restage_fusing()
 		return
 	if map_view!=null and not map_view.district_placing.is_empty():
 		_choose_district("")
@@ -1338,6 +1350,13 @@ func _show_jurisdiction_inspector(reset_scroll: bool = true) -> void:
 		inspector.get_v_scroll_bar().value = previous_scroll
 
 
+## Deletes the saved state (the menu asks first).
+func _delete_save() -> void:
+	var deleted: Dictionary = SaveGame.delete(save_path)
+	main_menu.set_can_load(SaveGame.exists(save_path))
+	main_menu.show_save_note("Save deleted." if deleted.ok else String(deleted.reason))
+
+
 ## Saves the published world (workers only read it). The game pauses for the
 ## moment it takes (well under a second for a few towns).
 func _save_game() -> void:
@@ -1346,6 +1365,7 @@ func _save_game() -> void:
 	var saved: Dictionary = SaveGame.save(region, calendar_clock.unix_seconds, save_path)
 	var text: String = "Saved at %s." % Time.get_time_string_from_system().left(5) if saved.ok else String(saved.reason)
 	main_menu.show_save_note(text)
+	main_menu.set_can_load(SaveGame.exists(save_path))
 	inspector_notice = text
 	_refresh_inspector(false)
 
@@ -2763,20 +2783,30 @@ func _refresh_shape_glyphs() -> void:
 func _district_settings_changed() -> void:
 	_refresh_shape_glyphs()
 	var shape: String = _placing_shape()
-	district_settings.arm.editable = shape != "rect"
+	district_settings.arm.editable = _shape_has_arm(shape)
 	if not shape.is_empty():
 		map_view.set_district_placing(_district_id(shape))
 		_update_district_ghost()
+
+
+func _shape_has_arm(shape_id: String) -> bool:
+	for shape in DistrictTemplates.SHAPES:
+		if shape.id == shape_id:
+			return shape.arm
+	return true
 
 
 ## Starts placing a district shape, or stops with "".
 func _choose_district(template_id: String) -> void:
 	if not district_staged.is_empty():
 		_unstage_district(false)
+	# Another shape while adding to a district is the next shape to add.
+	if template_id.is_empty() or template_id.begins_with("fill:"):
+		district_fusing = {}
 	var pressed: String = template_id if template_id.begins_with("fill:") else template_id.get_slice(":", 0)
 	if not district_settings.is_empty():
-		# Rectangles have no arm.
-		district_settings.arm.editable = pressed != "rect"
+		# Only L- and T-shapes have an arm.
+		district_settings.arm.editable = _shape_has_arm(pressed)
 	for id in district_buttons:
 		district_buttons[id].set_pressed_no_signal(id == pressed and not template_id.is_empty())
 	if not template_id.is_empty() and park_tool_selector != null and park_tool_selector.selected != 0:
@@ -2810,11 +2840,13 @@ func _refresh_demand() -> void:
 func _district_hint() -> String:
 	if map_view != null and map_view.district_placing.begins_with("fill:"):
 		return "Click a gap between districts to fill it · Esc stops."
+	if not district_fusing.is_empty():
+		return "Click against the district to add this shape · R turns · Esc goes back."
 	return "Click to place · R or right-click turns · Esc stops. Snaps to districts and main roads."
 
 
 func _turn_district() -> void:
-	district_quarter = (district_quarter + 1) % 4
+	district_quarter = (district_quarter + 1) % DistrictTemplates.turns(map_view.district_placing)
 	_update_district_ghost()
 
 
@@ -2830,17 +2862,83 @@ func _update_district_ghost() -> void:
 	if map_view.district_placing.begins_with("fill:"):
 		_update_fill_ghost(city_id, map_view.district_placing.substr(5))
 		return
-	var placement: Dictionary = DistrictTemplates.snap(region, city_id, map_view.district_placing, district_cursor, district_quarter)
+	var others: Array = []
+	if not district_fusing.is_empty():
+		city_id = district_fusing.city_id
+		others = district_fusing.parts.map(func(part: Dictionary) -> Dictionary: return DistrictTemplates.part_district(part))
+	var placement: Dictionary = DistrictTemplates.snap(region, city_id, map_view.district_placing, district_cursor, district_quarter, others)
 	if placement.is_empty():
 		return
-	var reason: String = DistrictTemplates.check(region, city_id, placement)
+	var detached := false
+	if not others.is_empty():
+		var polygons: Array = others.map(func(other: Dictionary) -> PackedVector2Array: return other.polygon)
+		if not DistrictTemplates.touches(DistrictTemplates.outline(placement), polygons):
+			# Further off, it is pulled against the district: towards the
+			# nearest point of its outline, the first spot where it touches.
+			var pulled: Dictionary = _pull_to_district(city_id, others, polygons)
+			if pulled.is_empty():
+				detached = true
+			else:
+				placement = pulled
+	var reason: String = DistrictTemplates.check(region, city_id, placement, others)
+	if reason.is_empty() and detached:
+		reason = "Place it against the district to add it."
+	var shape_outline: PackedVector2Array = DistrictTemplates.outline(placement)
+	var shape_streets: Array = DistrictTemplates.preview_streets(placement)
+	# Added to a district being drawn: the ghost is the whole district.
+	if not district_fusing.is_empty():
+		var parts: Array = district_fusing.parts.duplicate()
+		if not detached:
+			parts.append(placement)
+		var snapped: Array = placement.get("snapped", [])
+		placement = DistrictTemplates.fuse(parts)
+		placement["snapped"] = snapped
+	if reason.is_empty():
+		reason = String(_district_plan(city_id, placement).get("reason", ""))
 	map_view.district_ghost = {"placement": placement, "city_id": city_id, "polygon": DistrictTemplates.outline(placement), "streets": DistrictTemplates.preview_streets(placement), "ok": reason.is_empty(), "reason": reason}
+	# Not touching yet: the district as it is, and the shape on its own.
+	if detached:
+		map_view.district_ghost["detached"] = {"polygon": shape_outline, "streets": shape_streets}
 	var worth: Array = InfoViews.why_here(region, city_id, StateGeography._bounds(map_view.district_ghost.polygon).get_center())
 	var snapped: Array = placement.get("snapped", [])
 	var to: String = "" if snapped.is_empty() else "  •  Snapped to " + " and ".join(snapped.map(func(kind): return "a district" if kind == "district" else "a main road"))
+	var turned: String = DistrictTemplates.turn_name(map_view.district_placing, district_quarter)
+	if not turned.is_empty():
+		to += "  •  R: " + turned
 	if road_rebuild_thread == null:
 		district_status.text = (reason if not reason.is_empty() else "Click to place") + to + ("\n%s · %s" % [worth[0], String(worth[1]).to_lower()] if worth.size() >= 2 else "")
 	map_view.refresh_dynamic()
+
+
+## The shape being added, snapped where the cursor pulled towards the
+## district (`others`) first leaves it touching, within PULL_KM; or {}.
+func _pull_to_district(city_id: int, others: Array, polygons: Array) -> Dictionary:
+	const PULL_KM := 0.6
+	var nearest := Vector2.INF
+	for polygon in polygons:
+		for index in range(polygon.size()):
+			var point: Vector2 = Geometry2D.get_closest_point_to_segment(district_cursor, polygon[index], polygon[(index + 1) % polygon.size()])
+			if nearest == Vector2.INF or point.distance_to(district_cursor) < nearest.distance_to(district_cursor):
+				nearest = point
+	var distance: float = nearest.distance_to(district_cursor)
+	if distance > PULL_KM:
+		return {}
+	var steps: int = maxi(1, ceili(distance / 0.06))
+	for step in range(1, steps + 1):
+		var cursor: Vector2 = district_cursor.lerp(nearest, float(step) / float(steps))
+		var placement: Dictionary = DistrictTemplates.snap(region, city_id, map_view.district_placing, cursor, district_quarter, others)
+		if not placement.is_empty() and DistrictTemplates.touches(DistrictTemplates.outline(placement), polygons) and DistrictTemplates.check(region, city_id, placement, others).is_empty():
+			return placement
+	return {}
+
+
+## The placement's buildability (DistrictTemplates.plan_for), cached while
+## the placement and the town's roads and districts stay the same.
+func _district_plan(city_id: int, placement: Dictionary) -> Dictionary:
+	var key: String = "%d|%d|%s|%d|%d" % [region.get_instance_id(), city_id, DistrictTemplates.placement_key(city_id, placement), region.road_geometry_revision, region.neighborhoods.size()]
+	if district_plan_cache[0] != key:
+		district_plan_cache = [key, DistrictTemplates.plan_for(region, city_id, placement)]
+	return district_plan_cache[1]
 
 
 func _update_fill_ghost(city_id: int, kind: String) -> void:
@@ -2893,13 +2991,22 @@ func _build_fabric_controls() -> void:
 		button.pressed.connect(_set_staged_fabric.bind(fabric))
 		_add_fabric_control(button)
 	_add_fabric_control(VSeparator.new())
-	for action in [["Select all", _select_all_staged], ["Build", _build_staged_district], ["Cancel", _unstage_district]]:
+	district_join_button = Button.new()
+	district_join_button.toggle_mode = true
+	district_join_button.focus_mode = Control.FOCUS_NONE
+	district_join_button.custom_minimum_size = Vector2(0, 72)
+	district_join_button.name = "FabricJoin"
+	district_join_button.pressed.connect(_toggle_join)
+	_add_fabric_control(district_join_button)
+	for action in [["Add shape", _add_staged_shape], ["Select all", _select_all_staged], ["Build", _build_staged_district], ["Cancel", _unstage_district]]:
 		var button := Button.new()
 		button.text = action[0]
 		button.focus_mode = Control.FOCUS_NONE
 		button.custom_minimum_size = Vector2(0, 72)
 		button.pressed.connect(action[1])
 		button.name = "Fabric" + String(action[0]).replace(" ", "")
+		if action[0] == "Add shape":
+			button.tooltip_text = "Add another shape to this district: it snaps against it, keeps its own street grid and is built with it as one district."
 		_add_fabric_control(button)
 
 
@@ -2922,15 +3029,69 @@ func _swatch(color: Color) -> ImageTexture:
 ## Freezes the ghost where it was clicked and lays out its blocks, each
 ## mapped to the fabric the town would give it.
 func _stage_district(ghost: Dictionary) -> void:
-	var generated: Dictionary = DistrictTemplates.buildable(region, ghost.city_id, ghost.placement)
-	if generated.is_empty():
-		district_status.text = "It needs an arterial or collector along one side, joined to the town."
+	var generated: Dictionary = _district_plan(ghost.city_id, ghost.placement)
+	if generated.has("reason"):
+		district_status.text = generated.reason
 		return
 	var layout = generated.layout
-	district_staged = {"placement": ghost.placement, "city_id": ghost.city_id, "layout": layout, "auto": UrbanFabric.preview(region, ghost.city_id, layout), "chosen": {}, "selected": {}}
+	var placement: Dictionary = ghost.placement.duplicate()
+	var joins: int = int(district_fusing.get("joins", -1))
+	district_fusing = {}
+	# A district it borders that it can be joined to (one name and border).
+	var neighbours: Array = DistrictTemplates.neighbours(region, DistrictTemplates.outline(placement))
+	if joins >= 0 and neighbours.has(joins):
+		placement["joins"] = joins
+	district_staged = {"placement": placement, "city_id": ghost.city_id, "layout": layout, "auto": UrbanFabric.preview(region, ghost.city_id, layout), "chosen": {}, "selected": {}, "neighbours": neighbours}
 	for control in hud.shape_row.get_children():
 		control.visible = fabric_controls.has(control)
+	_refresh_district_join()
 	_refresh_staged_ghost()
+
+
+## Back to placing, to add another shape to the staged district: it snaps
+## against the district's shapes, and the two are built as one district.
+func _add_staged_shape() -> void:
+	if district_staged.is_empty():
+		return
+	district_fusing = {"city_id": district_staged.city_id, "parts": DistrictTemplates.parts_of(district_staged.placement), "joins": int(district_staged.placement.get("joins", -1))}
+	_unstage_district()
+
+
+## Esc while adding a shape: the district as it was, staged again.
+func _restage_fusing() -> void:
+	var fused: Dictionary = DistrictTemplates.fuse(district_fusing.parts) if district_fusing.parts.size() > 1 else district_fusing.parts[0].duplicate()
+	var ghost: Dictionary = {"placement": fused, "city_id": district_fusing.city_id}
+	if _district_plan(ghost.city_id, fused).has("reason"):
+		district_fusing = {}
+		_unstage_district()
+		return
+	_stage_district(ghost)
+
+
+## Joins the staged district to the built one it borders, or stops joining.
+func _toggle_join() -> void:
+	if district_staged.is_empty() or district_staged.neighbours.is_empty():
+		return
+	if district_staged.placement.has("joins"):
+		district_staged.placement.erase("joins")
+	else:
+		district_staged.placement["joins"] = int(district_staged.neighbours[0])
+	_refresh_district_join()
+
+
+func _refresh_district_join() -> void:
+	if district_join_button == null:
+		return
+	var neighbours: Array = district_staged.get("neighbours", [])
+	district_join_button.visible = not district_staged.is_empty() and not neighbours.is_empty()
+	if neighbours.is_empty():
+		return
+	var other = region.neighborhoods[int(neighbours[0])]
+	if other.fused_with >= 0:
+		other = region.neighborhoods[other.fused_with]
+	district_join_button.set_pressed_no_signal(district_staged.placement.has("joins"))
+	district_join_button.text = "Join\n%s" % other.name
+	district_join_button.tooltip_text = "Build it as part of %s: one district with one name and border, its streets joined to %s's." % [other.name, other.name]
 
 
 ## Back to moving the outline (or, with `keep_placing` false, nothing).

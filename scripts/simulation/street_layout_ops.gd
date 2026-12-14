@@ -2,6 +2,9 @@ extends RefCounted
 
 const Geography = preload("res://scripts/simulation/state_geography.gd")
 const Roads = preload("res://scripts/simulation/road_link_data.gd")
+## A street parallel to an arterial closer than this is left out: the
+## arterial already serves its frontage.
+const ARTERIAL_SERVED_KM := 0.075
 
 
 static func _mark_canonical_edges(layout) -> void:

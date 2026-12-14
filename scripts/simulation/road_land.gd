@@ -243,7 +243,9 @@ static func apply_to_new_neighborhood(region, neighborhood, timings:Dictionary={
 				highway_masks.append_array(reservation["clearance_masks"])
 		for reservation in region.road_reservations:
 			if reservation["road_class"] == "Arterial" and reservation["bounds"].intersects(neighborhood.street_layout.bounds):
-				for edge_id in _arterial_through_edges(neighborhood.street_layout, reservation["points"], reservation["clearance_masks"]):
+				var kept: PackedInt32Array = _arterial_through_edges(neighborhood.street_layout, reservation["points"], reservation["clearance_masks"])
+				kept.append_array(_arterial_meeting_edges(neighborhood.street_layout, reservation["points"]))
+				for edge_id in kept:
 					if not preserved.has(edge_id) and not _layout_edge_intersects_masks(neighborhood.street_layout, edge_id, highway_masks):
 						preserved.append(edge_id)
 		_demolish_blocks(neighborhood, affected, masks, PackedInt32Array(), preserved)
@@ -468,6 +470,23 @@ static func _bridge_edges(layout, points: PackedVector2Array, masks: Array[Packe
 			continue
 		result.append(int(option["edge_id"]))
 		chosen.append(station)
+	return result
+
+
+## The district's streets that end on the arterial along `points` (its
+## junctions with it): they cross its land only to meet it.
+static func _arterial_meeting_edges(layout, points: PackedVector2Array) -> PackedInt32Array:
+	var result := PackedInt32Array()
+	if layout == null or points.size() < 2:
+		return result
+	for edge_id in range(layout.edges.size()):
+		if layout.closed_edges.has(edge_id) or layout.classes[edge_id] != "Local":
+			continue
+		var edge: Vector2 = layout.edges[edge_id]
+		for node_id in [int(edge.x), int(edge.y)]:
+			if layout.arterial_nodes.has(node_id) and layout.nodes[node_id].distance_to(_nearest_route_point(points, layout.nodes[node_id])) < 0.002:
+				result.append(edge_id)
+				break
 	return result
 
 

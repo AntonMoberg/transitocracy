@@ -7,9 +7,18 @@ const CELL_KM=4.0
 # Boolean output uses float32 world coordinates (about 12 cm at 1,000 km).
 # A small extra cut margin keeps rounding slivers outside the reserved bank.
 const PRECISION_MARGIN_KM=.0005
+## Land this far past the setback from a river or lake, in a block the water
+## cuts, is a riverside green: the buildings keep the street side of the
+## block and the bank stays one continuous strip of park.
+const BANK_GREEN_KM=.030
+## A buildable piece left beside the green smaller than this (km²), or
+## narrower than BANK_MIN_WIDTH_KM, joins the green.
+const BANK_MIN_AREA_KM2=.0015
+const BANK_MIN_WIDTH_KM=.018
 var masks:Array[PackedVector2Array]=[]
 var bounds:Array[Rect2]=[]
 var cutters:Array=[]
+var greens:Array=[]
 var cells:Dictionary={}
 var land:=PackedVector2Array()
 var shore
@@ -63,7 +72,8 @@ func _add(polygon:PackedVector2Array) -> void:
 		var id:=masks.size()
 		masks.append(expanded)
 		cutters.append(Geometry2D.offset_polygon(expanded,PRECISION_MARGIN_KM,Geometry2D.JOIN_ROUND))
-		var rect:=Geography._bounds(expanded).grow(PRECISION_MARGIN_KM)
+		greens.append(Geometry2D.offset_polygon(expanded,BANK_GREEN_KM,Geometry2D.JOIN_ROUND))
+		var rect:=Geography._bounds(expanded).grow(BANK_GREEN_KM)
 		bounds.append(rect)
 		var first:=Vector2i((rect.position/CELL_KM).floor())
 		var last:=Vector2i((rect.end/CELL_KM).floor())
@@ -144,11 +154,40 @@ func clip_layout(layout) -> void:
 	var blocks:Array=[]
 	for block in layout.blocks:
 		var part_id:=0
-		for polygon in clip(block.polygon):
-			var part:Dictionary=block.duplicate(true)
-			part.polygon=polygon
-			part.area_ha=Geography.polygon_area(polygon)*100
-			part["water_part"]=part_id
-			part["water_cut"]=polygon.size()!=block.polygon.size() or absf(part.area_ha-float(block.area_ha))>.0001
-			blocks.append(part); part_id+=1
+		var parts:=clip(block.polygon)
+		var cut:bool=parts.size()!=1 or parts[0].size()!=block.polygon.size() or absf(Geography.polygon_area(parts[0])-Geography.polygon_area(block.polygon))>.000001
+		for polygon in parts:
+			var pieces:Array=[[polygon,false]]
+			if cut and not block.get("park",false): pieces=bank_pieces(polygon)
+			for piece in pieces:
+				var part:Dictionary=block.duplicate(true)
+				part.polygon=piece[0]
+				part.area_ha=Geography.polygon_area(piece[0])*100
+				part["water_part"]=part_id
+				part["water_cut"]=cut
+				if piece[1]:
+					part.park=true
+					part["park_kind"]="Riverside"
+				blocks.append(part); part_id+=1
 	layout.blocks=blocks
+
+## A dry piece of a block the water cut, split into [polygon, green]: the
+## part near the bank is green, the rest is built on unless it is too small
+## or thin to hold a row of lots.
+func bank_pieces(polygon:PackedVector2Array) -> Array:
+	var built:Array[PackedVector2Array]=[polygon]
+	for id in _nearby_ids(Geography._bounds(polygon)):
+		for green in greens[id]: built=_subtract_all(built,green)
+		if built.is_empty(): break
+	var kept:Array[PackedVector2Array]=[]
+	for piece in built:
+		var area:=Geography.polygon_area(piece)
+		var perimeter:=0.0
+		for i in range(piece.size()): perimeter+=piece[i].distance_to(piece[(i+1)%piece.size()])
+		if area>=BANK_MIN_AREA_KM2 and area*2.0/maxf(perimeter,.001)>=BANK_MIN_WIDTH_KM: kept.append(piece)
+	var green:Array[PackedVector2Array]=[polygon]
+	for piece in kept: green=_subtract_all(green,piece)
+	var result:Array=[]
+	for piece in kept: result.append([piece,false])
+	for piece in green: result.append([piece,true])
+	return result

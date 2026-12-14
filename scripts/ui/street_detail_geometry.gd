@@ -48,14 +48,14 @@ const KERB_EDGE_M:=0.8
 ## parking stalls marked with a T where two meet. `backs` [start, end]: what
 ## each end meets, as `_kerb_backs` gives it (one number for both sides or a
 ## pair per side).
-static func _markings(additions:Array,f:Dictionary,path:PackedVector2Array,identity:String,backs:Array=[-1.0,-1.0]) -> void:
+static func _markings(additions:Array,f:Dictionary,path:PackedVector2Array,identity:String,backs:Array=[-1.0,-1.0],parking:bool=true) -> void:
 	var local:bool=f.get("local",false) or f.get("road_class","")=="Local"
 	var lanes:int=f.get("lanes",1)
 	if not local:
 		additions.append({"identity":identity+":center","kind":"line","layer":"street_details","points":path,"meters":PAINT_M,"slot":-6,"min_ppk":2000.0})
 	var length_m:float=Topology.length(path)*1000.0
 	var edge_m:float=Section.travelway("Local",lanes)*.5
-	var parking_m:float=Section.parking(_road_class(f),lanes)
+	var parking_m:float=Section.parking(_road_class(f),lanes) if parking else 0.0
 	for side in [-1.0,1.0]:
 		for lane in range(1,lanes):
 			var lane_path:=offset_path(path,side*(lane*Section.LANE_M+.35)*.001)
@@ -72,7 +72,8 @@ static func _markings(additions:Array,f:Dictionary,path:PackedVector2Array,ident
 			if _side_back(backs[end],side)<=0.0 or not approach: continue
 			# Red from the crosswalk's far edge to where parking starts.
 			var walk_m:float=-AFTER_CROSSWALK_M if end==0 else length_m+AFTER_CROSSWALK_M
-			var stop_m:float=NO_PARKING_M if end==0 else length_m-NO_PARKING_M
+			# (No further than the stretch's end: past it is the next mouth.)
+			var stop_m:float=minf(NO_PARKING_M,length_m) if end==0 else maxf(length_m-NO_PARKING_M,0.0)
 			limits[end]=stop_m
 			var red:=PackedVector2Array()
 			for corner in [[walk_m,kerb_m],[stop_m,kerb_m],[stop_m,kerb_m+KERB_EDGE_M],[walk_m,kerb_m+KERB_EDGE_M]]:
@@ -115,6 +116,23 @@ static func _kerb_backs(node:Dictionary,direction:Vector2) -> Variant:
 	return result
 
 
+## How far along arm `a` from the junction arm `b`'s mouth reaches: the
+## furthest point where b's kerbs cross a's (b's half width over the sine
+## of their angle, and a's own half width times its cotangent), in km.
+static func _mouth(a:Dictionary,b:Dictionary) -> float:
+	var a_side:Vector2=Vector2(a.direction).orthogonal()
+	var b_side:Vector2=Vector2(b.direction).orthogonal()
+	var slant:float=Vector2(a.direction).dot(b_side)
+	if absf(slant)<.2: return 0.0
+	var reach:=0.0
+	for u in [-float(a.half),float(a.half)]:
+		for e in [-float(b.half),float(b.half)]:
+			var t:float=(e-u*a_side.dot(b_side))/slant
+			# Only where b's kerb is (b's own side of the junction).
+			if (Vector2(a.direction)*t+a_side*u).dot(b.direction)>=-.0005: reach=maxf(reach,t)
+	return reach
+
+
 ## How far out from its centre line a street's kerb stands, in km.
 static func _kerb_line(arm:Dictionary) -> float:
 	return arm.half
@@ -122,6 +140,64 @@ static func _kerb_line(arm:Dictionary) -> float:
 
 ## Where the stretch along `direction` (either way) from `node` starts, in km
 ## from the node: just past its crosswalk.
+## Whether the crosswalk across `arm` at junction `key` is left out: another
+## junction just along it (a district's street meeting its neighbour's next
+## to one of that street's junctions) is too close for crosswalks between
+## them, each landing in the other's mouth. The two are crossed as one, at
+## their outer crosswalks.
+static func _crowded(nodes:Dictionary,junction_grid:Dictionary,key:Vector2i,arm:Dictionary) -> bool:
+	var node:Dictionary=nodes[key]
+	var neighbour:Variant=_neighbour_along(nodes,junction_grid,key,arm.direction)
+	if neighbour==null: return false
+	var other:Dictionary=neighbour[0]
+	return float(neighbour[2])<=float(arm.get("crosswalk",node.clearance))+float(neighbour[1].get("crosswalk",other.clearance))+(CROSSWALK_M+5.0)*.001
+
+
+## The nearest junction with crosswalks along `direction` from junction
+## `key`, within about 50 m, with an arm back toward it: [node, that arm,
+## distance], or null.
+static func _neighbour_along(nodes:Dictionary,junction_grid:Dictionary,key:Vector2i,direction:Vector2) -> Variant:
+	var node:Dictionary=nodes[key]
+	var center:=Vector2i((node.point/.05).floor())
+	var best:Variant=null
+	for y in range(center.y-1,center.y+2):
+		for x in range(center.x-1,center.x+2):
+			for other_key in junction_grid.get(Vector2i(x,y),[]):
+				if other_key==key: continue
+				var other:Dictionary=nodes[other_key]
+				var offset:Vector2=other.point-node.point
+				var distance:=offset.length()
+				if distance<.0005 or offset.dot(direction)<distance*.999: continue
+				if best!=null and distance>=float(best[2]): continue
+				for candidate in other.arms:
+					if Vector2(candidate.direction).dot(direction)<-.995: best=[other,candidate,distance]
+	return best
+
+
+static func _band_crosswalk(additions:Array,key:Vector2i,arm_id:int,arm:Dictionary,center:Vector2,node:Dictionary) -> void:
+	# A crosswalk along the through road's kerb, across a mouth meeting it at
+	# a slant: its bars run with the arm's traffic, their ends and the
+	# crossing's edges parallel to the road. Two mouths side by side (two
+	# streets meeting the road at one point) share it, split where they
+	# meet: each keeps the bars nearer its own direction.
+	var direction:Vector2=arm.direction
+	var normal:=direction.orthogonal()
+	var across:Vector2=arm.band.across
+	var along:Vector2=arm.band.along
+	var slant:float=across.dot(direction)
+	var reach:float=CROSSWALK_M*.0005/slant
+	var bar:float=.000225/maxf(.2,absf(along.dot(normal)))
+	var stripes:int=floori(arm.half*2.0/.0009)
+	for stripe in range(stripes):
+		var offset:float=(stripe+.5)*.0009-arm.half+(arm.half*2.0-stripes*.0009)*.5
+		# On the crossing's centre line, `offset` across the arm.
+		var p:Vector2=center+normal*offset-direction*(normal.dot(across)*offset/slant)
+		var ends:Array=[(p-direction*reach-node.point).normalized(),(p+direction*reach-node.point).normalized()]
+		if node.arms.any(func(other):return other!=arm and other.has("band") and ends.any(func(out):return Vector2(out).dot(other.direction)>Vector2(out).dot(direction))): continue
+		var polygon:=PackedVector2Array([p-direction*reach-along*bar,p+direction*reach-along*bar,p+direction*reach+along*bar,p-direction*reach+along*bar])
+		additions.append({"identity":"crosswalk:%s:%d:%d" % [key,arm_id,stripe],"kind":"block","layer":"street_details","points":polygon,"color":Color("f5f5f2"),"min_ppk":2000.0})
+
+
 static func _clearance(node:Dictionary,direction:Vector2) -> float:
 	var best:=-1.0
 	for arm in node.get("arms",[]):
@@ -153,23 +229,46 @@ static func _remember(points:PackedVector2Array,marked:Dictionary) -> void:
 				marked[cell].append([points[index-1],points[index]])
 
 
-## Whether a street lies along streets already marked (within 3 m, parallel,
-## over its whole length).
-static func _covered(points:PackedVector2Array,marked:Dictionary) -> bool:
+## The stretches of a street (km along it, as Vector2(from, to)) not lying
+## along streets already marked (within 3 m and parallel); none if it is
+## covered over its whole length.
+const COVER_STEP_KM:=.004
+static func _free_runs(points:PackedVector2Array,marked:Dictionary) -> Array:
 	var length:=Topology.length(points)
-	if length<.005: return false
-	var samples:int=maxi(3,ceili(length/.02))
-	for index in range(samples):
-		var sample:=Topology.sample(points,length*(index+.5)/samples)
-		var point:Vector2=sample.point
-		var found:=false
-		for segment in marked.get(Vector2i((point/.05).floor()),[]):
-			var a:Vector2=segment[0]
-			var b:Vector2=segment[1]
-			if a.distance_to(b)<.0005 or absf(Vector2(sample.direction).dot((b-a).normalized()))<.98: continue
-			if point.distance_to(Geometry2D.get_closest_point_to_segment(point,a,b))<.003: found=true; break
-		if not found: return false
-	return true
+	if length<.005: return [Vector2(0.0,length)]
+	var samples:int=maxi(3,ceili(length/COVER_STEP_KM))
+	var runs:Array=[]
+	var run_start:=-1.0
+	for index in range(samples+1):
+		var free:=false
+		if index<samples:
+			var sample:=Topology.sample(points,length*(index+.5)/samples)
+			var point:Vector2=sample.point
+			free=true
+			for segment in marked.get(Vector2i((point/.05).floor()),[]):
+				var a:Vector2=segment[0]
+				var b:Vector2=segment[1]
+				if a.distance_to(b)<.0005 or absf(Vector2(sample.direction).dot((b-a).normalized()))<.98: continue
+				if point.distance_to(Geometry2D.get_closest_point_to_segment(point,a,b))<.003: free=false; break
+		var at:float=length*float(index)/samples
+		if free and run_start<0.0: run_start=at
+		elif not free and run_start>=0.0:
+			runs.append(Vector2(run_start,at))
+			run_start=-1.0
+	var result:Array=[]
+	for run in runs:
+		if run.y-run.x>=.006: result.append(run)
+	return result
+
+
+## The parts of `runs` between low and high.
+static func _clip_runs(runs:Array,low:float,high:float) -> Array:
+	var result:Array=[]
+	for run in runs:
+		var a:float=maxf(low,run.x)
+		var b:float=minf(high,run.y)
+		if b-a>.001: result.append(Vector2(a,b))
+	return result
 
 
 ## The stretches of [low, high] km along a main road that run through town
@@ -267,7 +366,7 @@ static func prepare(source:Dictionary) -> void:
 			node.urban=node.urban or f.get("local",false) or f.get("urban",false)
 			node.half=maxf(node.half,half)
 		if f.get("urban",false) or f.get("local",false):
-			additions.append({"identity":f.identity+":walk","kind":"line","layer":"sidewalks","points":f.points,"meters":half*2000.0+4.0,"slot":-8,"min_ppk":500.0})
+			additions.append({"identity":f.identity+":walk","kind":"line","layer":"sidewalks","points":f.points,"meters":half*2000.0+4.0,"slot":-8,"min_ppk":500.0,"end_normals":f.get("end_normals",[]),"breaks":f.get("breaks",{})})
 		var name:String=f.get("street_name","")
 		if name.is_empty(): continue
 		for segment in range(1,f.points.size()):
@@ -311,15 +410,69 @@ static func prepare(source:Dictionary) -> void:
 				var dot:float=a.direction.dot(b.direction)
 				if dot<-.95 or dot>.95: continue
 				node.clearance=maxf(node.clearance,minf(.055,maxf(a.half,b.half)/maxf(.2,absf(a.direction.cross(b.direction)))+.004))
-		# Each arm's crosswalk stands just off the kerb of the streets
-		# crossing it (further on a skew), its stretch starting just past it.
+		# Each arm's crosswalk stands just off the kerbs of the streets
+		# crossing it: past the whole mouth where one meets it at a slant.
+		# An arm meeting a through road at a slant has its crosswalk along
+		# that road's kerb ("band": parallel to the road, not square across
+		# the arm), its stretch starting just past it.
 		for a in node.arms:
 			var kerb:=0.0
 			for b in node.arms:
 				if absf(a.direction.dot(b.direction))>.95: continue
-				kerb=maxf(kerb,_kerb_line(b)/maxf(.2,absf(a.direction.cross(b.direction))))
+				kerb=maxf(kerb,_mouth(a,b))
 			a["crosswalk"]=minf(.05,kerb+(CROSSWALK_GAP_M+CROSSWALK_M*.5)*.001)
 			a["clearance"]=a.crosswalk+(CROSSWALK_M*.5+AFTER_CROSSWALK_M)*.001
+			a.erase("band")
+			var through:Variant=null
+			for b in node.arms:
+				if absf(a.direction.dot(b.direction))>.95 or not node.arms.any(func(c):return Vector2(c.direction).dot(b.direction)<-.95): continue
+				if through==null or b.half>through.half: through=b
+			if through==null or absf(a.direction.cross(through.direction))>.95: continue
+			var across:Vector2=Vector2(through.direction).orthogonal()
+			if across.dot(a.direction)<0.0: across=-across
+			var slant:float=across.dot(a.direction)
+			var depth:float=through.half+(CROSSWALK_GAP_M+CROSSWALK_M*.5)*.001
+			if depth/slant>.05: continue
+			# A street square off the road on the same side (one junction
+			# of a crossing and a slanted street): along the kerb the
+			# crosswalk would run across that street's mouth.
+			if node.arms.any(func(c):return c!=a and Vector2(c.direction).dot(across)>.3 and absf(Vector2(c.direction).cross(through.direction))>.95): continue
+			a["square"]=[a.crosswalk,a.clearance]
+			a["band"]={"across":across,"along":through.direction,"depth":depth}
+			a["crosswalk"]=depth/slant
+			a["clearance"]=(depth+CROSSWALK_M*.0005)/slant+a.half*absf(a.direction.orthogonal().dot(across))/slant+AFTER_CROSSWALK_M*.001
+	# Junctions with crosswalks, by 50 m cell, to find a neighbour close by.
+	var junction_grid:Dictionary={}
+	for key in nodes:
+		var node:Dictionary=nodes[key]
+		if not node.urban or node.arms.size()<3: continue
+		var cell:=Vector2i((node.point/.05).floor())
+		if not junction_grid.has(cell): junction_grid[cell]=[]
+		junction_grid[cell].append(key)
+	# A slanted street meeting the road right next to another junction on it
+	# has no crosswalk where, along the kerb, its crosswalk would run into
+	# that junction's mouth (one square across it would stand at an odd
+	# angle to the road): people cross it at the next junction.
+	for key in nodes:
+		var node:Dictionary=nodes[key]
+		if not node.urban or node.arms.size()<3: continue
+		for arm in node.arms:
+			if not arm.has("band"): continue
+			var along:Vector2=arm.band.along
+			var slant:float=Vector2(arm.band.across).dot(arm.direction)
+			for toward in [along,-along]:
+				var neighbour:Variant=_neighbour_along(nodes,junction_grid,key,toward)
+				if neighbour==null: continue
+				# How far along the road the crosswalk reaches, and where
+				# the neighbour's mouth begins.
+				var reach:float=Vector2(arm.direction).dot(toward)*float(arm.crosswalk)+float(arm.half)/slant+CROSSWALK_M*.0005
+				var mouth:float=float(neighbour[1].get("crosswalk",0.0))-(CROSSWALK_GAP_M+CROSSWALK_M*.5)*.001
+				if reach>float(neighbour[2])-mouth:
+					arm.erase("band")
+					arm["crosswalk"]=arm.square[0]
+					arm["clearance"]=arm.square[1]
+					arm["no_crosswalk"]=true
+					break
 	# Markings run between junctions: each stretch from one junction's
 	# crosswalk to the next. Town streets are marked end to end; a main road
 	# only where it runs through town.
@@ -330,8 +483,13 @@ static func prepare(source:Dictionary) -> void:
 	for f in roads:
 		var town_street:bool=f.get("urban",false) or f.get("local",false)
 		var points:PackedVector2Array=f.points
-		if _covered(points,marked): continue
+		# Only the stretches no street marked before lies along: two
+		# streets on one line (a district's street on a main road, or along
+		# the seam of two districts) are marked once, even where they only
+		# overlap in part.
+		var free:Array=_free_runs(points,marked)
 		_remember(points,marked)
+		if free.is_empty(): continue
 		var length:=Topology.length(points)
 		var start:Dictionary=nodes.get(node_key(points[0]),{})
 		var end:Dictionary=nodes.get(node_key(points[-1]),{})
@@ -364,13 +522,30 @@ static func prepare(source:Dictionary) -> void:
 			var stop:float=minf(high,gap.x)
 			var high_kerb:Variant=high_back if index==gaps.size()-1 else gap_nodes.get(gap,-1.0) # (gaps are single-precision)
 			if stop>low:
-				if town_street:
-					_markings(additions,f,Topology.slice(points,low,stop),f.identity+":%s" % low,[low_back,high_kerb])
-				else:
-					for run in _town_runs(points,low,stop,urban_grid):
+				for piece in _clip_runs(free,low,stop):
+					var piece_low:float=piece.x
+					var piece_stop:float=piece.y
+					var piece_back:Variant=low_back if piece_low<=low+.0005 else -1.0
+					var piece_kerb:Variant=high_kerb if piece_stop>=stop-.0005 else -1.0
+					if town_street:
+						_markings(additions,f,Topology.slice(points,piece_low,piece_stop),f.identity+":%s" % piece_low,[piece_back,piece_kerb])
+						continue
+					# A main road is marked and has sidewalks all the way, as
+					# in town, so it does not turn bare where it leaves town;
+					# it has parking stalls only in town.
+					var town:Array=_town_runs(points,piece_low,piece_stop,urban_grid)
+					var cursor:=piece_low
+					var runs:Array=[]
+					for run in town:
+						if run.x>cursor+.0005: runs.append([Vector2(cursor,run.x),false])
+						runs.append([run,true])
+						cursor=run.y
+					if piece_stop>cursor+.0005: runs.append([Vector2(cursor,piece_stop),false])
+					for entry in runs:
+						var run:Vector2=entry[0]
 						var path:=Topology.slice(points,run.x,run.y)
 						var identity:String=f.identity+":%s" % run.x
-						_markings(additions,f,path,identity,[low_back if run.x<=low+.0005 else -1.0,high_kerb if run.y>=stop-.0005 else -1.0])
+						_markings(additions,f,path,identity,[piece_back if run.x<=piece_low+.0005 else -1.0,piece_kerb if run.y>=piece_stop-.0005 else -1.0],entry[1])
 						additions.append({"identity":identity+":walk","kind":"line","layer":"sidewalks","points":path,"meters":Section.carriageway(_road_class(f),f.get("lanes",1))+4.0,"slot":-8,"min_ppk":500.0})
 			low=maxf(low,gap.y)
 			low_back=gap_nodes.get(gap,-1.0)
@@ -395,14 +570,32 @@ static func prepare(source:Dictionary) -> void:
 				if arms.any(func(arm):return Vector2(arm.direction).dot(across)>.5): continue
 				var outer:float=maxf(float(a.get("crosswalk",node.clearance)),float(b.get("crosswalk",node.clearance)))+CROSSWALK_M*.0005
 				var inner:float=minf(float(a.get("crosswalk",node.clearance)),float(b.get("crosswalk",node.clearance)))-CROSSWALK_M*.0005
+				# Each way, no further than where the next junction's mouth
+				# opens (a street meeting this one a few metres on).
+				var reach:Array=[]
+				for toward in [a.direction,-a.direction]:
+					var limit:=INF
+					var neighbour:Variant=_neighbour_along(nodes,junction_grid,key,toward)
+					if neighbour!=null:
+						limit=float(neighbour[2])-(float(neighbour[1].get("crosswalk",0.0))-(CROSSWALK_GAP_M+CROSSWALK_M*.5)*.001)
+					reach.append(limit)
 				var near_kerb:Vector2=node.point+across*a.half
 				var far_kerb:Vector2=node.point+across*(a.half+KERB_EDGE_M*.001)
-				additions.append({"identity":"kerb:straight:%s:%d" % [key,i],"kind":"block","layer":"junctions","points":PackedVector2Array([near_kerb+a.direction*outer,far_kerb+a.direction*outer,far_kerb-a.direction*outer,near_kerb-a.direction*outer]),"color":a.get("kerb",MapStyle.kerb_color(MapStyle.RoadStyle.LOCAL)),"lift":0.13,"min_ppk":1000.0})
-				if inner>0.0 and float(a.half)>float(a.get("inner",a.half)):
-					additions.append({"identity":"kerb:red:%s:%d" % [key,i],"kind":"block","layer":"junctions","points":PackedVector2Array([near_kerb+a.direction*inner,far_kerb+a.direction*inner,far_kerb-a.direction*inner,near_kerb-a.direction*inner]),"color":NO_PARKING_COLOR,"lift":0.14,"min_ppk":1000.0})
+				var ahead:float=minf(outer,reach[0])
+				var back:float=minf(outer,reach[1])
+				additions.append({"identity":"kerb:straight:%s:%d" % [key,i],"kind":"block","layer":"junctions","points":PackedVector2Array([near_kerb+a.direction*ahead,far_kerb+a.direction*ahead,far_kerb-a.direction*back,near_kerb-a.direction*back]),"color":a.get("kerb",MapStyle.kerb_color(MapStyle.RoadStyle.LOCAL)),"lift":0.13,"min_ppk":1000.0})
+				ahead=minf(inner,reach[0])
+				back=minf(inner,reach[1])
+				if ahead>0.0 and back>0.0 and float(a.half)>float(a.get("inner",a.half)):
+					additions.append({"identity":"kerb:red:%s:%d" % [key,i],"kind":"block","layer":"junctions","points":PackedVector2Array([near_kerb+a.direction*ahead,far_kerb+a.direction*ahead,far_kerb-a.direction*back,near_kerb-a.direction*back]),"color":NO_PARKING_COLOR,"lift":0.14,"min_ppk":1000.0})
 				continue
 			if a.direction.dot(b.direction)<-.98 or a.direction.dot(b.direction)>.94 or a.direction.cross(b.direction)<=0: continue
-			var intersection=Geometry2D.line_intersects_line(node.point+a.direction.orthogonal()*a.half,a.direction,node.point-b.direction.orthogonal()*b.half,b.direction)
+			# Each kerb on the side facing the other arm: the corner between
+			# them (not its mirror across the junction, out past the far side
+			# of the road where the arms meet at a slant).
+			var side_a:Vector2=a.direction.orthogonal()*(1.0 if a.direction.orthogonal().dot(b.direction)>0.0 else -1.0)
+			var side_b:Vector2=b.direction.orthogonal()*(1.0 if b.direction.orthogonal().dot(a.direction)>0.0 else -1.0)
+			var intersection=Geometry2D.line_intersects_line(node.point+side_a*a.half,a.direction,node.point+side_b*b.half,b.direction)
 			if intersection==null: continue
 			var corner:Vector2=intersection
 			if corner.distance_to(node.point)>.055: continue
@@ -416,10 +609,19 @@ static func prepare(source:Dictionary) -> void:
 			var arm:Dictionary=node.arms[arm_id]
 			var direction:Vector2=arm.direction
 			var normal:=direction.orthogonal()
+			if _crowded(nodes,junction_grid,key,arm): continue
 			var center:Vector2=node.point+direction*arm.get("crosswalk",node.clearance-.003)
 			var stop:Vector2=center+direction*.0035
 			var walk_half:float=arm.get("inner",arm.half)
+			if arm.has("band"):
+				_band_crosswalk(additions,key,arm_id,arm,center,node)
+				var across:Vector2=arm.band.across
+				var slant:float=across.dot(direction)
+				stop=center+direction*((CROSSWALK_M*.5+2.0)*.001/slant+walk_half*.9*absf(normal.dot(across))/slant)
+				additions.append({"identity":"stop:%s:%d"%[key,arm_id],"kind":"line","layer":"street_details","points":PackedVector2Array([stop,stop+normal*walk_half*.90]),"meters":.35,"slot":-7,"min_ppk":2000.0})
+				continue
 			additions.append({"identity":"stop:%s:%d"%[key,arm_id],"kind":"line","layer":"street_details","points":PackedVector2Array([stop,stop+normal*walk_half*.90]),"meters":.35,"slot":-7,"min_ppk":2000.0})
+			if arm.get("no_crosswalk",false): continue
 			# Kerb to kerb (parking stops short of it).
 			var stripes:int=floori(arm.half*2.0/.0009)
 			for stripe in range(stripes):
