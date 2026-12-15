@@ -23,6 +23,15 @@ const MapGeometry = preload("res://scripts/ui/map_geometry.gd")
 const StreetDetail = preload("res://scripts/ui/street_detail_geometry.gd")
 const TransitNetwork = preload("res://scripts/simulation/transit_network.gd")
 const LocalTraffic = preload("res://scripts/simulation/local_street_traffic.gd")
+const TransitStreets = preload("res://scripts/simulation/transit_streets.gd")
+const TrafficLayer = preload("res://scripts/ui/traffic_layer.gd")
+const ParkedCars = preload("res://scripts/ui/parked_cars.gd")
+const PeopleLayer = preload("res://scripts/ui/people_layer.gd")
+const Footways = preload("res://scripts/ui/footways.gd")
+const FootTraffic = preload("res://scripts/simulation/foot_traffic.gd")
+const PEOPLE_CELL_M := 40.0
+const JunctionSigns = preload("res://scripts/ui/junction_signs.gd")
+const Junctions = preload("res://scripts/simulation/junction_types.gd")
 const TRAFFIC_SHADER = """
 shader_type spatial;
 render_mode unshaded, cull_disabled;
@@ -85,6 +94,8 @@ var draft_key := 0
 var draft_node: Node3D
 var road_draft_key := 0
 var road_draft_node: Node3D
+var junction_marks_key := 0
+var junction_marks_node: Node3D # the Signs & lights tool's discs
 var info_key := -1
 var info_node: Node3D
 var flow_key := -1
@@ -102,6 +113,13 @@ var traffic_texture: ImageTexture
 var traffic_material: ShaderMaterial
 var traffic_cursor := 0
 var traffic_next_msec := 0
+var cars_node # TrafficLayer: animated cars
+var footways_key := 0
+var foot_traffic := FootTraffic.new()
+var parked_node # ParkedCars: cars in the kerbside bays
+var red_kerbs_node: Node3D # in parked_node: no parking where buses and trams turn
+var red_kerbs_key := 0
+var signs_node # JunctionSigns: signs, traffic lights and stop lines
 var street_key := ""
 var street_node: Node3D
 var street_thread: Thread
@@ -260,9 +278,14 @@ func clear() -> void:
 	pending.clear()
 	pending_details.clear()
 	detail_jobs.clear()
-	for node in [static_node, roads_node, transit_node, draft_node, road_draft_node, street_node, labels_node, info_node, flow_node, traffic_node]:
+	for node in [static_node, roads_node, transit_node, draft_node, road_draft_node, junction_marks_node, street_node, labels_node, info_node, flow_node, traffic_node, cars_node, parked_node, signs_node]:
 		if node != null:
 			node.queue_free()
+	cars_node = null
+	parked_node = null
+	red_kerbs_node = null
+	red_kerbs_key = 0
+	signs_node = null
 	street_node = null
 	labels_node = null
 	street_key = ""
@@ -273,6 +296,7 @@ func clear() -> void:
 	transit_node = null
 	draft_node = null
 	road_draft_node = null
+	junction_marks_node = null
 	info_node = null
 	info_key = -1
 	flow_node = null
@@ -479,6 +503,7 @@ func _process(delta: float) -> void:
 		_replace("transit_node", _build_transit(host.region))
 	_sync_draft()
 	_sync_road_draft()
+	_sync_junction_marks()
 	if map != null and map.info_revision != info_key:
 		info_key = map.info_revision
 		_replace("info_node", _build_info(map.info_overlay))
@@ -486,6 +511,8 @@ func _process(delta: float) -> void:
 		flow_key = hash([map.flow_trace_revision, line_scale_step])
 		_replace("flow_node", _build_flows(map.flow_trace))
 	_sync_traffic()
+	_sync_cars(delta)
+	_sync_parked_cars()
 	var started: int = Time.get_ticks_msec()
 	while not pending.is_empty() and Time.get_ticks_msec() - started < BUILD_BUDGET_MSEC:
 		_build_neighborhood(pending.pop_front())
@@ -1153,6 +1180,103 @@ func _build_info(overlay: Dictionary) -> Node3D:
 	return node
 
 
+# --- Animated cars --------------------------------------------------------------
+
+func _sync_cars(delta: float) -> void:
+	var region = host.region
+	# The Signs & lights tool picks junctions from the cars' lanes at any zoom.
+	if map == null or (distance > TrafficLayer.SHOW_WITHIN_M and not host.junction_tool.visible):
+		if cars_node != null and cars_node.visible:
+			cars_node.visible = false
+			cars_node.clear_cars()
+			if signs_node != null:
+				signs_node.visible = false
+		return
+	if cars_node == null:
+		cars_node = TrafficLayer.new()
+		world.add_child(cars_node)
+	cars_node.visible = true
+	cars_node.road_sample = map._road_sample
+	cars_node.local_districts = map.live_traffic_state.local_districts if map.live_traffic_state != null else {}
+	cars_node.sync_streets(region, city_id, city_bounds.grow(0.5), origin_km, hash([city_id, region.generation_seed, TransitStreets._revision(region)]))
+	var source: Dictionary = _detail_source()
+	if cars_node.lanes != null and not source.is_empty():
+		if signs_node == null:
+			signs_node = JunctionSigns.new()
+			world.add_child(signs_node)
+		signs_node.visible = true
+		signs_node.sync(cars_node.lanes, source, origin_km)
+		signs_node.show_lights(cars_node.now, distance)
+	_sync_people(source)
+	cars_node.fleet.sync(region, city_id, origin_km, fposmod(host.calendar_clock.unix_seconds / 3600.0, 24.0))
+	cars_node.advance(delta if host.playing else 0.0)
+
+
+## People and cyclists: the sidewalks once the crosswalks are known, and the
+## numbers for the hour.
+func _sync_people(source: Dictionary) -> void:
+	var region = host.region
+	cars_node.show_people(distance < PeopleLayer.SHOW_WITHIN_M)
+	if cars_node.lanes == null or source.is_empty() or distance >= PeopleLayer.SHOW_WITHIN_M:
+		return
+	var ids: Array = region.cities[city_id].neighborhood_ids
+	var parts: Array = [cars_node.lanes.get_instance_id(), source.epoch, source.stop_lines.size(), city_id]
+	for id in ids:
+		parts.append(region.neighborhoods[id].building_geometry_revision)
+	var key: int = hash(parts)
+	if key != footways_key or not cars_node.people.ready_to_walk:
+		footways_key = key
+		var lanes = cars_node.lanes
+		var built: Dictionary = {}
+		for cell in ParkedCars._buildings(region, city_id):
+			var middle: Vector2 = ((Vector2(cell) + Vector2(0.5, 0.5)) * ParkedCars.BUILDING_CELL_KM - origin_km) * 1000.0
+			built[Vector2i((middle / PEOPLE_CELL_M).floor())] = true
+		var districts := PackedInt32Array()
+		for way in range(lanes.way_from.size()):
+			var from: Array = lanes.sources[lanes.way_source[way]]
+			var place: int = ids.find(from[1]) if from[0] == 1 else -1
+			if from[0] == 0:
+				# A main road: the nearest district's.
+				var middle: Vector2 = origin_km + lanes.way_tracks[way][0].points[lanes.way_tracks[way][0].points.size() / 2] * 0.001
+				var best := 1.2
+				for index in range(ids.size()):
+					var away: float = middle.distance_to(region.neighborhoods[ids[index]].position_km)
+					if away < best:
+						best = away
+						place = index
+			districts.append(place)
+		cars_node.set_footways(Footways.build(lanes, built, PEOPLE_CELL_M, districts), ids.size())
+	if foot_traffic.update(region, host.flow_profile, city_id, int(fposmod(host.calendar_clock.unix_seconds / 3600.0, 24.0)), 500) or not foot_traffic.walking.is_empty():
+		cars_node.people.targets = foot_traffic.walking
+		cars_node.bikes.target = Array(foot_traffic.cycling).reduce(func(sum: float, value: float) -> float: return sum + value, 0.0)
+
+
+func _sync_parked_cars() -> void:
+	var source: Dictionary = _detail_source()
+	if source.is_empty() or distance > TrafficLayer.SHOW_WITHIN_M:
+		if parked_node != null:
+			parked_node.visible = false
+		return
+	if parked_node == null:
+		parked_node = ParkedCars.new()
+		world.add_child(parked_node)
+	parked_node.visible = true
+	parked_node.sync(host.region, city_id, source, origin_km, cars_node.fleet.paths() if cars_node != null and cars_node.lanes != null else [])
+	var key: int = hash(parked_node.no_parking)
+	if key != red_kerbs_key:
+		red_kerbs_key = key
+		if red_kerbs_node != null:
+			red_kerbs_node.queue_free()
+		red_kerbs_node = Node3D.new()
+		parked_node.add_child(red_kerbs_node)
+		var batch := Batch.new()
+		for bay in parked_node.no_parking:
+			var along := Vector2(bay.z, bay.w)
+			_box(batch, Vector2(bay.x, bay.y) + Vector2(-along.y, along.x) * (StreetDetail.KERB_EDGE_M + Section.PARKING_M) * 0.0005, along, StreetDetail.STALL_M + 0.6, StreetDetail.KERB_EDGE_M, 0.1, 0.155, StreetDetail.NO_PARKING_COLOR)
+		_add_mesh(red_kerbs_node, batch, "roads")
+	parked_node.update(host.region, host.traffic_state, distance)
+
+
 # --- Live traffic ---------------------------------------------------------------
 
 func _sync_traffic() -> void:
@@ -1448,6 +1572,37 @@ func _sync_road_draft() -> void:
 	_replace("road_draft_node", node)
 
 
+## With the Signs & lights tool: a disc on each junction in the colour of its
+## control, ringed where the player chose it, and the selected one highlighted.
+func _sync_junction_marks() -> void:
+	var tool = host.junction_tool if host != null else null
+	var lanes = cars_node.lanes if cars_node != null else null
+	var on: bool = tool != null and tool.visible and lanes != null and cars_node.visible
+	var key: int = hash([lanes.get_instance_id(), lanes.revision, tool.selected_km, tool.hovered_km, snappedf(distance, distance * 0.1)]) if on else 0
+	if key == junction_marks_key:
+		return
+	junction_marks_key = key
+	var node := Node3D.new()
+	node.name = "JunctionMarks"
+	if on:
+		var batch := Batch.new()
+		var scale: float = clampf(distance / 260.0, 0.6, 4.0)
+		for index in range(lanes.node_points.size()):
+			if lanes.node_automatic[index] == Junctions.NONE:
+				continue
+			var at: Vector2 = origin_km + lanes.node_points[index] * 0.001
+			if at.distance_to(tool.selected_km) < Junctions.MATCH_KM:
+				_disc(batch, at, 7.5 * scale, 1.0, Color("26363c"))
+				_disc(batch, at, 6.3 * scale, 1.1, Color("ffd65c"))
+			elif at.distance_to(tool.hovered_km) < Junctions.MATCH_KM:
+				_disc(batch, at, 6.0 * scale, 1.0, Color.WHITE)
+			if lanes.node_chosen[index] == 1:
+				_disc(batch, at, 5.0 * scale, 1.2, Color("26363c"))
+			_disc(batch, at, 3.9 * scale, 1.3, tool.COLORS[lanes.node_control[index]])
+		_add_mesh(node, batch, "transit")
+	_replace("junction_marks_node", node)
+
+
 ## Short centre-line dashes along a path, every `spacing_m` metres.
 func _dashes(batch: Batch, path: PackedVector2Array, width_m: float, height: float, color: Color, spacing_m: float) -> void:
 	var travelled := 0.0
@@ -1558,7 +1713,8 @@ func _prism(batch: Batch, footprint: PackedVector2Array, height: float, color: C
 ## (msec ticks), so a large district spreads over frames. True when done.
 func _build_details(neighborhood_id: int, deadline: int) -> bool:
 	var chunk: Dictionary = chunks.get(neighborhood_id, {})
-	if chunk.is_empty() or not is_instance_valid(chunk.node):
+	# The district may be gone: undoing its placement removes it.
+	if chunk.is_empty() or not is_instance_valid(chunk.node) or neighborhood_id >= host.region.neighborhoods.size():
 		detail_jobs.erase(neighborhood_id)
 		return true
 	var neighborhood = host.region.neighborhoods[neighborhood_id]

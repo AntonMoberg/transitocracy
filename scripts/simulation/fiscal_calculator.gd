@@ -2,6 +2,9 @@ extends RefCounted
 
 const ASSESSED_VALUE_RENT_MULTIPLIER = 120.0
 const SHOPPING_SPEND_INCOME_SHARE = 0.01
+## A day's shopping is spread over this many visits. Shoppers weigh a sales tax
+## on the whole of it when they choose where to go.
+const VISITS_PER_BASKET = 3.75
 const DAYS_PER_YEAR = 365.0
 
 
@@ -22,7 +25,7 @@ static func property_cost_monthly(region, neighborhood) -> float:
 
 
 static func shopping_spend(region, origin_id: int) -> float:
-	return maxf(10.0, float(region.neighborhoods[origin_id].average_monthly_income) * SHOPPING_SPEND_INCOME_SHARE)
+	return maxf(10.0, float(region.neighborhoods[origin_id].average_monthly_income) * SHOPPING_SPEND_INCOME_SHARE) / VISITS_PER_BASKET
 
 
 static func refresh_tax_estimates(region) -> void:

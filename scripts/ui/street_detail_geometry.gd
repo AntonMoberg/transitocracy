@@ -47,8 +47,9 @@ const KERB_EDGE_M:=0.8
 ## (none on local streets), lane lines between lanes going the same way, and
 ## parking stalls marked with a T where two meet. `backs` [start, end]: what
 ## each end meets, as `_kerb_backs` gives it (one number for both sides or a
-## pair per side).
-static func _markings(additions:Array,f:Dictionary,path:PackedVector2Array,identity:String,backs:Array=[-1.0,-1.0],parking:bool=true) -> void:
+## pair per side). Each stall is also added to `bays`: its middle and the way a
+## car in it faces, as (x, y, direction x, direction y).
+static func _markings(additions:Array,f:Dictionary,path:PackedVector2Array,identity:String,backs:Array=[-1.0,-1.0],parking:bool=true,bays:Array=[]) -> void:
 	var local:bool=f.get("local",false) or f.get("road_class","")=="Local"
 	var lanes:int=f.get("lanes",1)
 	if not local:
@@ -86,8 +87,13 @@ static func _markings(additions:Array,f:Dictionary,path:PackedVector2Array,ident
 		# Stalls between: a T where two meet (bar along the lane edge, stem
 		# toward the kerb).
 		var stalls:int=floori((limits[1]-limits[0])/STALL_M)
-		if stalls<2: continue
 		var spacing:float=(limits[1]-limits[0])/float(stalls)
+		for stall in range(stalls):
+			var at:float=(limits[0]+spacing*(stall+.5))*.001
+			var middle:=_station_point(path,at,side*(edge_m+parking_m*.5)*.001)
+			var facing:Vector2=-side*Vector2(Topology.sample(path,at).direction)
+			bays.append(Vector4(middle.x,middle.y,facing.x,facing.y))
+		if stalls<2: continue
 		for stall in range(1,stalls):
 			var at:float=limits[0]+spacing*float(stall)
 			additions.append({"identity":identity+":stall:%s:%d" % [side,stall],"kind":"block","layer":"street_details","points":_t_mark(path,at*.001,side,edge_m),"color":PAINT_COLOR,"min_ppk":2000.0})
@@ -325,6 +331,10 @@ static func prepare(source:Dictionary) -> void:
 	var roads:Array=[]
 	var nodes:Dictionary={}
 	var additions:Array=[]
+	var bays:Array=[]
+	# Where traffic reaching each junction would stop; JunctionSigns paints the
+	# lines of those that have to.
+	var stop_lines:Array=[]
 	var label_grid:Dictionary={}
 	for f in source.features:
 		if f.layer!="roads" or f.kind!="line" or f.get("highway",false) or f.get("separated",false): continue
@@ -528,7 +538,7 @@ static func prepare(source:Dictionary) -> void:
 					var piece_back:Variant=low_back if piece_low<=low+.0005 else -1.0
 					var piece_kerb:Variant=high_kerb if piece_stop>=stop-.0005 else -1.0
 					if town_street:
-						_markings(additions,f,Topology.slice(points,piece_low,piece_stop),f.identity+":%s" % piece_low,[piece_back,piece_kerb])
+						_markings(additions,f,Topology.slice(points,piece_low,piece_stop),f.identity+":%s" % piece_low,[piece_back,piece_kerb],true,bays)
 						continue
 					# A main road is marked and has sidewalks all the way, as
 					# in town, so it does not turn bare where it leaves town;
@@ -545,7 +555,7 @@ static func prepare(source:Dictionary) -> void:
 						var run:Vector2=entry[0]
 						var path:=Topology.slice(points,run.x,run.y)
 						var identity:String=f.identity+":%s" % run.x
-						_markings(additions,f,path,identity,[piece_back if run.x<=piece_low+.0005 else -1.0,piece_kerb if run.y>=piece_stop-.0005 else -1.0],entry[1])
+						_markings(additions,f,path,identity,[piece_back if run.x<=piece_low+.0005 else -1.0,piece_kerb if run.y>=piece_stop-.0005 else -1.0],entry[1],bays)
 						additions.append({"identity":identity+":walk","kind":"line","layer":"sidewalks","points":path,"meters":Section.carriageway(_road_class(f),f.get("lanes",1))+4.0,"slot":-8,"min_ppk":500.0})
 			low=maxf(low,gap.y)
 			low_back=gap_nodes.get(gap,-1.0)
@@ -618,10 +628,14 @@ static func prepare(source:Dictionary) -> void:
 				var across:Vector2=arm.band.across
 				var slant:float=across.dot(direction)
 				stop=center+direction*((CROSSWALK_M*.5+2.0)*.001/slant+walk_half*.9*absf(normal.dot(across))/slant)
-				additions.append({"identity":"stop:%s:%d"%[key,arm_id],"kind":"line","layer":"street_details","points":PackedVector2Array([stop,stop+normal*walk_half*.90]),"meters":.35,"slot":-7,"min_ppk":2000.0})
+				var crossing:Array=[]
+				for end in [-arm.half,arm.half]:
+					crossing.append(center+normal*end-direction*(normal.dot(across)*end/slant))
+				stop_lines.append({"node":node.point,"point":stop,"direction":direction,"lanes":walk_half,"kerb":arm.half,"crossing":crossing})
 				continue
-			additions.append({"identity":"stop:%s:%d"%[key,arm_id],"kind":"line","layer":"street_details","points":PackedVector2Array([stop,stop+normal*walk_half*.90]),"meters":.35,"slot":-7,"min_ppk":2000.0})
+			stop_lines.append({"node":node.point,"point":stop,"direction":direction,"lanes":walk_half,"kerb":arm.half})
 			if arm.get("no_crosswalk",false): continue
+			stop_lines[-1]["crossing"]=[center-normal*arm.half,center+normal*arm.half]
 			# Kerb to kerb (parking stops short of it).
 			var stripes:int=floori(arm.half*2.0/.0009)
 			for stripe in range(stripes):
@@ -634,3 +648,5 @@ static func prepare(source:Dictionary) -> void:
 	additions.append_array(kerbs)
 	source.features.append_array(additions)
 	source["label_grid"]=label_grid
+	source["parking_bays"]=bays
+	source["stop_lines"]=stop_lines

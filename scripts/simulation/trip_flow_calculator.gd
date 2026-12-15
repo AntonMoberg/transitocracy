@@ -9,10 +9,13 @@ const WORKERS_PER_HOUSEHOLD = 1.1
 const TRAVEL_TIME_DECAY_MINUTES = 30.0
 const BALANCING_PASSES = 400
 const WEEKEND_COMMUTE_FRACTION = 0.25
-const WEEKDAY_SHOPPING_VISITS_PER_PERSON = 0.20
-const WEEKEND_SHOPPING_VISITS_PER_PERSON = 0.34
-const WEEKDAY_SOCIAL_VISITS_PER_PERSON = 0.18
-const WEEKEND_SOCIAL_VISITS_PER_PERSON = 0.32
+## Visits out and back per person and day. With the commute they come to about
+## 3.4 trips a person on a weekday, as surveys of car-dependent places find. Shopping
+## covers errands of every kind, social covers school runs and leisure too.
+const WEEKDAY_SHOPPING_VISITS_PER_PERSON = 0.75
+const WEEKEND_SHOPPING_VISITS_PER_PERSON = 1.275
+const WEEKDAY_SOCIAL_VISITS_PER_PERSON = 0.55
+const WEEKEND_SOCIAL_VISITS_PER_PERSON = 0.65
 const LOCAL_SOCIAL_DESTINATION_WEIGHT = 0.25
 const SOCIAL_STAY_HOURS = [2, 4, 6]
 const SOCIAL_STAY_SHARES = [0.55, 0.35, 0.10]
@@ -217,7 +220,7 @@ static func _build_shopping_od(region, visits_per_person: float) -> Array[Packed
 			var county = region.jurisdiction_for_neighborhood(destination_id, "County")
 			var city = region.jurisdiction_for_neighborhood(destination_id, "City")
 			var district = region.jurisdiction_for_neighborhood(destination_id, "Neighborhood")
-			var extra_cost: float = FiscalCalculator.shopping_spend(region, origin_id) * (county.sales_tax_rate if county != null else 0.0) + (city.parking_fee if city != null else 0.0) + (district.parking_fee if district != null else 0.0)
+			var extra_cost: float = FiscalCalculator.shopping_spend(region, origin_id) * FiscalCalculator.VISITS_PER_BASKET * (county.sales_tax_rate if county != null else 0.0) + (city.parking_fee if city != null else 0.0) + (district.parking_fee if district != null else 0.0)
 			row[destination_id] = attractiveness[destination_id] * exp(-(region.travel_times[origin_id][destination_id] + extra_cost / 0.40) / TRAVEL_TIME_DECAY_MINUTES)
 			row_weight += row[destination_id]
 		if row_weight > 0.0:
@@ -269,6 +272,9 @@ static func _social_departure_hours(day_key: int, region_seed: int, weekend: boo
 		midday_share = 0.25
 		all_hours_share = 0.12
 	var shares := _mix_hours(midday, evening, midday_share)
+	if not weekend:
+		# School runs and morning appointments.
+		shares = _mix_hours(_circular_gaussian_hours(8.0, 0.9), shares, 0.30)
 	for hour in range(24):
 		shares[hour] = shares[hour] * (1.0 - all_hours_share) + all_hours_share / 24.0
 	return shares

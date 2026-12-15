@@ -5,6 +5,7 @@ const RoadTrafficProfile = preload("res://scripts/simulation/road_traffic_profil
 const TripFlowCalculator = preload("res://scripts/simulation/trip_flow_calculator.gd")
 const AccessibilityCalculator = preload("res://scripts/simulation/accessibility_calculator.gd")
 const CalendarClock = preload("res://scripts/simulation/calendar_clock.gd")
+const ModeChoice = preload("res://scripts/simulation/mode_choice.gd")
 
 const MAX_ASSIGNMENT_PASSES = 12
 const ASSIGNMENT_RELATIVE_GAP = 0.005
@@ -105,7 +106,7 @@ static func carry_queues(link_ids: PackedInt32Array, previous_profile) -> Packed
 
 static func _assign_hour(region, flow_profile, hour: int, free_costs: PackedVector2Array, neighbors: Dictionary, count: int, assignment_passes: int, fixed_trees: Array[Dictionary]) -> Dictionary:
 	var demand: Array[PackedFloat32Array] = []
-	var parking_fees: PackedFloat32Array = preload("res://scripts/simulation/mode_choice.gd").parking_fees_by_neighborhood(region)
+	var parking_fees: PackedFloat32Array = ModeChoice.parking_fees_by_neighborhood(region)
 	var service = preload("res://scripts/simulation/transit_network.gd").service(region)
 	for origin_id in range(count):
 		var row := PackedFloat32Array()
@@ -114,11 +115,11 @@ static func _assign_hour(region, flow_profile, hour: int, free_costs: PackedVect
 			if origin_id == destination_id:
 				continue
 			var distance: float = region.neighborhoods[origin_id].position_km.distance_to(region.neighborhoods[destination_id].position_km)
-			var car_share: float = preload("res://scripts/simulation/mode_choice.gd").car_share(distance, parking_fees[destination_id], 1.0, service.best(origin_id, destination_id).x)
-			row[destination_id] = car_share * (
-				flow_profile.hourly_work_od[hour][origin_id][destination_id] / 1.2
-				+ flow_profile.hourly_shopping_od[hour][origin_id][destination_id] / 1.5
-				+ flow_profile.hourly_social_od[hour][origin_id][destination_id] / 1.8)
+			var car_share: float = ModeChoice.car_share(distance, parking_fees[destination_id], service.best(origin_id, destination_id).x, ModeChoice.car_minutes(region, origin_id, destination_id))
+			row[destination_id] = car_share * ModeChoice.WITH_VANS * (
+				flow_profile.hourly_work_od[hour][origin_id][destination_id] / ModeChoice.PER_CAR_WORK
+				+ flow_profile.hourly_shopping_od[hour][origin_id][destination_id] / ModeChoice.PER_CAR_SHOPPING
+				+ flow_profile.hourly_social_od[hour][origin_id][destination_id] / ModeChoice.PER_CAR_SOCIAL)
 		demand.append(row)
 	var volumes := PackedVector2Array()
 	volumes.resize(region.road_links.size())

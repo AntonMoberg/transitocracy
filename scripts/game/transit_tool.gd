@@ -565,7 +565,7 @@ func _preview_text() -> String:
 		warning = "\n[color=#c0503f]Crowded: run it more often.[/color]"
 	return "[b]If built[/b] (today's trips)\n%s riders a day • %d vehicles at %d km/h%s\nTrips between its %d neighborhoods: transit %d%% → [b]%d%%[/b], car %d%% → %d%%\n%s: car trips %s • transit trips %s • commute %s\n%sCost $%s now, $%s a day to run%s" % [
 		_count(preview.riders), preview.vehicles, roundi(preview.speed),
-		" (slowed by traffic)" if preview.speed < TransitNetwork.MODES[planned.mode].speed_kmh - 0.5 else "",
+		" (slowed by traffic)" if TransitNetwork.MODES[planned.mode].congestion * (TransitNetwork.road_use(host.region, int(planned.city_id)) - TransitNetwork.CONGESTION_FREE_USE) > 0.03 else "",
 		preview.served.size(),
 		roundi(preview.line_before.y * 100.0), roundi(preview.line_after.y * 100.0),
 		roundi(preview.line_before.x * 100.0), roundi(preview.line_after.x * 100.0),

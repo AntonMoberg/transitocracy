@@ -345,9 +345,10 @@ Each phase is playable on its own and ends with its tests and a screenshot tool.
   joins the nearest district of its town.
 
   `JunctionTypes` sets each junction's control from the roads that meet
-  there: priority, stop, signals, roundabout (arterials crossing in open
-  country, or five or more roads) or interchange. Traffic keeps 70–85% of
-  the approach capacity, by type (it was a flat 75%). The node inspector
+  there: yield, two-way stop, all-way stop, signals or interchange (revised
+  2026-12-14, when the City view began to show them; roundabouts, which were
+  never drawn, became signals). Traffic keeps 70–85% of the approach
+  capacity, by type (it was a flat 75%). The node inspector
   shows the type.
 
   In `street_patterns_smoke`:

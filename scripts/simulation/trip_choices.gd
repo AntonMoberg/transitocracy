@@ -6,7 +6,6 @@ extends RefCounted
 const ModeChoice = preload("res://scripts/simulation/mode_choice.gd")
 const TransitNetwork = preload("res://scripts/simulation/transit_network.gd")
 
-const UNREACHABLE_MINUTES = 100000.0
 const SAME_PLACE_KM = 0.6 # trips inside one neighborhood
 
 
@@ -51,7 +50,6 @@ static func _detailed(region, flow_profile, service, cities: Dictionary, result:
 		if not cities.is_empty() and not cities.has(region.neighborhoods[origin].city_id):
 			continue
 		var origin_position: Vector2 = region.neighborhoods[origin].position_km
-		var times: PackedFloat32Array = region.travel_times[origin] if origin < region.travel_times.size() else PackedFloat32Array()
 		var work_row: PackedFloat32Array = work[origin]
 		var shopping_row: PackedFloat32Array = shopping[origin] if origin < shopping.size() else PackedFloat32Array()
 		var social_row: PackedFloat32Array = social[origin] if origin < social.size() else PackedFloat32Array()
@@ -61,19 +59,17 @@ static func _detailed(region, flow_profile, service, cities: Dictionary, result:
 			if work_count + other <= 0.0:
 				continue
 			var distance: float = maxf(SAME_PLACE_KM, origin_position.distance_to(region.neighborhoods[destination].position_km))
-			var car_minutes: float = times[destination] if destination < times.size() and times[destination] < UNREACHABLE_MINUTES and origin != destination else -1.0
+			var car_minutes: float = ModeChoice.car_minutes(region, origin, destination)
 			_add(result, service, origin, origin, destination, work_count, other, distance, fees[destination], car_minutes)
 
 
 static func _add(result: Dictionary, service, record_at: int, origin: int, destination: int, work_count: float, other: float, distance: float, parking_fee: float, car_minutes: float) -> void:
 	var line_option: Vector2 = service.best(origin, destination) if not service.is_empty() else Vector2(INF, -1)
-	# Choices use the same inputs as road demand; network car times only feed the
-	# reported commute minutes.
-	var split: Vector3 = ModeChoice.shares(distance, parking_fee, 1.0, -1.0, line_option.x)
-	var minutes: Vector3 = ModeChoice.mode_minutes(distance, car_minutes)
+	# Choices use the same inputs as road demand.
+	var split: Vector3 = ModeChoice.shares(distance, parking_fee, line_option.x, car_minutes)
+	var minutes: Vector3 = ModeChoice.mode_minutes(distance, car_minutes, line_option.x)
 	var line_id := -1
-	if line_option.y >= 0 and line_option.x < minutes.y:
-		minutes.y = line_option.x
+	if line_option.y >= 0 and is_finite(line_option.x):
 		line_id = int(service.lines[int(line_option.y)].id)
 	_record(result, record_at, work_count + other, work_count, split, minutes, line_id)
 	if line_id >= 0 and line_id == result.trace_line:

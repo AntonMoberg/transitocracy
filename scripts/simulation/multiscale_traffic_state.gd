@@ -24,6 +24,8 @@ var link_to_nodes: PackedInt32Array = PackedInt32Array()
 var free_link_costs: PackedVector2Array = PackedVector2Array()
 var free_pair_times: Array = []
 var junction_capacity_hr: PackedFloat32Array = PackedFloat32Array()
+var driving_costs: PackedVector2Array = PackedVector2Array() # minutes per link without a stop
+var junction_waits: Dictionary = {} # JunctionDelays.survey
 ## Car trips per hour between neighborhoods (24 matrices).
 var hourly_demand: Array = []
 ## City routed per neighborhood (SimLayers); -1 routes every city through its gateway.

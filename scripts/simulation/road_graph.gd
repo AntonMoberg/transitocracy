@@ -7,6 +7,20 @@ const FREE_SPEEDS_KMH = {RoadLinkData.HIGHWAY: 90.0, RoadLinkData.ARTERIAL: 50.0
 const CAPACITY_PER_LANE = {RoadLinkData.HIGHWAY: 1800.0, RoadLinkData.ARTERIAL: 900.0, RoadLinkData.COLLECTOR: 600.0, RoadLinkData.LOCAL: 300.0}
 
 
+## Speeds within a town between junctions; waits at those are JunctionDelays'.
+const TOWN_SPEEDS_KMH = {RoadLinkData.ARTERIAL: 35.0, RoadLinkData.COLLECTOR: 28.0}
+
+
+## A road's speed without queues or stops: slower where both its ends lie in one town.
+static func link_speed_kmh(region, link) -> float:
+	if link.from_node_id < 0 or link.to_node_id < 0 or maxi(link.from_node_id, link.to_node_id) >= region.road_nodes.size():
+		return free_speed_kmh(link.road_class)
+	var city_id: int = region.road_nodes[link.from_node_id].city_id
+	if city_id >= 0 and region.road_nodes[link.to_node_id].city_id == city_id:
+		return TOWN_SPEEDS_KMH.get(link.road_class, free_speed_kmh(link.road_class))
+	return free_speed_kmh(link.road_class)
+
+
 static func free_speed_kmh(road_class: String) -> float:
 	return FREE_SPEEDS_KMH.get(road_class, 50.0)
 
@@ -17,11 +31,21 @@ static func capacity_per_lane(road_class: String) -> float:
 
 # Costs stay per link: one (forward, reverse) minute pair for each whole road.
 # Sub-edge fractions of junction chains scale these inside the tree search,
-# so congestion-weighted cost arrays keep working unchanged.
+# so congestion-weighted cost arrays keep working unchanged. Waits at signs and
+# lights are in, as long as they are in usual traffic.
 static func free_flow_costs(region) -> PackedVector2Array:
+	var costs: PackedVector2Array = driving_costs(region)
+	var waits: PackedVector2Array = load("res://scripts/simulation/junction_delays.gd").usual(region)
+	for index in range(costs.size()):
+		costs[index] += waits[index]
+	return costs
+
+
+## Minutes to drive each link without a stop.
+static func driving_costs(region) -> PackedVector2Array:
 	var costs := PackedVector2Array()
 	for link in region.road_links:
-		var minutes: float = link.length_km * 60.0 / free_speed_kmh(link.road_class)
+		var minutes: float = link.length_km * 60.0 / link_speed_kmh(region, link)
 		costs.append(Vector2(minutes, minutes))
 	return costs
 
@@ -160,17 +184,29 @@ static func route_pairs(region, costs: PackedVector2Array, adjacent_links = [], 
 	return {"times": times, "paths": paths}
 
 
+## Trips between two neighborhoods start and end at junctions spread over them
+## (_trip_node), not at the two nearest each other: those would leave out most of
+## the drive, and all of it between neighbors sharing a junction.
 static func _route_origin(region, costs: PackedVector2Array, view: Dictionary, forest: bool, origin_id: int, count: int, include_paths: bool) -> Dictionary:
-	var source_node: int = region.neighborhood_gateway_node_ids[origin_id]
-	var tree: Dictionary = _shortest_tree(region, costs, view, source_node, include_paths, false, forest, _access_nodes(region, origin_id))
-	var distances: PackedFloat32Array = tree["distances"]
-	var previous_node: PackedInt32Array = tree["previous_node"]
-	var previous_link: PackedInt32Array = tree["previous_link"]
+	var trees: Dictionary = {} # by source node; -1 starts from every access node
 	var row := PackedFloat32Array()
 	row.resize(count)
 	var path_row: Array = []
 	for destination_id in range(count):
-		var destination_node: int = _destination_node(region, destination_id, distances)
+		var source_node: int = _trip_node(region, origin_id, destination_id)
+		if not trees.has(source_node):
+			trees[source_node] = _shortest_tree(region, costs, view, source_node, include_paths, false, forest)
+		var tree: Dictionary = trees[source_node]
+		var destination_node: int = source_node if origin_id == destination_id else _trip_node(region, destination_id, origin_id)
+		if tree["distances"][destination_node] >= UNREACHABLE_MINUTES:
+			# Those two are not connected; any pair that is will do.
+			if not trees.has(-1):
+				trees[-1] = _shortest_tree(region, costs, view, region.neighborhood_gateway_node_ids[origin_id], include_paths, false, forest, _access_nodes(region, origin_id))
+			tree = trees[-1]
+			destination_node = _destination_node(region, destination_id, tree["distances"])
+		var distances: PackedFloat32Array = tree["distances"]
+		var previous_node: PackedInt32Array = tree["previous_node"]
+		var previous_link: PackedInt32Array = tree["previous_link"]
 		var local_minutes: float = region.neighborhoods[origin_id].access_minutes + region.neighborhoods[destination_id].access_minutes if region.neighborhoods[origin_id].street_layout != null else LOCAL_ACCESS_MINUTES
 		row[destination_id] = local_minutes + distances[destination_node] if distances[destination_node] < UNREACHABLE_MINUTES else UNREACHABLE_MINUTES
 		if include_paths:
@@ -184,6 +220,18 @@ static func _route_origin(region, costs: PackedVector2Array, view: Dictionary, f
 			path.reverse()
 			path_row.append(path)
 	return {"times": row, "paths": path_row}
+
+
+const TRIP_NODES = 4
+
+
+## The junction a neighborhood's trips to or from another one use: one of up to
+## TRIP_NODES spread over its access nodes, the same in both directions.
+static func _trip_node(region, neighborhood_id: int, other_id: int) -> int:
+	var ids: Array = region.neighborhoods[neighborhood_id].access_node_ids
+	if ids.is_empty():
+		return region.neighborhood_gateway_node_ids[neighborhood_id]
+	return ids[(other_id % TRIP_NODES) * ids.size() / TRIP_NODES]
 
 
 static func _access_nodes(region, neighborhood_id: int) -> PackedInt32Array:

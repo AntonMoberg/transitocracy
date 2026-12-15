@@ -25,16 +25,20 @@ extends RefCounted
 ##   ignores traffic and may continue into neighboring cities.
 
 const Streets = preload("res://scripts/simulation/transit_streets.gd")
+const Times = preload("res://scripts/simulation/transit_times.gd")
 
 const BUS = "Bus"
 const TRAM = "Tram"
 const METRO = "Metro"
-## speed_kmh includes dwell time at stops. Costs in dollars.
+## Bus and tram: street_pace is how fast they drive, of the speed of cars, and
+## stop_seconds what a stop costs, braking and pulling away included; signs and
+## lights come on top (TransitTimes). speed_kmh is a metro's with its halts, and
+## what a bus or tram usually comes to. Costs in dollars.
 ## congestion: how strongly peak road crowding slows the line (0 = not at all).
 ## cover_km: how far people walk to a stop. min_gap_km: closest stop spacing.
 const MODES = {
-	BUS: {"speed_kmh": 18.0, "capacity": 70, "vehicle_hour_cost": 110.0, "stop_cost": 25000.0, "km_cost": 0.0, "service_hours": 18.0, "congestion": 1.0, "cover_km": 0.8, "min_gap_km": 0.2},
-	TRAM: {"speed_kmh": 22.0, "capacity": 200, "vehicle_hour_cost": 180.0, "stop_cost": 400000.0, "km_cost": 8000000.0, "service_hours": 18.0, "congestion": 0.35, "cover_km": 0.8, "min_gap_km": 0.3},
+	BUS: {"speed_kmh": 18.0, "street_pace": 0.9, "stop_seconds": 18.0, "capacity": 70, "vehicle_hour_cost": 110.0, "stop_cost": 25000.0, "km_cost": 0.0, "service_hours": 18.0, "congestion": 1.0, "cover_km": 0.8, "min_gap_km": 0.2},
+	TRAM: {"speed_kmh": 22.0, "street_pace": 0.95, "stop_seconds": 20.0, "capacity": 200, "vehicle_hour_cost": 180.0, "stop_cost": 400000.0, "km_cost": 8000000.0, "service_hours": 18.0, "congestion": 0.35, "cover_km": 0.8, "min_gap_km": 0.3},
 	METRO: {"speed_kmh": 38.0, "capacity": 900, "vehicle_hour_cost": 450.0, "stop_cost": 25000000.0, "km_cost": 60000000.0, "service_hours": 19.0, "congestion": 0.0, "cover_km": 1.1, "min_gap_km": 0.5},
 }
 const TUNNEL = "tunnel"
@@ -557,9 +561,14 @@ static func line_cities(line: Dictionary) -> Array:
 	return ids if not ids.is_empty() else [int(line.city_id)]
 
 
-## Running speed today: street-running lines slow when their city's roads are
-## crowded at the peak (AreaSummaries stores each city's peak road use).
+## Average speed today, stops and junctions included: street-running lines slow
+## when their city's roads are crowded at the peak (AreaSummaries stores each
+## city's peak road use).
 static func line_speed(region, line: Dictionary) -> float:
+	var times: Dictionary = Times.of(region, line)
+	if not times.is_empty():
+		var round_km: float = line.length_km * (1.0 if line.loop else 2.0)
+		return round_km / (times.drive * Times.crowding(region, line) + times.still) * 60.0
 	var mode: Dictionary = MODES[line.mode]
 	var use: float = road_use(region, int(line.city_id))
 	return mode.speed_kmh / (1.0 + mode.congestion * maxf(0.0, use - CONGESTION_FREE_USE))
@@ -575,8 +584,10 @@ static func road_use(region, city_id: int) -> float:
 ## Vehicles needed to run the line at its headway (round trip for open lines).
 ## Pass the region to account for today's congestion.
 static func vehicles(line: Dictionary, region = null) -> int:
+	if region != null and line.mode != METRO:
+		return maxi(1, ceili(Times.round_minutes(region, line) / maxf(1.0, line.headway_min)))
 	var cycle_km: float = line.length_km * (1.0 if line.loop else 2.0)
-	var speed: float = line_speed(region, line) if region != null else float(MODES[line.mode].speed_kmh)
+	var speed: float = float(MODES[line.mode].speed_kmh)
 	var cycle_min: float = cycle_km / speed * 60.0 + (0.0 if line.loop else 6.0)
 	return maxi(1, ceili(cycle_min / maxf(1.0, line.headway_min)))
 
@@ -692,20 +703,23 @@ static func service(region, lines: Array = []):
 			return cached
 		lines = region.transit_lines
 	var result := Service.new()
-	var speeds := PackedFloat32Array()
 	var cities: Array = []
 	for line in lines:
-		speeds.append(line_speed(region, line))
+		result.times.append(Times.of(region, line))
+		result.slower.append(Times.crowding(region, line))
 		cities.append(line_cities(line))
 	result.road_key = _road_key(region)
-	result.build(region, lines, speeds, cities)
+	result.build(region, lines, cities)
 	if use_region_lines:
 		region.set_meta("transit_service", result)
 	return result
 
 
 static func _road_key(region) -> int:
-	return hash(region.get_meta("city_peak_road_use")) if region.has_meta("city_peak_road_use") else 0
+	var parts: Array = [region.get_meta("city_peak_road_use") if region.has_meta("city_peak_road_use") else {}]
+	if not region.transit_lines.is_empty():
+		parts.append(load("res://scripts/simulation/junction_delays.gd").survey(region).key)
+	return hash(parts)
 
 
 class Service:
@@ -714,18 +728,18 @@ class Service:
 	var neighborhood_count: int = 0
 	var road_key: int = 0
 	var lines: Array = []
-	## line index -> running km/h today
-	var speeds: PackedFloat32Array = PackedFloat32Array()
+	## line index -> its TransitTimes, and how much longer driving takes today
+	var times: Array = []
+	var slower: PackedFloat32Array = PackedFloat32Array()
 	## line index -> {neighborhood id: Vector2(stop index, walk km)}
 	var access: Array = []
 	## neighborhood id -> Array of line indices serving it
 	var lines_at: Dictionary = {}
 
-	func build(region, source_lines: Array, line_speeds: PackedFloat32Array, line_city_ids: Array) -> void:
+	func build(region, source_lines: Array, line_city_ids: Array) -> void:
 		revision = region.transit_revision
 		neighborhood_count = region.neighborhoods.size()
 		lines = source_lines
-		speeds = line_speeds
 		for line_index in range(lines.size()):
 			var line: Dictionary = lines[line_index]
 			var reach: Dictionary = {}
@@ -771,11 +785,16 @@ class Service:
 			if int(board.x) == int(alight.x):
 				continue
 			var line: Dictionary = lines[line_index]
-			var offsets: PackedFloat32Array = line.stop_offsets_km
-			var ride: float = absf(offsets[int(alight.x)] - offsets[int(board.x)])
-			if line.loop:
-				ride = minf(ride, float(line.length_km) - ride)
-			var minutes: float = (board.y + alight.y) / WALK_KMH * 60.0 + float(line.headway_min) * 0.5 + ride / speeds[line_index] * 60.0
+			var ride: float
+			if times[line_index].is_empty():
+				var offsets: PackedFloat32Array = line.stop_offsets_km
+				var ride_km: float = absf(offsets[int(alight.x)] - offsets[int(board.x)])
+				if line.loop:
+					ride_km = minf(ride_km, float(line.length_km) - ride_km)
+				ride = ride_km / MODES[line.mode].speed_kmh * 60.0
+			else:
+				ride = Times.ride(times[line_index], slower[line_index], bool(line.loop), int(board.x), int(alight.x))
+			var minutes: float = (board.y + alight.y) / WALK_KMH * 60.0 + float(line.headway_min) * 0.5 + ride
 			if minutes < best_minutes:
 				best_minutes = minutes
 				best_line = line_index

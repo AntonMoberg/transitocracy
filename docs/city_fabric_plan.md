@@ -24,8 +24,8 @@ starting level and its lot character:
 
 | Fabric | Use | Buildings | Lots |
 |---|---|---|---|
-| Downtown | offices and mixed use | office towers, mixed-use towers | fine grain |
-| Core | mixed use | shops below 5-floor flats | courtyard |
+| Downtown | 60% offices, 20% shops, 20% mixed use | offices that rise to towers, big stores, mixed-use towers | courtyard |
+| Core | 35% offices, 30% shops, 35% mixed use | low offices, shop rows, shops below 5-floor flats | courtyard |
 | Main street | mixed use | shops below 2–3 floors of flats | fine grain |
 | Apartments | homes | apartment buildings, mid-rise complexes | 30 m lots |
 | Row houses | homes | terraces | 9 m lots |
@@ -125,6 +125,15 @@ land value by fabric for each town.
   a step. Rows become main streets along arterials or apartments,
   apartments become core, and the suburbs hold. Step values sit just above
   each fabric's typical land value (`UrbanFabric.STEP_VALUE`).
+
+- **Commercial downtowns** (2026-12-14): Downtown and Core used to be mostly
+  mixed use, so the middle of town held more homes than jobs and no block was
+  purely shops. They are now mostly offices and shops, and the Core band is
+  wider. The four central districts of the start town have 3,400 residents and
+  5,300 jobs (seed 1729; 5,450 and 4,800 before) and the town 15,600 people.
+  A block stores the use it was laid out for (`lots_zone`). Blocks that grow
+  into these fabrics stay mostly mixed (`GROWN_ZONES`), so growth does not
+  clear homes; blocks of older saves keep the use they had.
 
 **Not done:**
 - Downtown towers on courtyard lots render as thin slabs.
