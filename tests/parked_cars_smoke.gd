@@ -93,8 +93,43 @@ func _run() -> void:
 	_check(taken[11] > 0.85 and taken[3] < 0.7 and taken[22] < 0.75, "downtown's kerbs fill by day and empty at night")
 	await _check_corners(layer, region, city, source, view)
 	layer.free()
+	await _check_trips(main, view)
 	print("Parked cars: %s" % ("PASS" if failures == 0 else "%d FAILED" % failures))
 	quit(failures)
+
+
+## Moving cars start from parked ones and park at the end of their trips.
+func _check_trips(main, view) -> void:
+	main.set_3d_view(true)
+	view.set_top_down(false) # a tilted camera close in, as when watching the streets
+	main.playing = true
+	var deadline: int = Time.get_ticks_msec() + 90000
+	while (view.cars_node == null or view.cars_node.parking == null) and Time.get_ticks_msec() < deadline:
+		view.distance = 600.0
+		view._update_camera()
+		await process_frame
+	_check(view.cars_node != null and view.cars_node.parking != null, "traffic finds the parked cars' places")
+	if view.cars_node == null:
+		return
+	# Half a minute, then the clock on ten hours: some lots in sight now
+	# have too many cars, others too few.
+	for half in range(2):
+		var until: int = Time.get_ticks_msec() + 20000
+		while Time.get_ticks_msec() < until:
+			view.distance = 600.0
+			view._update_camera()
+			await process_frame
+		main.traffic_state.unix_seconds += 10 * 3600
+	var ends: Dictionary = view.cars_node.trip_ends
+	print("Faded in sight when stuck: %d" % ends.get("stuck", 0))
+	print("Trips: out of bays/stalls/doors %s, into them %s; %d appeared, %d faded on the street; %d sent to park from out of sight, %d places no car can reach" % [ends.out, ends["in"], ends.appeared, ends.faded, ends.sent, ends.no_way])
+	_check(ends.out[ParkedCars.BAY] + ends.out[ParkedCars.STALL] > 0, "cars pull out of kerbside bays and lots")
+	_check(ends["in"].reduce(func(a, b): return a + b, 0) > 0, "cars park at the end of their trips")
+	var placed: int = ends.out.reduce(func(a, b): return a + b, 0) + ends["in"].reduce(func(a, b): return a + b, 0)
+	_check(placed > ends.appeared + ends.faded, "most trips start and end in places, not out of nothing")
+	_check(ends.appeared == 0 and ends.faded <= 6, "no car pops in, and next to none fades, in sight")
+	_check(ends.sent > 0, "cars in sight come by road from out of it, not out of nothing")
+	main.playing = false
 
 
 ## Nobody parks where buses and trams cut a corner.

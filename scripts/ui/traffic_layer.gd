@@ -15,6 +15,11 @@ extends MultiMeshInstance3D
 ## oncoming traffic when turning left, and take turns at all-way stops. A car
 ## that may go is committed (car_go) and the others keep out of its path.
 ##
+## Trips start from parked cars and end in free places (ParkedCars): a car
+## pulls out of a kerbside bay, a lot or a garage onto its lane, and at the
+## end of its trip pulls into one, where it is parked. Without one near,
+## a car fades in or out on the street.
+##
 ## Where the simulation has a queue, the street's end lets cars through only at
 ## the simulated rate, so cars stand in line; a queue longer than its street
 ## carries on into the streets that feed it.
@@ -25,6 +30,7 @@ const Junctions = preload("res://scripts/simulation/junction_types.gd")
 const TransitFleet = preload("res://scripts/ui/transit_fleet.gd")
 const PeopleLayer = preload("res://scripts/ui/people_layer.gd")
 const BikeLayer = preload("res://scripts/ui/bike_layer.gd")
+const ParkedCarsSpots = preload("res://scripts/ui/parked_car_spots.gd")
 
 const PACE := 2.0 # seconds on the streets (cars, lights, stops) in one of the player's
 const STEP_SECONDS := 0.1 # at most, of the streets' time
@@ -47,6 +53,35 @@ const LET_IN_SECONDS := 15.0 # others let a bus or tram in that has waited this 
 const REFRESH_SECONDS := 0.5
 const REFRESH_BUDGET_USEC := 800
 const ROAD_HEIGHT := 0.16
+## Parked cars in sight follow the simulation by traffic: this often (s of
+## the streets' time) a car is sent to park in a pool short of one, from
+## out of sight, or one pulls out of a pool with too many.
+const SERVE_SECONDS := 0.2
+## A sent car's route is looked for among this many ways at most.
+const ROUTE_SEARCH := 4000
+const LANE_CELL_M := 40.0
+
+## Driving in a parking lot (m/s), forwards and backing out.
+const YARD_SPEED := 3.5
+const BACK_SPEED := 1.5
+## A car leaving a lot gives up waiting for a gap after this (s).
+const YARD_PATIENCE := 30.0
+## Cars leave the lane this far (m) before a lot's mouth and join it as far
+## past it, turning as they go.
+const TURN_M := 5.0
+## Corners of a car's way in a lot are rounded over this far (m) each side.
+const YARD_TURN_M := 3.0
+## In a lot, cars keep this far (m) right of the driveway's and aisles' middle.
+const LOT_LANE_M := 1.6
+## Pulling out of or into a place: at most this fast (m/s), over this much
+## of the lane per metre the place is off it, within these bounds (m).
+const PULL_SPEED := 4.5
+const PULL_STRETCH := 2.2
+const PULL_MIN_M := 9.0
+const PULL_MAX_M := 45.0
+## Places this close to a lane's ends (m, past its stop line) are left to
+## cars that are not turning or crossing there.
+const PULL_CLEAR_M := 12.0
 ## Mostly white, greys and black, as on real streets.
 const COLORS := [Color("f4f4f1"), Color("f4f4f1"), Color("d5d9dc"), Color("d5d9dc"), Color("8d969c"), Color("8d969c"), Color("3f474d"), Color("3f474d"), Color("3f474d"), Color("b5483f"), Color("3f6f9e"), Color("5d7f63"), Color("d8b25a")]
 
@@ -96,6 +131,25 @@ var car_color := PackedInt32Array()
 var car_tail := PackedFloat32Array() # from its place back to its rear
 var car_plan := PackedInt32Array() # the way it will take at the end of its lane; -1 not settled, -2 none
 var car_ride := PackedInt32Array() # a bus or tram: its number in the fleet; -1 a car
+var parking = null # ParkedCars: places trips start and end in; null, none
+var view_camera: Camera3D # trips pull out and park only where it sees; null, everywhere
+var car_route: Array = [] # cars sent to park: the ways still to take, the last beside their place
+var lane_cells: Dictionary = {} # cell -> ways whose kerbside lane passes (for finding a place's lane)
+var lane_cells_for = null # the lanes they were found for
+var serve_wait := 0.0
+## Cars driving in parking lots, off the lanes: {path (m), stations, s,
+## speed, color, spot, out (leaving: joins `track` at `anchor`), back (m of
+## the path driven in reverse, backing out of the stall), wait, size}.
+var yards: Array = []
+var car_move := PackedByteArray() # 0 on its lane; 1 pulling out of a place; 2 pulling into one; 3 turning into a parking lot
+var car_anchor := PackedFloat32Array() # where on the lane the pull starts (1) or ends (2)
+var car_span := PackedFloat32Array() # the length of lane the pull takes
+var car_offset := PackedVector2Array() # from the lane at the anchor to the place
+var car_facing := PackedVector2Array() # the car's heading in the place
+var car_spot: Array = [] # pulling in: the place (ParkedCars.find_near)
+## Trips started and ended in places (by kind: bay, stall, door) and out of
+## or into nothing, since the cars were cleared.
+var trip_ends: Dictionary = {"out": [0, 0, 0], "in": [0, 0, 0], "appeared": 0, "faded": 0, "sent": 0, "no_way": 0}
 var let_in: Dictionary = {} # junction -> the bus or tram the others let in
 var let_in_full: Dictionary = {} # ... whether it waits for room in the street beyond
 var fleet: TransitFleet # not in `count` and way_count: those are cars
@@ -225,8 +279,13 @@ func clear_cars() -> void:
 	car_track.clear()
 	car_next.clear()
 	free_ids.clear()
-	for field in [car_decided, car_s, car_speed, car_pace, car_size, car_leaving, car_wait, car_go, car_halted, car_color, car_tail, car_ride, car_plan]:
+	for field in [car_decided, car_s, car_speed, car_pace, car_size, car_leaving, car_wait, car_go, car_halted, car_color, car_tail, car_ride, car_plan, car_move, car_anchor, car_span, car_offset, car_facing]:
 		field.clear()
+	car_spot.clear()
+	car_route.clear()
+	yards.clear()
+	if parking != null and is_instance_valid(parking):
+		parking.release_all()
 	count = 0
 	let_in.clear()
 	fresh = false
@@ -245,8 +304,10 @@ func advance(delta: float) -> void:
 		for _step in range(steps):
 			now += remaining / steps
 			_start_trips(remaining / steps)
+			_serve_parking(remaining / steps)
 			fleet.set_off(remaining / steps)
 			_drive(remaining / steps)
+			_drive_yards(remaining / steps)
 			if people.visible:
 				people.step(remaining / steps)
 				bikes.step(remaining / steps)
@@ -452,8 +513,14 @@ func _correct_counts(everything: bool) -> void:
 		surplus.shuffle()
 		for index in range(mini(surplus.size(), ceili((-error - slack) * 0.5))):
 			for track in lanes.way_tracks[surplus[index]]:
-				if not track.cars.is_empty() and car_ride[track.cars[-1]] < 0:
-					car_leaving[track.cars[-1]] = 1
+				if not track.cars.is_empty() and car_ride[track.cars[-1]] < 0 and car_move[track.cars[-1]] == 0 and car_spot[track.cars[-1]] == null:
+					# One car too many: it parks, or fades out.
+					var last_car: int = track.cars[-1]
+					if not _pull_in(last_car, track):
+						_give_up(last_car, track)
+					else:
+						car_next[last_car] = null
+						car_decided[last_car] = 1
 					break
 
 
@@ -501,8 +568,12 @@ func take_id() -> int:
 		id = car_track.size()
 		car_track.append(null)
 		car_next.append(null)
-		for field in [car_decided, car_s, car_speed, car_pace, car_size, car_leaving, car_wait, car_go, car_halted, car_color, car_tail, car_ride, car_plan]:
+		for field in [car_decided, car_s, car_speed, car_pace, car_size, car_leaving, car_wait, car_go, car_halted, car_color, car_tail, car_ride, car_plan, car_move, car_anchor, car_span]:
 			field.append(0)
+		car_offset.append(Vector2.ZERO)
+		car_facing.append(Vector2.ZERO)
+		car_spot.append(null)
+		car_route.append(PackedInt32Array())
 	else:
 		id = free_ids.pop_back()
 	car_next[id] = null
@@ -513,6 +584,9 @@ func take_id() -> int:
 	car_go[id] = 0
 	car_halted[id] = -1.0
 	car_ride[id] = -1
+	car_move[id] = 0
+	car_spot[id] = null
+	car_route[id] = PackedInt32Array()
 	return id
 
 
@@ -562,6 +636,10 @@ func room(id: int) -> float:
 
 
 func _remove_car(track, id: int) -> void:
+	if car_spot[id] != null and parking != null and is_instance_valid(parking):
+		parking.release(car_spot[id]) # it never got there
+	car_spot[id] = null
+	car_route[id] = PackedInt32Array()
 	track.cars.erase(id)
 	way_count[track.way] -= 1
 	car_track[id] = null
@@ -576,6 +654,8 @@ func _place(way: int, standing: bool) -> void:
 		return
 	var tracks: Array = lanes.way_tracks[way]
 	var track = tracks[rng.randi() % tracks.size()]
+	if parking != null and not fresh and _seen(track):
+		return # no car out of nothing in sight: they come from parked ones
 	if standing:
 		for other in tracks:
 			if other.cars.size() < track.cars.size():
@@ -588,7 +668,7 @@ func _place(way: int, standing: bool) -> void:
 			s = car_s[track.cars[at]] - room(track.cars[at])
 			at += 1
 		if s >= 0.0 and not zoned(track, s):
-			_new_car(track, s, 0.0, at)
+			_plan_end(_new_car(track, s, 0.0, at), track)
 		return
 	for _try in range(4):
 		var s: float = rng.randf() * maxf(0.0, track.length - lanes.way_stop[way])
@@ -598,7 +678,7 @@ func _place(way: int, standing: bool) -> void:
 		if zoned(track, s):
 			continue
 		if (at == 0 or car_s[track.cars[at - 1]] - s > room(track.cars[at - 1])) and (at == track.cars.size() or s - car_s[track.cars[at]] > SPACING_M):
-			_new_car(track, s, lanes.way_speed[way] * 0.9, at)
+			_plan_end(_new_car(track, s, lanes.way_speed[way] * 0.9, at), track)
 			return
 
 
@@ -615,13 +695,429 @@ func _start_trips(delta: float) -> void:
 			if pick > 0.0 or node_starts[node] <= 0.0:
 				continue
 			var way: int = _pick_way(node, node_turns[node].size() - 1)
+			if way >= 0 and parking != null and _pull_out(way):
+				break
 			if way >= 0:
 				var tracks: Array = lanes.way_tracks[way]
 				var track = tracks[rng.randi() % tracks.size()]
 				var s: float = minf(START_M, track.length * 0.3)
+				# In sight, trips start only from parked cars.
+				if parking != null and _seen(track):
+					break
 				if (track.cars.is_empty() or car_s[track.cars[-1]] > s + room(track.cars[-1])) and not zoned(track, s):
-					_new_car(track, s, 1.0, track.cars.size())
+					_plan_end(_new_car(track, s, 1.0, track.cars.size()), track)
 			break
+
+
+## A trip that starts from a parked car by the kerb-side lane of `way`:
+## false if there is none, or no room on the lane by it.
+func _pull_out(way: int) -> bool:
+	var track = lanes.way_tracks[way][-1]
+	if not _seen(track):
+		return false
+	var spot: Dictionary = parking.find_near(track, PULL_CLEAR_M, track.length - lanes.way_stop[way] - PULL_CLEAR_M, false, rng)
+	if spot.is_empty():
+		return false
+	return _pull_out_at(track, spot)
+
+
+## A car pulls out of `spot` (at `spot.s` beside `track`); false if there is
+## no room on the lane there.
+func _pull_out_at(track, spot: Dictionary) -> bool:
+	if spot.has("route"):
+		# Backing out of a stall, out by the lot's mouth; it joins the lane
+		# there when there is a gap.
+		var colour: Color = parking.take(spot)
+		var path: PackedVector2Array = parking.path_in(spot.route, int(spot.mouth), spot.at)
+		path.reverse()
+		var join: float = minf(spot.s + TURN_M, track.length - lanes.way_stop[track.way] - 1.0)
+		path.append(ParkedCarsSpots.point(track, join))
+		path = _keep_right(path)
+		var yard: Dictionary = _add_yard(path, 0.0, maxi(0, COLORS.find(colour)), null, true, path[0].distance_to(path[1]))
+		yard["track"] = track
+		yard["anchor"] = join
+		yard["head_out"] = (ParkedCarsSpots.point(track, join + 1.0) - ParkedCarsSpots.point(track, join - 1.0)).normalized()
+		trip_ends.out[spot.kind] += 1
+		return true
+	var s: float = spot.s
+	var at := 0
+	while at < track.cars.size() and car_s[track.cars[at]] > s:
+		at += 1
+	if at > 0 and car_s[track.cars[at - 1]] - s < room(track.cars[at - 1]) + 2.0:
+		return false
+	if at < track.cars.size():
+		var behind: int = track.cars[at]
+		if s - car_s[behind] < SPACING_M + 4.0 + car_speed[behind] * 1.5:
+			return false
+	if zoned(track, s):
+		return false
+	var colour: Color = parking.take(spot)
+	trip_ends.out[spot.kind] += 1
+	var id: int = _new_car(track, s, 0.0, at)
+	car_size[id] = 1.0
+	if COLORS.find(colour) >= 0:
+		car_color[id] = COLORS.find(colour)
+	_set_pull(id, track, 1, spot)
+	return true
+
+
+## Whether a car's trip ends along this lane, settled as it starts down it:
+## if so it looks for a place from there, not once it is first in line, and
+## with none in reach drives on to the next street.
+func _plan_end(id: int, track) -> void:
+	if parking == null or track.target != null:
+		return
+	if car_spot[id] != null and car_move[id] == 0:
+		# Sent to park: beside its place now, or still on its way.
+		if car_route[id].is_empty():
+			_arrive(id, track)
+		return
+	var end_node: int = lanes.way_to[track.way]
+	if car_plan[id] == -1:
+		var way_out: int = _pick_way(end_node, lanes.node_in[end_node].find(track.way))
+		car_plan[id] = way_out if way_out >= 0 else -2
+	if car_plan[id] != -2:
+		return
+	if _pull_in(id, track):
+		car_decided[id] = 1
+		return
+	# Nowhere to park along here: drive on and look on the next street; in
+	# sight, it must (back the way it came, if nothing else): it may only
+	# end its trip out of sight.
+	var row: int = lanes.node_in[end_node].find(track.way)
+	var seen: bool = _seen(track)
+	for attempt in range(12 if seen else 4):
+		var way_out: int = _pick_way(end_node, row)
+		if way_out >= 0 and (way_out / 2 != track.way / 2 or attempt >= 8):
+			car_plan[id] = way_out
+			return
+
+
+## A car whose trip ends without a place: out of sight it fades away; in
+## sight it drives on, to park further on or leave the view.
+func _give_up(id: int, track) -> void:
+	if parking == null or car_ride[id] >= 0 or not _seen(track):
+		car_leaving[id] = 1
+		return
+	car_decided[id] = 0
+	car_plan[id] = -1
+	car_go[id] = 0
+
+
+## Send a car to park where parked cars in sight are short of one, or take
+## one away where there are too many.
+func _serve_parking(delta: float) -> void:
+	if parking == null:
+		return
+	serve_wait -= delta
+	if serve_wait > 0.0:
+		return
+	serve_wait = SERVE_SECONDS
+	var wanted: Dictionary = parking.need(rng)
+	if wanted.has("arrive"):
+		_deliver(wanted.arrive)
+	elif wanted.has("leave"):
+		var spot: Dictionary = wanted.leave
+		var lane: Vector2 = _lane_for(spot)
+		if lane.x >= 0.0:
+			spot["s"] = lane.y
+			_pull_out_at(lanes.way_tracks[int(lane.x)][-1], spot)
+		else:
+			parking.unreachable(spot)
+
+
+## A lot path with its inner points moved to the right of the way they are
+## driven (its ends, on the lane and in the stall, stay).
+static func _keep_right(path: PackedVector2Array) -> PackedVector2Array:
+	var result := PackedVector2Array(path)
+	for index in range(1, path.size() - 1):
+		var before: Vector2 = (path[index] - path[index - 1]).normalized()
+		var after: Vector2 = (path[index + 1] - path[index]).normalized()
+		if before == Vector2.ZERO:
+			before = after
+		if after == Vector2.ZERO or index == path.size() - 2:
+			after = before # the last leg turns into the stall: keep the aisle's side
+		var right_before := Vector2(-before.y, before.x)
+		var right_after := Vector2(-after.y, after.x)
+		var corner: Vector2 = right_before + right_after
+		var scale: float = 1.0 / maxf(0.5, corner.length() * 0.5)
+		result[index] = path[index] + corner.normalized() * LOT_LANE_M * scale if corner.length() > 0.01 else path[index] + right_before * LOT_LANE_M
+	return result
+
+
+func _add_yard(path: PackedVector2Array, speed: float, colour: int, spot, out: bool, back: float) -> Dictionary:
+	path = _rounded(path, back)
+	var stations := PackedFloat32Array([0.0])
+	for index in range(1, path.size()):
+		stations.append(stations[-1] + path[index - 1].distance_to(path[index]))
+	var yard: Dictionary = {"path": path, "stations": stations, "s": 0.0, "speed": speed, "color": colour, "spot": spot, "out": out, "back": back, "wait": 0.0, "size": 1.0}
+	yards.append(yard)
+	return yard
+
+
+## A lot path with its corners rounded (up to YARD_TURN_M before and after
+## each), but not where it stops backing (`back` m along it).
+static func _rounded(path: PackedVector2Array, back: float) -> PackedVector2Array:
+	var result := PackedVector2Array([path[0]])
+	var along := 0.0
+	for index in range(1, path.size() - 1):
+		along += path[index - 1].distance_to(path[index])
+		var before: Vector2 = path[index] - path[index - 1]
+		var after: Vector2 = path[index + 1] - path[index]
+		var bend: float = absf(before.angle_to(after))
+		if (back > 0.0 and absf(along - back) < 0.01) or bend < 0.05 or bend > 2.9:
+			result.append(path[index])
+			continue
+		var reach: float = minf(YARD_TURN_M, minf(before.length(), after.length()) * 0.5)
+		var from: Vector2 = path[index] - before.normalized() * reach
+		var to: Vector2 = path[index] + after.normalized() * reach
+		var steps: int = maxi(2, ceili(bend / 0.15))
+		for step in range(steps + 1):
+			var t: float = float(step) / steps
+			result.append(from.lerp(path[index], t).lerp(path[index].lerp(to, t), t))
+	result.append(path[-1])
+	return result
+
+
+## Cars in parking lots: along their paths, into their stalls or out to
+## the lane, where they wait for a gap.
+func _drive_yards(delta: float) -> void:
+	var kept: Array = []
+	for yard in yards:
+		var length: float = yard.stations[-1]
+		if yard.size < 1.0:
+			yard.size -= delta / FADE_SECONDS
+			if yard.size > 0.0:
+				kept.append(yard)
+			continue
+		var wanted: float = BACK_SPEED if yard.s < yard.back else YARD_SPEED
+		wanted = minf(wanted, sqrt(2.0 * COMFORT_BRAKING * maxf(0.0, length - yard.s)) + 0.3)
+		yard.speed = minf(wanted, yard.speed + ACCELERATION * delta) if wanted > yard.speed else maxf(wanted, yard.speed - BRAKING * delta)
+		yard.s = minf(length, yard.s + yard.speed * delta)
+		if yard.s < length - 0.05:
+			kept.append(yard)
+			continue
+		if not yard.out:
+			# In its stall: parked.
+			if parking != null and is_instance_valid(parking) and parking.put(yard.spot, COLORS[yard.color]):
+				trip_ends["in"][yard.spot.kind] += 1
+				continue
+			if parking != null and is_instance_valid(parking):
+				parking.release(yard.spot)
+			yard.size = 0.99 # taken meanwhile: it fades
+			kept.append(yard)
+			continue
+		# At the mouth: onto the lane when there is a gap.
+		var track = yard.track
+		var s: float = yard.anchor
+		var at := 0
+		while at < track.cars.size() and car_s[track.cars[at]] > s:
+			at += 1
+		var clear: bool = not zoned(track, s) and (at == 0 or car_s[track.cars[at - 1]] - s > room(track.cars[at - 1]) + 2.0) and (at == track.cars.size() or s - car_s[track.cars[at]] > SPACING_M + 4.0 + car_speed[track.cars[at]] * 1.5)
+		if clear and count < MAX_CARS:
+			var id: int = _new_car(track, s, 1.5, at)
+			car_size[id] = 1.0
+			car_color[id] = yard.color
+			_plan_end(id, track)
+			continue
+		yard.wait += delta
+		if yard.wait > YARD_PATIENCE:
+			yard.size = 0.99
+		kept.append(yard)
+	yards = kept
+
+
+## Where a car in a lot is (m) and which way it faces.
+static func _yard_pose(yard: Dictionary) -> Array:
+	var path: PackedVector2Array = yard.path
+	var stations: PackedFloat32Array = yard.stations
+	var s: float = yard.s
+	var index := 1
+	while index < path.size() - 1 and stations[index] < s:
+		index += 1
+	var span: float = maxf(0.001, stations[index] - stations[index - 1])
+	var direction: Vector2 = (path[index] - path[index - 1]) / span
+	var at: Vector2 = path[index - 1] + direction * (s - stations[index - 1])
+	var heading: Vector2 = -direction if s < yard.back else direction
+	# (Its corners are rounded: _rounded.)
+	# Off the lane and onto it: turning from and to its heading.
+	if yard.has("head_in") and s < TURN_M:
+		heading = Vector2(yard.head_in).slerp(heading.normalized(), s / TURN_M)
+	var length: float = stations[-1]
+	if yard.has("head_out") and s > length - TURN_M:
+		heading = heading.normalized().slerp(yard.head_out, (s - length + TURN_M) / TURN_M)
+	if s < yard.back + 3.0 and s >= yard.back and index > 1:
+		# Just backed out: still turning.
+		var before: Vector2 = -(path[index - 1] - path[index - 2]).normalized()
+		heading = before.slerp(heading, (s - yard.back) / 3.0) if before.dot(heading) > -0.99 else heading
+	return [at, heading.normalized()]
+
+
+## A car from out of sight, sent to park in `spot` (reserved for it).
+func _deliver(spot: Dictionary) -> void:
+	var lane: Vector2 = _lane_for(spot)
+	var route := PackedInt32Array()
+	if lane.x >= 0.0:
+		route = _route_to(int(lane.x))
+	if route.is_empty():
+		parking.unreachable(spot) # nobody can bring it unseen: it waits till out of sight
+		trip_ends.no_way += 1
+		return
+	if count >= MAX_CARS:
+		parking.release(spot)
+		return
+	var track = lanes.way_tracks[route[0]][-1]
+	var s: float = rng.randf() * maxf(0.0, track.length - lanes.way_stop[route[0]] - 10.0)
+	var at := 0
+	while at < track.cars.size() and car_s[track.cars[at]] > s:
+		at += 1
+	if zoned(track, s) or at > 0 and car_s[track.cars[at - 1]] - s < room(track.cars[at - 1]) or at < track.cars.size() and s - car_s[track.cars[at]] < SPACING_M:
+		parking.release(spot) # no room there now; asked again soon
+		return
+	var id: int = _new_car(track, s, lanes.way_speed[route[0]] * 0.8, at)
+	car_size[id] = 1.0
+	route.remove_at(0)
+	car_route[id] = route
+	car_spot[id] = spot
+	trip_ends.sent += 1
+	if route.is_empty():
+		_arrive(id, track)
+
+
+## A sent car on the lane beside its place: pull in there.
+func _arrive(id: int, track) -> void:
+	var spot: Dictionary = car_spot[id]
+	var hit: Vector3 = ParkedCarsSpots.project(track, spot.at)
+	if spot.has("route"):
+		var mouth: Vector3 = parking.mouth_on(track, spot.route)
+		if mouth.z < 0.0:
+			# No way in from this lane after all.
+			car_spot[id] = null
+			parking.unreachable(spot)
+			_give_up(id, track)
+			return
+		hit = Vector3(mouth.x, 0.0, 0.0)
+		spot["mouth"] = int(mouth.z)
+	spot["s"] = clampf(hit.x, car_s[id] + 3.0, track.length - lanes.way_stop[track.way] - 1.0)
+	_set_pull(id, track, 2, spot)
+	car_next[id] = null
+	car_decided[id] = 1
+
+
+## The way whose kerbside lane a place is beside (to its right, within
+## reach) and how far along: Vector2(way, s), or (-1, 0).
+func _lane_for(spot: Dictionary) -> Vector2:
+	if lane_cells_for != lanes:
+		lane_cells_for = lanes
+		lane_cells = {}
+		for way in range(lanes.way_tracks.size()):
+			if lanes.way_tracks[way].is_empty():
+				continue
+			var track = lanes.way_tracks[way][-1]
+			var steps: int = maxi(1, ceili(track.length / (LANE_CELL_M * 0.5)))
+			for step in range(steps + 1):
+				var cell := Vector2i((ParkedCarsSpots.point(track, track.length * step / steps) / LANE_CELL_M).floor())
+				var ways: Array = lane_cells.get_or_add(cell, [])
+				if not ways.has(way):
+					ways.append(way)
+	var reach: float = [4.6, 40.0, 30.0][int(spot.kind)]
+	var best := Vector2(-1.0, 0.0)
+	var nearest := INF
+	var cell := Vector2i((Vector2(spot.at) / LANE_CELL_M).floor())
+	for dx in range(-1, 2):
+		for dy in range(-1, 2):
+			for way in lane_cells.get(cell + Vector2i(dx, dy), []):
+				var track = lanes.way_tracks[way][-1]
+				var hit: Vector3 = ParkedCarsSpots.project(track, spot.at)
+				if spot.has("route"):
+					var mouth: Vector3 = parking.mouth_on(track, spot.route)
+					if mouth.z < 0.0 or mouth.y > parking.MOUTH_REACH_M:
+						continue
+					hit = Vector3(mouth.x, 1.0, mouth.y)
+					reach = INF
+				if hit.y < 0.5 or hit.y > reach or hit.z >= nearest or hit.x < 3.0 or hit.x > track.length - lanes.way_stop[way] - 3.0:
+					continue
+				nearest = hit.z
+				best = Vector2(way, hit.x)
+				if spot.has("route"):
+					spot["mouth"] = int(parking.mouth_on(track, spot.route).z)
+	return best
+
+
+## Ways from a lane out of sight to `target`, nearest first; empty if none.
+func _route_to(target: int) -> PackedInt32Array:
+	var came: Dictionary = {target: -1}
+	var queue: Array[int] = [target]
+	var head := 0
+	while head < queue.size() and head < ROUTE_SEARCH:
+		var way: int = queue[head]
+		head += 1
+		if way != target and not _seen(lanes.way_tracks[way][-1]):
+			var route := PackedInt32Array()
+			var step: int = way
+			while step >= 0:
+				route.append(step)
+				step = came[step]
+			return route
+		for before in lanes.node_in[lanes.way_from[way]]:
+			if came.has(before) or before / 2 == way / 2 or lanes.way_tracks[before].is_empty():
+				continue
+			came[before] = way
+			queue.append(before)
+	return PackedInt32Array()
+
+
+## Whether any of a lane is in view: out of it trips start and end where
+## they are, and nobody sees them come or go.
+func _seen(track) -> bool:
+	if view_camera == null or not is_instance_valid(view_camera):
+		return true
+	var points: PackedVector2Array = track.points
+	for point in [points[0], points[points.size() / 2], points[-1]]:
+		if ParkedCarsSpots.sees(view_camera, Vector3(point.x, ROAD_HEIGHT, point.y)):
+			return true
+	return false
+
+
+## End a car's trip in a free place ahead on its lane; false if none.
+func _pull_in(id: int, track) -> bool:
+	if parking == null or car_ride[id] >= 0 or car_move[id] != 0 or not _seen(track):
+		return false
+	var last: float = track.length - lanes.way_stop[track.way] - PULL_CLEAR_M
+	var spot: Dictionary = parking.find_near(track, maxf(PULL_CLEAR_M, car_s[id] + 6.0 + car_speed[id] * 2.0), last, true, rng)
+	if spot.is_empty():
+		return false
+	_set_pull(id, track, 2, spot)
+	return true
+
+
+func _set_pull(id: int, track, move: int, spot: Dictionary) -> void:
+	if move == 2 and spot.has("route"):
+		# Into a lot: to its mouth along the lane, then off it (yards).
+		car_move[id] = 3
+		car_anchor[id] = maxf(car_s[id], spot.s - TURN_M)
+		car_span[id] = PULL_MIN_M
+		car_spot[id] = spot
+		return
+	var lane_at: Vector2 = ParkedCarsSpots.point(track, spot.s)
+	var offset: Vector2 = spot.at - lane_at
+	var facing: Vector2 = spot.dir
+	var lane_dir: Vector2 = (ParkedCarsSpots.point(track, minf(track.length, spot.s + 1.0)) - ParkedCarsSpots.point(track, maxf(0.0, spot.s - 1.0))).normalized()
+	if facing == Vector2.ZERO:
+		facing = (-offset if move == 1 else offset).normalized()
+	elif spot.kind == 0:
+		facing = facing if facing.dot(lane_dir) >= 0.0 else -facing # along the kerb
+	elif facing.dot(-offset if move == 1 else offset) < 0.0:
+		facing = -facing # nose out to leave, in to park
+	var span: float = clampf(offset.length() * PULL_STRETCH, PULL_MIN_M, PULL_MAX_M)
+	if move == 2:
+		span = clampf(spot.s - car_s[id], 3.0, span)
+	car_move[id] = move
+	car_anchor[id] = spot.s
+	car_span[id] = span
+	car_offset[id] = offset
+	car_facing[id] = facing
+	car_spot[id] = spot if move == 2 else null
 
 
 ## A way out of a junction by its turn shares; -1 ends the trip.
@@ -653,18 +1149,39 @@ func _decide(id: int, track) -> void:
 		return
 	var node: int = lanes.way_to[track.way]
 	var way: int = car_plan[id]
-	if way == -1:
+	var routed: bool = not car_route[id].is_empty()
+	if routed:
+		way = car_route[id][0]
+	elif way == -1:
 		way = _pick_way(node, lanes.node_in[node].find(track.way))
 	car_plan[id] = -1
+	if way < 0 and parking != null and _seen(track) and not _pull_in(id, track):
+		# Its trip would end here, in sight, with no place: it drives on.
+		var row: int = lanes.node_in[node].find(track.way)
+		for attempt in range(12):
+			var way_out: int = _pick_way(node, row)
+			if way_out >= 0 and (way_out / 2 != track.way / 2 or attempt >= 8):
+				way = way_out
+				break
+		if way < 0:
+			car_next[id] = null
+			return
 	if way < 0:
 		car_next[id] = null
+		_pull_in(id, track)
 		return
 	# The lane for its turn after this one: left turns from the inner lane,
 	# right turns from the outer; otherwise it keeps its lane, unless that is a
 	# good deal fuller.
 	var tracks: Array = lanes.way_tracks[way]
 	var best = tracks[mini(track.lane, tracks.size() - 1)]
-	if tracks.size() > 1:
+	if routed and car_route[id].size() == 1:
+		best = tracks[-1] # into the kerbside lane, beside its place
+	elif routed and tracks.size() > 1:
+		var bend_to: float = tracks[0].heading_at_end().angle_to(lanes.way_tracks[car_route[id][1]][0].heading_at_start())
+		if absf(bend_to) > 0.6:
+			best = tracks[0] if bend_to < 0.0 else tracks[-1]
+	elif tracks.size() > 1:
 		var beyond: int = lanes.way_to[way]
 		var after: int = _pick_way(beyond, lanes.node_in[beyond].find(way))
 		car_plan[id] = after if after >= 0 else -2
@@ -762,6 +1279,16 @@ func _drive(delta: float) -> void:
 				ahead = minf(ahead, track.zone.x - ZONE_M)
 			elif on_curve and track.target.zone_owner >= 0 and car_ride[id] != track.target.zone_owner and fleet.zone_of(track.target) != null:
 				ahead = minf(ahead, track.length + track.target.zone.x - ZONE_M)
+			if car_move[id] == 1:
+				wanted = minf(wanted, PULL_SPEED)
+			elif car_move[id] == 3:
+				ahead = minf(ahead, car_anchor[id])
+				wanted = minf(wanted, sqrt(YARD_SPEED * YARD_SPEED + 2.0 * COMFORT_BRAKING * maxf(0.0, car_anchor[id] - s)))
+			elif car_move[id] == 2:
+				# Rolls into its place without stopping on the lane.
+				wanted = minf(wanted, sqrt(PULL_SPEED * PULL_SPEED + 2.0 * COMFORT_BRAKING * maxf(0.0, car_anchor[id] - car_span[id] - s)))
+				if car_leaving[id] == 1:
+					ahead = minf(ahead, car_anchor[id])
 			ahead = minf(ahead, hold)
 			if ride != null and car_leaving[id] == 1:
 				ahead = minf(ahead, s)
@@ -791,12 +1318,37 @@ func _drive(delta: float) -> void:
 			car_s[id] = s
 			car_speed[id] = speed
 			if car_leaving[id] == 1 and car_size[id] <= 0.0:
+				if parking != null and ride == null and _seen(track):
+					trip_ends.faded += 1 # faded away in sight (gridlock)
+					trip_ends["stuck"] = trip_ends.get("stuck", 0) + 1
 				if ride != null:
 					remove_ride(track, id)
 					fleet.gone(ride)
 				else:
 					_remove_car(track, id)
 				continue
+			if car_move[id] == 1 and s >= car_anchor[id] + car_span[id]:
+				car_move[id] = 0 # out on its lane
+			elif car_move[id] == 3 and s >= car_anchor[id] - 0.5:
+				# At the lot's mouth: off the lane, into the lot.
+				var spot: Dictionary = car_spot[id]
+				var path := PackedVector2Array([ParkedCarsSpots.point(track, s)])
+				path.append_array(parking.path_in(spot.route, int(spot.mouth), spot.at))
+				path = _keep_right(path)
+				car_spot[id] = null # it keeps its place, in the lot
+				var yard: Dictionary = _add_yard(path, minf(speed, YARD_SPEED), car_color[id], spot, false, 0.0)
+				yard["head_in"] = (ParkedCarsSpots.point(track, s + 1.0) - ParkedCarsSpots.point(track, s - 1.0)).normalized()
+				_remove_car(track, id)
+				continue
+			elif car_move[id] == 2 and car_leaving[id] == 0 and s >= car_anchor[id] - 0.5:
+				# In its place: parked, unless another car took it first.
+				if parking != null and parking.put(car_spot[id], COLORS[car_color[id]]):
+					trip_ends["in"][car_spot[id].kind] += 1
+					_remove_car(track, id)
+					continue
+				car_spot[id] = null
+				car_move[id] = 0
+				_give_up(id, track)
 			# A trip that ends here ends before the line and the crosswalk.
 			var last_m: float = track.length if on_curve or next != null or not first or ride != null or car_decided[id] == 0 else maxf(track.length * 0.5, track.length - lanes.way_stop[track.way])
 			if s >= last_m and not blocked and (ride == null or next != null):
@@ -804,6 +1356,8 @@ func _drive(delta: float) -> void:
 					_release(track.way)
 				if next == null:
 					# The trip ends here.
+					if parking != null and ride == null and _seen(track):
+						trip_ends.faded += 1 # (it should have driven on)
 					_remove_car(track, id)
 					continue
 				track.cars.erase(id)
@@ -812,6 +1366,8 @@ func _drive(delta: float) -> void:
 					way_count[next.way] += 1
 				else:
 					fleet.moved(ride, track, s - track.length)
+				if not on_curve and not car_route[id].is_empty() and next.target.way == car_route[id][0]:
+					car_route[id].remove_at(0)
 				car_s[id] = s - track.length
 				car_track[id] = next
 				car_wait[id] = 0.0
@@ -820,12 +1376,16 @@ func _drive(delta: float) -> void:
 				if on_curve:
 					car_decided[id] = 0
 					car_next[id] = null
+					if ride == null:
+						_plan_end(id, next)
 				next.cars.append(id)
 				if not on_curve:
 					next.target.curve_id = next.curve_id
 				_activate(next)
 				continue
-			if next == null and first and not on_curve and ride == null and last_m - s < speed * FADE_SECONDS:
+			# A trip that ends at the lane's end shrinks away there (only out
+			# of sight: in sight it drives on or parks).
+			if next == null and first and not on_curve and ride == null and car_move[id] < 2 and last_m - s < speed * FADE_SECONDS and (parking == null or (car_decided[id] == 1 and not _seen(track))):
 				car_size[id] = minf(car_size[id], (last_m - s) / maxf(0.1, speed * FADE_SECONDS))
 			ahead = s - room(id)
 			first = false
@@ -1018,10 +1578,19 @@ func _release(way: int) -> void:
 # --- Drawing ------------------------------------------------------------------------
 
 func _draw_cars() -> void:
-	if multimesh.instance_count < count:
-		multimesh.instance_count = maxi(256, nearest_po2(count))
+	if multimesh.instance_count < count + yards.size():
+		multimesh.instance_count = maxi(256, nearest_po2(count + yards.size()))
 		buffer.resize(multimesh.instance_count * 16)
 	var o := 0
+	for yard in yards:
+		var pose: Array = _yard_pose(yard)
+		var size: float = clampf(yard.size, 0.0, 1.0)
+		var along: Vector2 = pose[1] * size
+		var color: Color = COLORS[yard.color]
+		var values: Array = [along.x, 0.0, -along.y, pose[0].x, 0.0, size, 0.0, ROAD_HEIGHT, along.y, 0.0, along.x, pose[0].y, color.r, color.g, color.b, 1.0]
+		for value in range(16):
+			buffer[o + value] = values[value]
+		o += 16
 	for track in active:
 		var points: PackedVector2Array = track.points
 		var stations: PackedFloat32Array = track.stations
@@ -1036,6 +1605,28 @@ func _draw_cars() -> void:
 			var a: Vector2 = points[index - 1]
 			var along: Vector2 = (points[index] - a) / maxf(0.001, stations[index] - stations[index - 1])
 			var at: Vector2 = a + along * (s - stations[index - 1])
+			along = along.normalized()
+			if car_move[id] == 1 or car_move[id] == 2:
+				# Between its place and the lane: an S off the lane's line.
+				# (On its way to a lot's mouth it is still on the lane.)
+				var span: float = car_span[id]
+				var x: float
+				var share: float
+				var slope: float
+				var turned: float
+				if car_move[id] == 1:
+					x = clampf((s - car_anchor[id]) / span, 0.0, 1.0)
+					share = 1.0 - x * x * (3.0 - 2.0 * x)
+					slope = -6.0 * x * (1.0 - x) / span
+					turned = 1.0 - smoothstep(0.0, 0.35, x)
+				else:
+					x = clampf((s - car_anchor[id] + span) / span, 0.0, 1.0)
+					share = x * x * (3.0 - 2.0 * x)
+					slope = 6.0 * x * (1.0 - x) / span
+					turned = smoothstep(0.65, 1.0, x)
+				at += car_offset[id] * share
+				var heading: Vector2 = (along + car_offset[id] * slope).normalized()
+				along = heading.slerp(car_facing[id], turned) if heading.dot(car_facing[id]) > -0.99 else car_facing[id]
 			var size: float = car_size[id]
 			if track.ramp:
 				size *= absf(1.0 - 2.0 * s / track.length)

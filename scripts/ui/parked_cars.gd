@@ -14,10 +14,23 @@ extends Node3D
 ##
 ## One MultiMesh per neighborhood holds all its bays in a fixed random order;
 ## showing the first so many of them parks that many cars.
+##
+## The moving cars (TrafficLayer) start their trips from parked cars and end
+## them in free places: `find_near` looks for one by a lane, `take` empties
+## it and `put` fills it. Houses' and garages' doors take and give any
+## number: houses and garages, and the car parks below ground and loading
+## bays of the rest.
+##
+## Where the camera sees a pool, nobody pops in or out: its count follows the
+## simulation only through traffic. `need` names a pool short of cars, with a
+## free place reserved, for a car to drive in from out of sight and park
+## (or one with too many, whose car pulls out and drives off). Out of sight
+## a pool shows the simulation's count at once.
 
 const TrafficLayer = preload("res://scripts/ui/traffic_layer.gd")
 const TransitFleet = preload("res://scripts/ui/transit_fleet.gd")
 const ParkingLots = preload("res://scripts/ui/parking_lots.gd")
+const Spots = preload("res://scripts/ui/parked_car_spots.gd")
 const TransitNetwork = preload("res://scripts/simulation/transit_network.gd")
 const Section = preload("res://scripts/simulation/street_cross_section.gd")
 
@@ -42,9 +55,21 @@ const CORNER_MARGIN_M := 0.3
 const SWEEP_CELL_M := 16.0
 const SHADOWS_WITHIN_M := 700.0
 const CHECK_MSEC := 500
+## Places are found by cells this wide (m).
+const SPOT_CELL_M := 25.0
+## Kinds of places, and how far from a lane's middle (m, to its right) a car
+## may come out of or go into each.
+enum {BAY, STALL, DOOR}
+const REACH_M := [4.6, 60.0, 30.0]
+## A lot's way in is at most this far from the lane (m).
+const MOUTH_REACH_M := 16.0
+## Kerb bays left out before a lot's entrance: this far to either side of
+## it, and looked for this far out from the block's edge (m).
+const ENTRANCE_CLEAR_M := Vector2(6.0, 12.0)
 
 var streets_key := 0
 var no_parking: Array = [] # bays kept clear for turning vehicles (km, as the bays)
+var entrance_zones: Array = [] # where lots' entrances cross the kerb (_lay_out)
 var check_at := 0
 var thread: Thread
 var lots: Dictionary = {} # neighborhood id -> MultiMeshInstance3D
@@ -61,6 +86,17 @@ var pair_net: Dictionary = {}
 var moved_key := 0
 var moved_hour := -1 # the next hour to add up; -1 done
 var parked: Dictionary = {} # neighborhood id -> cars there now, garages included
+## Pools by their node's instance id: {node, kind, at (m), dir, transforms,
+## colors, slot (bay -> its place in the MultiMesh), bay (place -> bay),
+## want (the simulation's count), pending (cars on their way to it),
+## reserved (bay -> true: kept for them), seen (in the camera's sight)}.
+var pool_data: Dictionary = {}
+var spots: Dictionary = {} # cell -> [[pool key, bay]]; key -1: a door
+var doors: PackedVector2Array = PackedVector2Array() # m
+var pending_doors: PackedVector2Array = PackedVector2Array()
+var view_camera: Camera3D # out of its sight, counts keep to the simulation's
+var planes: Array = [] # its frustum, this frame
+var traffic_on := false # moving cars bring and take the cars in sight
 var kerb: Dictionary = {} # neighborhood id -> those looking for a kerbside bay
 
 
@@ -93,6 +129,7 @@ func sync(region, city_id: int, source: Dictionary, origin_km: Vector2, ways: Ar
 	if key == streets_key:
 		return
 	streets_key = key
+	pending_doors = _doors(region, city_id, origin_km)
 	thread = Thread.new()
 	thread.start(_lay_out.bind(source.parking_bays, _districts(region, city_id), _buildings(region, city_id), _stops(region, city_id), origin_km, ways, _lot_stalls(region, city_id)), Thread.PRIORITY_LOW)
 
@@ -105,11 +142,31 @@ static func _lot_stalls(region, city_id: int) -> Dictionary:
 		var neighborhood = region.neighborhoods[id]
 		if neighborhood.street_layout == null:
 			continue
-		var stalls: Dictionary = {"home": [], "work": []}
+		var stalls: Dictionary = {"home": [], "work": [], "entrances": []}
 		for parking in ParkingLots.for_neighborhood(neighborhood):
-			stalls["home" if parking.home else "work"].append_array(parking.stalls)
+			# Each stall with its lot's entrances, the ways in.
+			for stall in parking.stalls:
+				stalls["home" if parking.home else "work"].append(stall + [parking.entrances])
+			stalls.entrances.append_array(parking.entrances)
 		if not stalls.home.is_empty() or not stalls.work.is_empty():
 			result[id] = stalls
+	return result
+
+
+## The middle of each finished building (m from the origin): cars come out
+## of them and go in (a house's garage, a block's car park below ground,
+## a works' loading bay).
+static func _doors(region, city_id: int, origin_km: Vector2) -> PackedVector2Array:
+	var result := PackedVector2Array()
+	for id in region.cities[city_id]["neighborhood_ids"]:
+		for record in region.neighborhoods[id].buildings:
+			if record.state != "Complete":
+				continue
+			for footprint in record.footprints:
+				var middle := Vector2.ZERO
+				for point in footprint:
+					middle += point / float(footprint.size())
+				result.append((middle - origin_km) * 1000.0)
 	return result
 
 
@@ -201,7 +258,24 @@ static func _lay_out(bays: Array, districts: Array, buildings: Dictionary, stops
 				home = district[0]
 		if home >= 0:
 			by_district[home].append(bay)
-	var result: Dictionary = {"cleared": cleared, "off_street": {}}
+	# Nobody parks across a lot's entrance: no bays on its side of the
+	# street, where it crosses the kerb. Zones: [at, out, half width, reach]
+	# (km, unit, m, m), the bays' markings left out there too.
+	var zones: Array = []
+	for id in lot_stalls:
+		for entrance in lot_stalls[id].entrances:
+			var kerb := INF # the nearest bays out from it: its side's
+			for id_bays in by_district:
+				for bay in by_district[id_bays]:
+					var away: Vector2 = (Vector2(bay.x, bay.y) - entrance.at) * 1000.0
+					var out: float = away.dot(entrance.out)
+					if out > -1.0 and out < float(entrance.get("reach", 0.0)) + ENTRANCE_CLEAR_M.y and absf(away.cross(entrance.out)) < ENTRANCE_CLEAR_M.x:
+						kerb = minf(kerb, out)
+			if kerb < INF:
+				zones.append([entrance.at, entrance.out, ENTRANCE_CLEAR_M.x, kerb + 2.0])
+	for id in by_district:
+		by_district[id] = by_district[id].filter(func(bay: Vector4) -> bool: return not in_zones(zones, Vector2(bay.x, bay.y)))
+	var result: Dictionary = {"cleared": cleared, "off_street": {}, "entrance_zones": zones}
 	for id in by_district:
 		var own: Array = by_district[id].map(func(bay: Vector4) -> Array: return [Vector2(bay.x, bay.y), Vector2(bay.z, bay.w)])
 		if not own.is_empty():
@@ -225,10 +299,14 @@ static func _cars(places: Array, origin_km: Vector2, height: float, slack_m: flo
 	var buffer := PackedFloat32Array()
 	buffer.resize(own.size() * 16)
 	var bounds := AABB()
+	var routes: Array = [] # stalls: their ways in (ParkingLots._stalls), m
+	var to_m := func(point: Vector2) -> Vector2: return (point - origin_km) * 1000.0
+	var lots_in: Dictionary = {} # a lot's entrances, once in m
 	for index in range(own.size()):
 		var place: Array = own[index][1]
 		rng.seed = own[index][0]
-		var along: Vector2 = Vector2(place[1]).rotated(rng.randf_range(-0.04, 0.04))
+		# In a lot's stall nose in, away from the aisle.
+		var along: Vector2 = (Vector2(place[1]) * (-1.0 if place.size() > 2 else 1.0)).rotated(rng.randf_range(-0.04, 0.04))
 		var at: Vector2 = (Vector2(place[0]) - origin_km) * 1000.0 + along * rng.randf_range(-slack_m, slack_m)
 		var color: Color = TrafficLayer.COLORS[rng.randi() % TrafficLayer.COLORS.size()]
 		var spot := Vector3(at.x, 0.0, at.y)
@@ -236,7 +314,16 @@ static func _cars(places: Array, origin_km: Vector2, height: float, slack_m: flo
 		var values: Array = [along.x, 0.0, -along.y, at.x, 0.0, 1.0, 0.0, height, along.y, 0.0, along.x, at.y, color.r, color.g, color.b, 1.0]
 		for value in range(16):
 			buffer[index * 16 + value] = values[value]
-	return {"count": own.size(), "buffer": buffer, "bounds": bounds.grow(4.0)}
+		if place.size() > 2:
+			# [aisle point, {entrance: way in, m}, entrances [{at, out}], m]
+			var ways: Array = place[4]
+			if not lots_in.has(ways):
+				lots_in[ways] = ways.map(func(entrance: Dictionary) -> Dictionary: return {"at": to_m.call(entrance.at), "out": entrance.out})
+			var paths: Dictionary = {}
+			for entrance in place[3]:
+				paths[entrance] = PackedVector2Array(place[3][entrance].map(to_m))
+			routes.append([to_m.call(place[2]), paths, lots_in[ways]])
+	return {"count": own.size(), "buffer": buffer, "bounds": bounds.grow(4.0), "routes": routes}
 
 
 static func _rectangle(at: Vector2, along: Vector2, half: Vector2) -> PackedVector2Array:
@@ -261,20 +348,27 @@ func _show(laid_out: Dictionary) -> void:
 		for pool in pools.values():
 			pool.queue_free()
 	off_street.clear()
+	pool_data.clear()
+	spots.clear()
+	doors = pending_doors
+	for index in range(doors.size()):
+		spots.get_or_add(_cell(doors[index]), []).append([-1, index])
 	var mesh: ArrayMesh = TrafficLayer.car_mesh()
 	no_parking = laid_out.cleared
 	laid_out.erase("cleared")
+	entrance_zones = laid_out.get("entrance_zones", [])
+	laid_out.erase("entrance_zones")
 	var lot_pools: Dictionary = laid_out.get("off_street", {})
 	laid_out.erase("off_street")
 	for id in laid_out:
-		lots[id] = _instance(laid_out[id], mesh)
+		lots[id] = _instance(laid_out[id], mesh, BAY)
 	for id in lot_pools:
 		off_street[id] = {}
 		for kind in lot_pools[id]:
-			off_street[id][kind] = _instance(lot_pools[id][kind], mesh)
+			off_street[id][kind] = _instance(lot_pools[id][kind], mesh, STALL)
 
 
-func _instance(cars: Dictionary, mesh: ArrayMesh) -> MultiMeshInstance3D:
+func _instance(cars: Dictionary, mesh: ArrayMesh, kind: int) -> MultiMeshInstance3D:
 	var lot := MultiMeshInstance3D.new()
 	lot.multimesh = MultiMesh.new()
 	lot.multimesh.transform_format = MultiMesh.TRANSFORM_3D
@@ -285,7 +379,248 @@ func _instance(cars: Dictionary, mesh: ArrayMesh) -> MultiMeshInstance3D:
 	lot.multimesh.visible_instance_count = 0
 	lot.custom_aabb = cars.bounds
 	add_child(lot)
+	_index(lot, cars, kind)
 	return lot
+
+
+## Keep a pool's places by cell, for traffic to find.
+func _index(node: MultiMeshInstance3D, cars: Dictionary, kind: int) -> void:
+	var key: int = node.get_instance_id()
+	var data: Dictionary = {"node": node, "kind": kind, "at": PackedVector2Array(), "dir": PackedVector2Array(), "transforms": [], "colors": PackedColorArray(), "slot": PackedInt32Array(), "bay": PackedInt32Array(), "want": 0, "pending": 0, "reserved": {}, "seen": false, "fresh": true, "routes": cars.get("routes", []), "dead": {}}
+	var values: PackedFloat32Array = cars.buffer
+	for index in range(int(cars.count)):
+		var o: int = index * 16
+		var at := Vector2(values[o + 3], values[o + 11])
+		data.at.append(at)
+		data.dir.append(Vector2(values[o], values[o + 8]).normalized())
+		data.transforms.append(Transform3D(Basis(Vector3(values[o], values[o + 4], values[o + 8]), Vector3(values[o + 1], values[o + 5], values[o + 9]), Vector3(values[o + 2], values[o + 6], values[o + 10])), Vector3(values[o + 3], values[o + 7], values[o + 11])))
+		data.colors.append(Color(values[o + 12], values[o + 13], values[o + 14], values[o + 15]))
+		data.slot.append(index)
+		data.bay.append(index)
+		spots.get_or_add(_cell(at), []).append([key, index])
+	pool_data[key] = data
+
+
+static func _cell(at: Vector2) -> Vector2i:
+	return Vector2i((at / SPOT_CELL_M).floor())
+
+
+## A place by `track` between `from_s` and `to_s` (m along it), to its right:
+## a parked car (or a door) to start a trip from, or with `free` a free
+## place (or a door) to end one in. {kind, at (m), dir (along the car,
+## either way; zero for a door), s, lateral (m), key, bay}, or {} if none.
+func find_near(track, from_s: float, to_s: float, free: bool, rng: RandomNumberGenerator) -> Dictionary:
+	if to_s <= from_s or spots.is_empty():
+		return {}
+	var cells: Dictionary = {}
+	var s: float = from_s
+	while true:
+		var cell: Vector2i = _cell(Spots.point(track, minf(s, to_s)))
+		for dx in range(-2, 3):
+			for dy in range(-2, 3):
+				cells[cell + Vector2i(dx, dy)] = true
+		if s >= to_s:
+			break
+		s += SPOT_CELL_M
+	var found: Array = []
+	for cell in cells:
+		for entry in spots.get(cell, []):
+			var kind: int = DOOR
+			var at: Vector2
+			var dir := Vector2.ZERO
+			if entry[0] < 0:
+				at = doors[entry[1]]
+			else:
+				var data = pool_data.get(entry[0])
+				if data == null or not is_instance_valid(data.node):
+					continue
+				var shown: bool = data.slot[entry[1]] < data.node.multimesh.visible_instance_count
+				if shown == free or data.reserved.has(entry[1]):
+					continue
+				kind = data.kind
+				at = data.at[entry[1]]
+				dir = data.dir[entry[1]]
+			var hit: Vector3 = Spots.project(track, at)
+			if hit.x < from_s or hit.x > to_s or hit.y < 0.5 or hit.y > REACH_M[kind]:
+				continue
+			var spot: Dictionary = {"kind": kind, "at": at, "dir": dir, "s": hit.x, "lateral": hit.y, "key": entry[0], "bay": entry[1]}
+			if kind == STALL:
+				# Into a lot by its way in nearest the lane.
+				var data = pool_data[entry[0]]
+				if data.routes.size() <= entry[1]:
+					continue
+				spot["route"] = data.routes[entry[1]]
+				var mouth: Vector3 = mouth_on(track, spot.route)
+				if mouth.x < from_s or mouth.x > to_s or mouth.y > MOUTH_REACH_M:
+					continue
+				spot["mouth"] = int(mouth.z)
+				spot.s = mouth.x
+			found.append(spot)
+	if found.is_empty():
+		return {}
+	# Cars in bays and lots first: those are seen to go.
+	var seen: Array = found.filter(func(spot: Dictionary) -> bool: return spot.kind != DOOR)
+	if not seen.is_empty() and rng.randf() < 0.7:
+		found = seen
+	return found[rng.randi() % found.size()]
+
+
+## The way into a lot (a stall's route) for a car on `track`: Vector3(s
+## along the track by the entrance, how far the entrance is off it, which
+## entrance), the nearest to its right; z -1 if none.
+static func mouth_on(track, route: Array) -> Vector3:
+	var best := Vector3(-1.0, INF, -1.0)
+	var entrances: Array = route[2]
+	for index in route[1]:
+		var hit: Vector3 = Spots.project(track, entrances[index].at)
+		if hit.y > 0.0 and hit.z < best.y:
+			best = Vector3(hit.x, hit.z, index)
+	return best
+
+
+## The path (m) from a lot's entrance `mouth` (mouth_on) to a stall's centre:
+## along the lot's roads, down its aisle, into the stall.
+static func path_in(route: Array, mouth: int, centre: Vector2) -> PackedVector2Array:
+	var path := PackedVector2Array(route[1][mouth])
+	path.append(centre)
+	return path
+
+
+## Empty a place a car drives off from; the car's colour.
+func take(spot: Dictionary) -> Color:
+	var data = pool_data.get(spot.get("key", -1))
+	if data == null or not is_instance_valid(data.node):
+		return Color.TRANSPARENT
+	var shown: int = data.node.multimesh.visible_instance_count
+	if data.slot[spot.bay] >= shown:
+		return Color.TRANSPARENT
+	_swap(data, spot.bay, data.bay[shown - 1])
+	data.node.multimesh.visible_instance_count = shown - 1
+	return data.colors[spot.bay]
+
+
+## Park a car (of `color`) in a place; false if it was taken meanwhile.
+func put(spot: Dictionary, color: Color = Color.TRANSPARENT) -> bool:
+	if int(spot.get("key", -1)) < 0:
+		return true
+	release(spot)
+	var data = pool_data.get(spot.key)
+	if data == null or not is_instance_valid(data.node):
+		return false
+	var shown: int = data.node.multimesh.visible_instance_count
+	if data.slot[spot.bay] < shown or shown >= data.node.multimesh.instance_count:
+		return false
+	if color.a > 0.0:
+		data.colors[spot.bay] = color
+	_swap(data, spot.bay, data.bay[shown])
+	if color.a > 0.0:
+		data.node.multimesh.set_instance_color(shown, color)
+	data.node.multimesh.visible_instance_count = shown + 1
+	return true
+
+
+## A pool in sight that wants a car more or less, the furthest off most often:
+## {"arrive": a free place, now reserved, for a car to park in} or {"leave":
+## a parked car to drive off}; {} if every pool in sight has its count.
+func need(rng: RandomNumberGenerator) -> Dictionary:
+	# Pools in sight by how far off they are (by its square root: the
+	# small ones get their turn too).
+	var best = null
+	var total := 0.0
+	for data in pool_data.values():
+		if not data.seen or not is_instance_valid(data.node):
+			continue
+		var gap: int = data.want - data.node.multimesh.visible_instance_count - data.pending
+		if gap == 0:
+			continue
+		var weight: float = sqrt(absf(gap))
+		total += weight
+		if rng.randf() * total < weight:
+			best = data
+	if best == null:
+		return {}
+	var multimesh: MultiMesh = best.node.multimesh
+	var shown: int = multimesh.visible_instance_count
+	var key: int = best.node.get_instance_id()
+	if best.want > shown + best.pending:
+		# A free bay, not yet kept for anyone, that a car can reach.
+		for _try in range(8):
+			var slot: int = rng.randi_range(shown, multimesh.instance_count - 1)
+			var bay: int = best.bay[slot]
+			if not best.reserved.has(bay) and _reachable(best, bay):
+				best.reserved[bay] = true
+				best.pending += 1
+				return {"arrive": _spot(best, key, bay)}
+		return {}
+	if shown > best.want:
+		for _try in range(8):
+			var bay: int = best.bay[rng.randi_range(0, shown - 1)]
+			if _reachable(best, bay):
+				return {"leave": _spot(best, key, bay)}
+	return {}
+
+
+## Whether a car can drive to a bay: a stall a lot's entrance leads to, not
+## one found out of reach (`unreachable`).
+static func _reachable(data: Dictionary, bay: int) -> bool:
+	if data.dead.has(bay):
+		return false
+	if data.routes.size() > bay:
+		return not data.routes[bay][1].is_empty()
+	return true
+
+
+## A place no car could get to from the streets: left alone while seen (it
+## takes the simulation's count out of sight).
+func unreachable(spot: Dictionary) -> void:
+	release(spot)
+	var data = pool_data.get(spot.get("key", -1))
+	if data != null:
+		data.dead[spot.bay] = true
+
+
+func _spot(data: Dictionary, key: int, bay: int) -> Dictionary:
+	var spot: Dictionary = {"kind": data.kind, "at": data.at[bay], "dir": data.dir[bay], "key": key, "bay": bay, "reserved": true}
+	if data.routes.size() > bay:
+		spot["route"] = data.routes[bay]
+	return spot
+
+
+## Give up a place kept for a car that will not come.
+func release(spot) -> void:
+	if spot == null or not spot.get("reserved", false):
+		return
+	spot.reserved = false
+	var data = pool_data.get(spot.key)
+	if data != null and data.reserved.has(spot.bay):
+		data.reserved.erase(spot.bay)
+		data.pending -= 1
+
+
+## Every place kept for a car given up (the moving cars were cleared).
+func release_all() -> void:
+	for data in pool_data.values():
+		data.reserved.clear()
+		data.pending = 0
+
+
+## Two bays change places in the MultiMesh's order.
+static func _swap(data: Dictionary, a: int, b: int) -> void:
+	if a == b:
+		return
+	var slot_a: int = data.slot[a]
+	var slot_b: int = data.slot[b]
+	data.slot[a] = slot_b
+	data.slot[b] = slot_a
+	data.bay[slot_a] = b
+	data.bay[slot_b] = a
+	var multimesh: MultiMesh = data.node.multimesh
+	multimesh.set_instance_transform(slot_b, data.transforms[a])
+	multimesh.set_instance_color(slot_b, data.colors[a])
+	multimesh.set_instance_transform(slot_a, data.transforms[b])
+	multimesh.set_instance_color(slot_a, data.colors[b])
+
+
 
 
 ## Park as many cars as each neighborhood has at this time of day.
@@ -308,6 +643,7 @@ func update(region, state, camera_distance: float) -> void:
 	var hour: float = float(state.unix_seconds - state.day_key * 86400) / 3600.0
 	var whole: int = clampi(floori(hour), 0, 23)
 	var shadows: int = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if camera_distance < SHADOWS_WITHIN_M else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	planes = view_camera.get_frustum() if view_camera != null and is_instance_valid(view_camera) else []
 	for id in moved:
 		var series: Dictionary = moved[id]
 		var own: float = region.neighborhoods[id].population * CARS_PER_PERSON
@@ -328,10 +664,18 @@ func update(region, state, camera_distance: float) -> void:
 			_park(lots[id], roundi(kerb[id]), shadows)
 
 
-## Shows up to `cars` of a pool's cars; returns how many found room.
-static func _park(pool: MultiMeshInstance3D, cars: int, shadows: int) -> int:
+## The simulation's count for a pool, `cars`: shown at once out of the
+## camera's sight (and with no traffic to bring them), in sight by traffic
+## (`need`). Returns how many find room.
+func _park(pool: MultiMeshInstance3D, cars: int, shadows: int) -> int:
+	var data = pool_data.get(pool.get_instance_id())
 	var shown: int = clampi(cars, 0, pool.multimesh.instance_count)
-	if pool.multimesh.visible_instance_count != shown:
+	var seen: bool = data != null and traffic_on and not planes.is_empty() and Spots.sees_box(view_camera, pool.custom_aabb, planes)
+	if data != null:
+		data.want = shown
+		data.seen = seen and not data.fresh
+		data.fresh = false
+	if not (data != null and data.seen) and pool.multimesh.visible_instance_count != shown:
 		pool.multimesh.visible_instance_count = shown
 	if pool.cast_shadow != shadows:
 		pool.cast_shadow = shadows
@@ -380,3 +724,13 @@ func shown_total() -> int:
 	for lot in lots.values():
 		result += lot.multimesh.visible_instance_count
 	return result
+
+
+## Whether a point (km) is where a lot's entrance crosses the kerb.
+static func in_zones(zones: Array, point: Vector2) -> bool:
+	for zone in zones:
+		var away: Vector2 = (point - zone[0]) * 1000.0
+		var out: float = away.dot(zone[1])
+		if out > -1.0 and out < zone[3] and absf(away.cross(zone[1])) < zone[2]:
+			return true
+	return false

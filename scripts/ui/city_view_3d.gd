@@ -117,6 +117,8 @@ var foot_traffic := FootTraffic.new()
 var parked_node # ParkedCars: cars in the kerbside bays
 var red_kerbs_node: Node3D # in parked_node: no parking where buses and trams turn
 var red_kerbs_key := 0
+var street_zones: Array = [] # lots' entrances: no parking marks there (ParkedCars.in_zones)
+var street_zones_key := 0
 var signs_node # JunctionSigns: signs, traffic lights and stop lines
 var street_key := ""
 var street_node: Node3D
@@ -681,7 +683,7 @@ func _build_streets() -> void:
 		ids.append_array(MapGeometry.query(source, reach, layer))
 	street_thread = Thread.new()
 	street_thread_key = key
-	street_thread.start(_street_batches.bind(source, ids), Thread.PRIORITY_LOW)
+	street_thread.start(_street_batches.bind(source, ids, street_zones), Thread.PRIORITY_LOW)
 
 
 ## The street worker calls back into this view: let it finish before the
@@ -707,13 +709,29 @@ func _finish_street_thread(discard: bool) -> void:
 
 
 ## Worker: geometry for the given features, in batches of a few thousand.
-func _street_batches(source: Dictionary, ids: Array) -> Array:
+func _street_batches(source: Dictionary, ids: Array, zones: Array = []) -> Array:
 	var started: int = Time.get_ticks_msec()
 	var batches: Array = []
 	var batch := Batch.new()
 	var count := 0
 	for id in ids:
-		_street_feature(batch, source.features[id])
+		var feature: Dictionary = source.features[id]
+		if not zones.is_empty() and feature.layer == "street_details" and ":stall" in String(feature.get("identity", "")):
+			var points: PackedVector2Array = feature.points
+			var middle := Vector2.ZERO
+			for point in points:
+				middle += point
+			if ":stall:" in String(feature.identity) and points.size() == 9:
+				# A T between two bays: gone where both are, an L where one
+				# is, by a lot's entrance.
+				var mark: Variant = _entrance_mark(zones, points)
+				if mark == null:
+					continue
+				feature = feature.duplicate()
+				feature.points = mark
+			elif ParkedCars.in_zones(zones, middle / maxf(1.0, points.size())):
+				continue # a lot's entrance crosses the kerb here
+		_street_feature(batch, feature)
 		count += 1
 		if count % 4000 == 0:
 			batches.append(batch)
@@ -722,6 +740,30 @@ func _street_batches(source: Dictionary, ids: Array) -> Array:
 	timings["street_worker"] = Time.get_ticks_msec() - started
 	timings["street_features"] = ids.size()
 	return batches
+
+
+## A stall's T mark (StreetDetail._t_mark's points) near lots' entrances
+## (ParkedCars zones): null where the bays on both its sides are left out,
+## an L toward the bay kept where one is, else the T.
+static func _entrance_mark(zones: Array, points: PackedVector2Array) -> Variant:
+	var centre: Vector2 = points[0]
+	for zone in zones:
+		var away: Vector2 = (centre - zone[0]) * 1000.0
+		var out: float = away.dot(zone[1])
+		var across: float = away.cross(zone[1])
+		if out < -1.0 or out > zone[3]:
+			continue
+		var half_bay: float = StreetDetail.STALL_M * 0.5
+		if absf(across) < zone[2] - half_bay:
+			return null
+		if absf(across) < zone[2] + half_bay:
+			var along: Vector2 = (points[1] - points[8]).normalized()
+			var paint: float = StreetDetail.PAINT_M * 0.0005
+			# Keep the bar on the side away from the entrance.
+			if along.dot(zone[0] - centre) > 0.0:
+				return PackedVector2Array([centre + along * paint, points[4], points[5], points[6], points[7], points[8]])
+			return PackedVector2Array([centre - along * paint, points[1], points[2], points[3], points[4], points[5]])
+	return points
 
 
 const SIDEWALK_COLOR = MapStyle.SIDEWALK
@@ -1223,6 +1265,12 @@ func _sync_cars(delta: float) -> void:
 		signs_node.show_lights(cars_node.now, distance)
 	_sync_people(source)
 	cars_node.fleet.sync(region, city_id, origin_km, fposmod(host.calendar_clock.unix_seconds / 3600.0, 24.0))
+	# Trips start and end in parked cars' places while those are shown.
+	cars_node.parking = parked_node if parked_node != null and parked_node.visible and not parked_node.pool_data.is_empty() else null
+	cars_node.view_camera = camera
+	if parked_node != null:
+		parked_node.view_camera = camera
+		parked_node.traffic_on = cars_node.parking != null and cars_node.fresh
 	cars_node.advance(delta if host.playing else 0.0)
 
 
@@ -1276,6 +1324,12 @@ func _sync_parked_cars() -> void:
 		world.add_child(parked_node)
 	parked_node.visible = true
 	parked_node.sync(host.region, city_id, source, origin_km, cars_node.fleet.paths() if cars_node != null and cars_node.lanes != null else [])
+	var zones_hash: int = hash(parked_node.entrance_zones)
+	if zones_hash != street_zones_key:
+		# The street markings leave out the bays at lots' entrances.
+		street_zones_key = zones_hash
+		street_zones = parked_node.entrance_zones.duplicate()
+		street_key = ""
 	var key: int = hash(parked_node.no_parking)
 	if key != red_kerbs_key:
 		red_kerbs_key = key
@@ -1802,7 +1856,21 @@ func _build_details(neighborhood_id: int, deadline: int) -> bool:
 		detail_jobs[neighborhood_id] = {"cursor": 0, "index": new_index, "streets": new_streets, "fenced": {}, "front_yards": _front_yards(neighborhood)}
 		# Parking lots, a block at a time (ParkedCars parks cars in them).
 		for parking in ParkingLots.for_neighborhood(neighborhood):
+			if parking.entrances.is_empty():
+				# No car can get in (a courtyard closed by buildings): a
+				# garden instead.
+				if _convex(parking.polygon):
+					_fan(yards, parking.polygon, 0.08, YARD_COLOR)
+				else:
+					_flat_polygon(yards, parking.polygon, 0.08, YARD_COLOR)
+				_yard_trees(trees, new_index, new_streets, parking.polygon, [], hash(parking.polygon))
+				continue
 			_parking_lot(yards, parking)
+			# Its planted spare ground.
+			var rng := RandomNumberGenerator.new()
+			rng.seed = hash(parking.polygon)
+			for tree_at in parking.get("trees", []):
+				_try_tree(trees, new_index, new_streets, tree_at, _tree_size(rng, 0.6, 1.1), rng)
 	var job: Dictionary = detail_jobs[neighborhood_id]
 	var index: TreeIndex = job["index"]
 	var streets: StreetIndex = job["streets"]
@@ -1858,6 +1926,20 @@ const YARD_COLOR = Color("dbe7cc")
 const PAVED_LOT_COLOR = Color("e2e0d9")
 const PARKING_COLOR = Color("aab3ba")
 const STALL_LINE_COLOR = Color("eef0ee")
+## A lot's entrance: half its width, and how far its paving reaches past
+## the block's edge, across the sidewalk to the kerb (km).
+const ENTRANCE_HALF_KM := 0.0034
+const ENTRANCE_REACH_KM := 0.004
+
+
+## A painted arrow on a lot's lane at `at` (km), pointing `along`.
+func _arrow(batch: Batch, at: Vector2, along: Vector2) -> void:
+	var side := Vector2(-along.y, along.x)
+	_ribbon(batch, PackedVector2Array([at - along * 0.0012, at + along * 0.0006]), 0.25, 0.09, STALL_LINE_COLOR, PackedFloat32Array(), false)
+	var tip: Vector2 = _to_metres(at + along * 0.0014)
+	var left: Vector2 = _to_metres(at + along * 0.0004 + side * 0.0006)
+	var right: Vector2 = _to_metres(at + along * 0.0004 - side * 0.0006)
+	batch.triangle(Vector3(tip.x, 0.09, tip.y), Vector3(left.x, 0.09, left.y), Vector3(right.x, 0.09, right.y), Vector3.UP, STALL_LINE_COLOR)
 const GARAGE_COLOR = Color("c8c9c4")
 const GARAGE_OPEN_COLOR = Color("5d646a")
 const TREE_COLORS = [Color("7fa06a"), Color("6d9460"), Color("8aab6f"), Color("6f8f5a"), Color("5f8452"), Color("93b277")]
@@ -2137,6 +2219,28 @@ func _parking_lot(ground: Batch, parking: Dictionary) -> void:
 		_flat_polygon(ground, polygon, 0.08, PARKING_COLOR)
 	for line in parking.lines:
 		_ribbon(ground, PackedVector2Array(line), 0.14, 0.09, STALL_LINE_COLOR, PackedFloat32Array(), false)
+	for green in parking.get("greens", []):
+		_fan(ground, green, 0.088, YARD_COLOR)
+	# Each entrance: paved across the verge and sidewalk to the street, an
+	# arrow either side for in and out.
+	for entrance in parking.get("entrances", []):
+		var out: Vector2 = entrance.out
+		var side := Vector2(-out.y, out.x)
+		var at: Vector2 = entrance.at
+		var reach: float = float(entrance.get("reach", 0.0)) * 0.001 + ENTRANCE_REACH_KM
+		var apron := PackedVector2Array([at - side * ENTRANCE_HALF_KM, at - side * ENTRANCE_HALF_KM + out * reach, at + side * ENTRANCE_HALF_KM + out * reach, at + side * ENTRANCE_HALF_KM])
+		_fan(ground, apron, 0.085, PARKING_COLOR)
+		# A zebra across the sidewalk where the drive crosses it: out to the
+		# street, whose road covers the rest.
+		var stripe := -ENTRANCE_HALF_KM + 0.0012
+		while stripe <= ENTRANCE_HALF_KM - 0.0012 + 0.00001:
+			_ribbon(ground, PackedVector2Array([at + side * stripe + out * 0.0003, at + side * stripe + out * minf(reach, 0.0021)]), 0.3, 0.095, STALL_LINE_COLOR, PackedFloat32Array(), false)
+			stripe += 0.0007
+		for lane in [-1.0, 1.0]:
+			# In on the right of the way in, out on the right of the way out.
+			var middle: Vector2 = at + side * lane * 0.0016 - out * 0.004
+			var point: Vector2 = out * lane
+			_arrow(ground, middle, point)
 
 
 func _fence(batch: Batch, from_km: Vector2, to_km: Vector2) -> void:
