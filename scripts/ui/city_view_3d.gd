@@ -54,10 +54,6 @@ const FOV = 40.0
 const MIN_DISTANCE = 120.0 # metres from the camera to the point it looks at
 const FLOOR_HEIGHT = 3.3
 const BUILD_BUDGET_MSEC = 8
-const ZONE_COLORS = {
-	"Residential": Color("efe0c8"), "Commercial": Color("cfe0f0"), "Office": Color("bccbe0"),
-	"Mixed": Color("e8d5e4"), "Industry": Color("d9d3c3"),
-}
 const ROAD_COLORS = {
 	Roads.LOCAL: Color("d0d7de"), Roads.COLLECTOR: Color("bfc9d3"),
 	Roads.ARTERIAL: Color("aab7c5"), Roads.HIGHWAY: Color("93a5b8"),
@@ -614,7 +610,9 @@ func _build_neighborhood(neighborhood_id: int) -> void:
 			var full: bool = record.state == "Complete"
 			if not full and record.state != "Constructing":
 				continue
-			var color: Color = ZONE_COLORS.get(record.zone, ZONE_COLORS.Residential)
+			# Facades in ordinary building colours: what a building is used
+			# for is the Land use view's to show.
+			var color: Color = _facade(record)
 			if not full:
 				# Going up: a pale stump.
 				color = color.lerp(Color("f6f4ee"), 0.6)
@@ -623,8 +621,9 @@ func _build_neighborhood(neighborhood_id: int) -> void:
 					_prism(buildings, footprint, stump, color)
 				count += 1
 				continue
-			# Per-building variation keeps blocks from looking stamped.
-			var shade: float = 0.9 + 0.1 * float(posmod(hash(record.id), 100)) / 100.0
+			# A shade per building keeps blocks from looking stamped.
+			var variant: int = posmod(hash(record.id), 10000)
+			var shade: float = 0.93 + 0.07 * float(variant % 100) / 100.0
 			color = Color(color.r * shade, color.g * shade, color.b * shade)
 			for mass in Massing.masses(record, FLOOR_HEIGHT):
 				var tint: Color = color
@@ -632,6 +631,9 @@ func _build_neighborhood(neighborhood_id: int) -> void:
 					"top": tint = color.lightened(0.05)
 					"deck": tint = GARAGE_COLOR
 					"gap": tint = GARAGE_OPEN_COLOR
+					"gable":
+						_gable(buildings, mass.polygon, float(mass.bottom), float(mass.top), ROOF_COLORS[(variant / 7) % ROOF_COLORS.size()], color)
+						continue
 				_prism(buildings, mass.polygon, float(mass.top), tint, float(mass.bottom))
 			count += 1
 		_add_mesh(node, buildings, "buildings", true)
@@ -1702,6 +1704,60 @@ func _fan(batch: Batch, polygon: PackedVector2Array, height: float, color: Color
 		batch.triangle(first, _v3(polygon[index], height), _v3(polygon[index + 1], height), Vector3.UP, color)
 
 
+## Facade colours: houses and low buildings in render, brick and stone;
+## towers in concrete and glass; works and big stores in cladding.
+const LOW_FACADES = [Color("ece4d6"), Color("e3d5c0"), Color("d8c4a8"), Color("cfae96"), Color("c49a86"), Color("dcd3c4"), Color("e8dccb"), Color("d2c7b8"), Color("bfa38e"), Color("e6e0d6")]
+const TALL_FACADES = [Color("d4d8dc"), Color("c3cbd2"), Color("b7c1ca"), Color("dedbd4"), Color("cdd3cf"), Color("aab6c1"), Color("e2ddd3")]
+const CLAD_FACADES = [Color("d9dcdc"), Color("c9cdcf"), Color("dcd8cf"), Color("bcc3c6")]
+
+
+## A building's facade colour, drawn from its height's and kind's palette.
+static func _facade(record) -> Color:
+	var pick: int = posmod(hash([record.id, "facade"]), 1000)
+	if record.zone == "Industry" or record.get("type", "") in ["Big-box store", Massing.GARAGE]:
+		return CLAD_FACADES[pick % CLAD_FACADES.size()]
+	if int(record.floors) >= 7 or record.zone == "Office":
+		return TALL_FACADES[pick % TALL_FACADES.size()]
+	return LOW_FACADES[pick % LOW_FACADES.size()]
+
+
+## The concrete and gravel round works.
+const WORKS_GROUND_COLOR = Color("c9c8c0")
+## House roofs.
+const ROOF_COLORS = [Color("9a7b6a"), Color("7d7f86"), Color("a5654f"), Color("6f6a64"), Color("8c8f78")]
+
+
+## A pitched roof over a rectangle from `bottom` to its ridge at `top`,
+## the ridge along its longer side; the gable ends in the walls' colour.
+func _gable(batch: Batch, rectangle: PackedVector2Array, bottom: float, top: float, roof: Color, wall: Color) -> void:
+	var p: PackedVector2Array = rectangle
+	if p[0].distance_to(p[1]) < p[1].distance_to(p[2]):
+		p = PackedVector2Array([p[1], p[2], p[3], p[0]])
+	var r0: Vector2 = (p[0] + p[3]) * 0.5
+	var r1: Vector2 = (p[1] + p[2]) * 0.5
+	var corners: Array = [_v3(p[0], bottom), _v3(p[1], bottom), _v3(p[2], bottom), _v3(p[3], bottom)]
+	var ridge: Array = [_v3(r0, top), _v3(r1, top)]
+	var center: Vector3 = (corners[0] + corners[2]) * 0.5
+	_roof_face(batch, [corners[0], corners[1], ridge[1], ridge[0]], roof, center)
+	_roof_face(batch, [corners[2], corners[3], ridge[0], ridge[1]], roof.darkened(0.08), center)
+	_roof_face(batch, [corners[3], corners[0], ridge[0]], wall.darkened(0.06), center)
+	_roof_face(batch, [corners[1], corners[2], ridge[1]], wall.darkened(0.06), center)
+
+
+## A face of a roof, lit from outside (away from `center`).
+func _roof_face(batch: Batch, points: Array, color: Color, center: Vector3) -> void:
+	var normal: Vector3 = (points[1] - points[0]).cross(points[2] - points[0]).normalized()
+	var middle := Vector3.ZERO
+	for point in points:
+		middle += point / float(points.size())
+	if normal.dot(middle - center) < 0.0:
+		normal = -normal
+	if points.size() == 4:
+		batch.quad(points[0], points[1], points[2], points[3], normal, color)
+	else:
+		batch.triangle(points[0], points[1], points[2], normal, color)
+
+
 ## A building (or one part of it, from `bottom` up): walls around the
 ## footprint and a flat roof.
 func _prism(batch: Batch, footprint: PackedVector2Array, height: float, color: Color, bottom: float = 0.0) -> void:
@@ -1765,11 +1821,14 @@ func _build_details(neighborhood_id: int, deadline: int) -> bool:
 		if lot.size() < 3:
 			continue
 		# Lawn round homes; offices and shops stand on paving.
-		var ground: Color = PAVED_LOT_COLOR if record.zone in ["Office", "Commercial", "Industry"] or record.get("type", "") == Massing.GARAGE else YARD_COLOR
-		if _convex(lot):
-			_fan(yards, lot, 0.07, ground)
-		else:
-			_flat_polygon(yards, lot, 0.07, ground)
+		var ground: Color = WORKS_GROUND_COLOR if record.zone == "Industry" else (PAVED_LOT_COLOR if record.zone in ["Office", "Commercial"] or record.get("type", "") == Massing.GARAGE else YARD_COLOR)
+		# The lot's parking cut out: drawn over it, the asphalt would fight
+		# the ground for depth from far off.
+		for piece in _without(lot, record.get("parking", []) if full else []):
+			if _convex(piece):
+				_fan(yards, piece, 0.07, ground)
+			else:
+				_flat_polygon(yards, piece, 0.07, ground)
 		# The front kept for widening the street: paved like the sidewalk.
 		for apron in record.get("apron", []):
 			if _convex(apron):
@@ -2038,6 +2097,35 @@ static func _near_polygon(point: Vector2, polygon: PackedVector2Array, reach: fl
 		if point.distance_to(Geometry2D.get_closest_point_to_segment(point, polygon[index], polygon[(index + 1) % polygon.size()])) < reach:
 			return true
 	return false
+
+
+## `polygon` with `holes` cut out, worked near its first corner for
+## precision; its pieces (whole, without holes).
+static func _without(polygon: PackedVector2Array, holes: Array) -> Array:
+	if holes.is_empty():
+		return [polygon]
+	var anchor: Vector2 = polygon[0]
+	var to_local := func(points: PackedVector2Array) -> PackedVector2Array:
+		var local := PackedVector2Array()
+		for point in points:
+			local.append((point - anchor) * 1000.0)
+		return local
+	var pieces: Array = [to_local.call(polygon)]
+	for hole in holes:
+		var local_hole: PackedVector2Array = to_local.call(hole)
+		var next: Array = []
+		for piece in pieces:
+			for part in Geometry2D.clip_polygons(piece, local_hole):
+				if not Geometry2D.is_polygon_clockwise(part):
+					next.append(part)
+		pieces = next
+	var result: Array = []
+	for piece in pieces:
+		var world := PackedVector2Array()
+		for point in piece:
+			world.append(anchor + point / 1000.0)
+		result.append(world)
+	return result
 
 
 ## A parking lot (ParkingLots): asphalt and its stalls' lines.

@@ -113,25 +113,49 @@ static func _built_bounds(region, city_id: int) -> Rect2:
 static func frame_open_land(region, city_id: int, side: int = 0, size_km: float = 2.2) -> Rect2:
 	var town: Rect2 = _built_bounds(region, city_id)
 	var frame: Rect2 = _side_frame(town, side, size_km)
-	# The start town is often on the coast: prefer a side on dry land.
-	for offset in range(4):
-		var candidate: Rect2 = _side_frame(town, (side + offset) % 4, size_km)
-		if _dry(region, candidate):
-			frame = candidate
+	# The start town is often on the coast: prefer a side on dry land that no
+	# road crosses yet.
+	# (slid along the side, between the roads running out of town).
+	var found := false
+	for open_only in [true, false]:
+		for offset in range(4):
+			for shift in ([0.0, 0.3, -0.3, 0.6, -0.6, 0.9, -0.9] if open_only else [0.0]):
+				var candidate: Rect2 = _side_frame(town, (side + offset) % 4, size_km, shift)
+				if _dry(region, candidate) and (not open_only or _roadless(region, candidate)):
+					frame = candidate
+					found = true
+					break
+			if found:
+				break
+		if found:
 			break
 	_draw_loop(region, frame)
 	load("res://scripts/simulation/development_planner.gd").refresh_candidates(region)
 	return frame
 
 
-static func _side_frame(town: Rect2, side: int, size_km: float) -> Rect2:
-	var corner: Vector2 = [
+static func _side_frame(town: Rect2, side: int, size_km: float, shift: float = 0.0) -> Rect2:
+	var along: Vector2 = Vector2(0, shift) if side < 2 else Vector2(shift, 0)
+	var corner: Vector2 = along + [
 		Vector2(town.end.x + 0.15, town.get_center().y - size_km * 0.5),
 		Vector2(town.position.x - 0.15 - size_km, town.get_center().y - size_km * 0.5),
 		Vector2(town.get_center().x - size_km * 0.5, town.end.y + 0.15),
 		Vector2(town.get_center().x - size_km * 0.5, town.position.y - 0.15 - size_km),
 	][side]
 	return Rect2(corner, Vector2(size_km, size_km))
+
+
+static func _roadless(region, frame: Rect2) -> bool:
+	var inside: Rect2 = frame.grow(-0.02)
+	for link in region.road_links:
+		for index in range(1, link.points.size()):
+			var a: Vector2 = link.points[index - 1]
+			var b: Vector2 = link.points[index]
+			var steps: int = maxi(1, ceili(a.distance_to(b) / 0.02))
+			for step in range(steps + 1):
+				if inside.has_point(a.lerp(b, float(step) / float(steps))):
+					return false
+	return true
 
 
 static func _dry(region, frame: Rect2) -> bool:

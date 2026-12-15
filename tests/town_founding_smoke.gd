@@ -49,7 +49,7 @@ func _run(seed_value: int) -> void:
 				errors.append("seed %d: district %d of %s is not reachable from the start town" % [seed_value, neighborhood_id, region.cities[city_id].name])
 			# An industrial district or an office park at the town's edge
 			# has jobs, not homes.
-			var industrial: bool = layout.blocks.all(func(block: Dictionary) -> bool: return block.park or block.get("fabric", "") in ["Industry", "Office park"])
+			var industrial: bool = layout.blocks.all(func(block: Dictionary) -> bool: return block.park or block.get("fabric", "") in ["Industry", "Office park", "Big box"])
 			if neighborhood.population <= 0 and not industrial:
 				errors.append("seed %d: founding district %d has no residents" % [seed_value, neighborhood_id])
 			for other in polygons:

@@ -48,6 +48,8 @@ const REACH_FACTOR := 1.6
 ## Land a town founds per founding district it is given (the founding
 ## district count sets the town's size; districts are smaller than that).
 const KM2_PER_DISTRICT := 1.1
+## The player's town founds this much more land than others of its count.
+const START_TOWN_SCALE := 1.25
 ## Blocks in the town's first and second park.
 const PARK_BLOCKS := [2, 3]
 
@@ -58,7 +60,7 @@ static func found(region, city_id: int) -> Array:
 	var count: int = int(city.get("initial_neighborhood_count", 1))
 	if count <= 0:
 		return []
-	var target_km2: float = float(count) * KM2_PER_DISTRICT
+	var target_km2: float = float(count) * KM2_PER_DISTRICT * (START_TOWN_SCALE if city_id == region.start_city_id else 1.0)
 	var frame: Dictionary = _choose_frame(region, city_id, target_km2)
 	if frame.is_empty():
 		region.generation_errors.append("No dry land to found %s on." % city.name)

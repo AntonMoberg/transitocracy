@@ -243,6 +243,7 @@ static func generate(n,terrain=null,masks:Array=[],shares:Dictionary={},densitie
 			# block's apartment building at its end).
 			var parcel_spec:=spec if int(parcel.get("level_up",0))==0 else template(zone,level+int(parcel.level_up),character)
 			if parcel.get("garage",false): parcel_spec=garage_spec(spec,hash(parcel.polygon))
+			elif parcel.get("big_box",false): parcel_spec={"type":"Big-box store","floors":2,"days":30,"level":spec.level}
 			var capacity:=capacity_for(zone,parcel_spec,area)
 			var homes:int=capacity.x
 			var jobs:int=capacity.y

@@ -50,8 +50,14 @@ var thread: Thread
 var lots: Dictionary = {} # neighborhood id -> MultiMeshInstance3D
 ## neighborhood id -> {"home": MultiMeshInstance3D, "work": ...}: cars in lots
 var off_street: Dictionary = {}
-## neighborhood id -> cars present on each hour (0..24) beyond its own at midnight
+## neighborhood id -> {"in": visitors' cars there, "away": its residents' cars
+## elsewhere, each on the hour (0..24)}. Counted between each pair of
+## districts, so workers driving in are not cancelled by residents driving
+## out.
 var moved: Dictionary = {}
+## neighborhood id -> per other district, cars from there here less cars from
+## here there, so far today.
+var pair_net: Dictionary = {}
 var moved_key := 0
 var moved_hour := -1 # the next hour to add up; -1 done
 var parked: Dictionary = {} # neighborhood id -> cars there now, garages included
@@ -290,6 +296,7 @@ func update(region, state, camera_distance: float) -> void:
 	if key != moved_key:
 		moved_key = key
 		moved = {}
+		pair_net = {}
 		moved_hour = 0
 	while moved_hour >= 0:
 		_add_hour(state.hourly_demand[moved_hour], moved_hour)
@@ -302,11 +309,12 @@ func update(region, state, camera_distance: float) -> void:
 	var whole: int = clampi(floori(hour), 0, 23)
 	var shadows: int = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if camera_distance < SHADOWS_WITHIN_M else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	for id in moved:
-		var changes: PackedFloat32Array = moved[id]
+		var series: Dictionary = moved[id]
 		var own: float = region.neighborhoods[id].population * CARS_PER_PERSON
-		parked[id] = maxf(0.0, own + lerpf(changes[whole], changes[whole + 1], clampf(hour - whole, 0.0, 1.0)))
-		var residents: float = minf(parked[id], own)
-		var visitors: float = maxf(0.0, parked[id] - own)
+		var share: float = clampf(hour - whole, 0.0, 1.0)
+		var residents: float = maxf(0.0, own - lerpf(series.away[whole], series.away[whole + 1], share))
+		var visitors: float = maxf(0.0, lerpf(series["in"][whole], series["in"][whole + 1], share))
+		parked[id] = residents + visitors
 		# Lots first: workers and shoppers in shops' and offices' lots,
 		# residents behind their flats (their cars, not the kerb's share).
 		var pools: Dictionary = off_street.get(id, {})
@@ -334,16 +342,27 @@ static func _park(pool: MultiMeshInstance3D, cars: int, shadows: int) -> int:
 func _add_hour(demand: Array, hour: int) -> void:
 	for id in _districts_shown():
 		if not moved.has(id):
-			moved[id] = PackedFloat32Array([0.0])
-		var net := 0.0
-		if id < demand.size():
-			for cars in demand[id]:
-				net -= cars
-			for row in demand:
-				net += row[id]
-		var changes: PackedFloat32Array = moved[id]
-		changes.append(changes[hour] + net)
-		moved[id] = changes
+			moved[id] = {"in": PackedFloat32Array([0.0]), "away": PackedFloat32Array([0.0])}
+			pair_net[id] = PackedFloat32Array()
+			pair_net[id].resize(demand.size())
+		var nets: PackedFloat32Array = pair_net[id]
+		if nets.size() < demand.size():
+			nets.resize(demand.size())
+		var arrived := 0.0
+		var away := 0.0
+		for other in range(demand.size()):
+			if other == id or id >= demand.size():
+				continue
+			nets[other] += float(demand[other][id]) - float(demand[id][other])
+			arrived += maxf(0.0, nets[other])
+			away += maxf(0.0, -nets[other])
+		pair_net[id] = nets
+		# Packed arrays are copied out of a dictionary: put them back.
+		var arrivals: PackedFloat32Array = moved[id]["in"]
+		var aways: PackedFloat32Array = moved[id]["away"]
+		arrivals.append(arrived)
+		aways.append(away)
+		moved[id] = {"in": arrivals, "away": aways}
 
 
 ## Districts with kerbside bays or parking lots.

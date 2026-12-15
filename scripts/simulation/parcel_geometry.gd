@@ -40,6 +40,11 @@ static func parcels(block: Dictionary, zone: String, density: int, character: St
 		var local := Vector2(offset.dot(axis), offset.dot(normal))
 		bounds = Rect2(local, Vector2.ZERO) if index == 0 else bounds.expand(local)
 	var profile: String = Character.LARGE_PLOT if zone == "Industry" else character
+	# Offices on a small block stand on ordinary lots, back to back, a strip
+	# of parking in front; on a big block, in the middle of a large lot.
+	var big_block: bool = bounds.size.x * bounds.size.y >= BIG_LOT_BLOCK_KM2
+	if profile == Character.LARGE_PLOT and zone == "Office" and not big_block:
+		profile = Character.GARDEN
 	var rng := RandomNumberGenerator.new()
 	rng.seed = int(block["seed"])
 	var margins: Vector3 = Character.margins_km(profile, density, zone)
@@ -87,10 +92,22 @@ static func parcels(block: Dictionary, zone: String, density: int, character: St
 	# buildings to a block, each its own height.
 	if perimeter and zone != "Residential":
 		lot_width = PERIMETER_LOT_KM
+	# A big-box store takes the whole block.
+	var big_box: bool = fabric == BIG_BOX_FABRIC
+	if big_box:
+		lot_width = bounds.size.x
 	var lot_seed: int = int(block["seed"]) if detached or perimeter else -1
 	for lot_spec in lot_rects(bounds, profile, lot_width, lot_seed, end_styles, (SOLID_END_KM if solid else PERIMETER_END_KM) if perimeter else -1.0, PERIMETER_WIDTH_SHARES if perimeter else LOT_WIDTH_SHARES):
 		var rect: Rect2 = lot_spec[0]
 		var facing: int = lot_spec[1]
+		# A lot as deep as the block fronts the wider of its two streets
+		# (a store's parking faces the arterial).
+		if profile == Character.LARGE_PLOT and facing == 0 and rect.size.y >= bounds.size.y - 0.001:
+			var middle_x: float = rect.get_center().x
+			var low_street: float = _front_street_km(block, outline, origin + axis * middle_x + normal * bounds.position.y)
+			var high_street: float = _front_street_km(block, outline, origin + axis * middle_x + normal * bounds.end.y)
+			if high_street > low_street + 0.0005:
+				facing = 1
 		var end_style: String = "" if facing < 2 or end_styles.is_empty() else String(end_styles[facing - 2])
 		var front: Vector2 = _lot_to_block(rect, facing, Vector2((rect.size.x if facing < 2 else rect.size.y) * 0.5, 0.0))
 		var front_point: Vector2 = origin + axis * front.x + normal * front.y
@@ -130,6 +147,23 @@ static func parcels(block: Dictionary, zone: String, density: int, character: St
 			# Across the block's end, buildings fill their lots, wall to
 			# wall with the long rows' end houses: no back yards there.
 			footprint = Rect2(Vector2(0.0, footprint.position.y), Vector2(width, deep - footprint.position.y))
+		elif parking == PARKING_FRONT and profile == Character.LARGE_PLOT and (big_box or big_block):
+			# A big store toward the back of its block, parking across its
+			# front and down its sides; an office park's building in the
+			# middle of a large lot, parking all round it.
+			front_km = maxf(.0015, reserve + HOUSE_STEP_KM)
+			var room: float = deep - front_km - FRONT_PARKING_REAR_KM
+			var depth: float = minf(rng.randf_range(.026, .036) if big_box else rng.randf_range(.018, .026), room * (0.55 if big_box else 0.45))
+			var span: float = width * (rng.randf_range(0.55, 0.75) if big_box else rng.randf_range(0.35, 0.55))
+			var x: float = (width - span) * (rng.randf_range(0.3, 0.7) if big_box else rng.randf_range(0.45, 0.55))
+			var y: float = deep - FRONT_PARKING_REAR_KM - depth if big_box else front_km + (room - depth) * rng.randf_range(0.45, 0.6)
+			footprint = Rect2(Vector2(x, y), Vector2(span, depth))
+			parking_rects.append(Rect2(Vector2(.001, front_km), Vector2(width - .002, y - .002 - front_km)))
+			if not big_box and deep - footprint.end.y - .002 >= .008:
+				parking_rects.append(Rect2(Vector2(.001, footprint.end.y + .002), Vector2(width - .002, deep - footprint.end.y - .003)))
+			for side_rect in [Rect2(Vector2(.001, y - .002), Vector2(x - .003, depth + .004)), Rect2(Vector2(footprint.end.x + .002, y - .002), Vector2(width - footprint.end.x - .003, depth + .004))]:
+				if side_rect.size.x >= .008:
+					parking_rects.append(side_rect)
 		elif parking == PARKING_FRONT:
 			# Offices and stores out of the centre: parking between the
 			# street and the building, as much as the lot leaves.
@@ -202,6 +236,8 @@ static func parcels(block: Dictionary, zone: String, density: int, character: St
 			entry["parking"] = paved
 			# Stalls run along the street the lot fronts.
 			entry["parking_axis"] = axis if facing < 2 else normal
+		if big_box:
+			entry["big_box"] = true
 		if end_style == END_FLATS:
 			entry["level_up"] = 1
 		# Now and then a dense lot is a parking garage.
@@ -213,12 +249,17 @@ static func parcels(block: Dictionary, zone: String, density: int, character: St
 	return result
 
 
+## The fabric of whole-block stores (UrbanFabric.BIG_BOX).
+const BIG_BOX_FABRIC := "Big box"
 ## The fabric whose blocks are built solid (UrbanFabric.DOWNTOWN).
 const DOWNTOWN_FABRIC := "Downtown"
 ## Depth of the buildings across a perimeter block's ends: a core block's
 ## (its courtyard between them) and a solid downtown block's.
 const PERIMETER_END_KM := 0.020
 const SOLID_END_KM := 0.026
+## A block at least this big (km², behind its kerbs) gives an office park
+## large lots, its buildings in the middle; a smaller one garden lots.
+const BIG_LOT_BLOCK_KM2 := 0.0075
 ## The yard behind an office park's building.
 const FRONT_PARKING_REAR_KM := 0.003
 ## Lot width of offices and shops in a perimeter block.
@@ -243,7 +284,12 @@ const PARKING_FRONT := "front"
 ## drawn from the seed); houses and downtown towers on the street or in
 ## garages.
 static func _parking_style(block: Dictionary, zone: String, density: int, profile: String, perimeter: bool, solid: bool) -> String:
-	if solid or zone in ["Residential", "Industry"] and density < 2:
+	if solid:
+		return PARKING_NONE
+	# Works keep a yard for staff and lorries.
+	if zone == "Industry":
+		return PARKING_REAR
+	if zone == "Residential" and density < 2:
 		return PARKING_NONE
 	var roll: float = float(posmod(hash([int(block.get("seed", 0)), "parking"]), 1000)) / 1000.0
 	if perimeter:
