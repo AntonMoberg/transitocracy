@@ -115,6 +115,11 @@ func _ride(rider: Dictionary, delta: float) -> bool:
 							layer.car_decided[id] = 0 # another way out
 	elif on_curve and not track.target.bikes.is_empty():
 		ahead = minf(ahead, track.length + layer.car_s[track.target.bikes[-1]] - SPACING_M)
+	var held = track if not on_curve else track.target
+	if held.zone_owner >= 0 and layer.fleet.zone_of(held) != null and not layer.fleet.ahead_of_owner(held, s - (track.length if on_curve else 0.0)):
+		var from: float = held.zone.x - 1.6 + (track.length if on_curve else 0.0)
+		if s < from + 1.0:
+			ahead = minf(ahead, from)
 	var wanted: float = rider.speed
 	if ahead < INF:
 		wanted = minf(wanted, sqrt(2.0 * BRAKING * 0.7 * maxf(0.0, ahead - s)))
@@ -223,6 +228,8 @@ func _add() -> void:
 	var way: int = starts[mini(at, starts.size() - 1)][0]
 	var track = layer.lanes.way_tracks[way][-1]
 	var s: float = rng.randf() * maxf(1.0, track.length - 15.0)
+	if layer.zoned(track, s):
+		return
 	var place := 0
 	while place < track.bikes.size() and layer.car_s[track.bikes[place]] > s:
 		place += 1

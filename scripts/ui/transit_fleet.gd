@@ -23,6 +23,9 @@ const LAYOVER_SECONDS := 6.0
 const PATIENCE_SECONDS := 5.0 # then cars in the way of one setting off make room
 const FIRST_HOUR := 5.0 # lines run from here for their service hours
 const HEIGHT := 0.16
+const ZONE_SIDE_M := 2.5 # a car's middle this near the drawn tram's: in the way
+const ZONE_PAD_M := 1.5 # along the lane: where it crosses over at a slant, its corners reach further
+const TIP_REACH_M := 1000.0 * (TransitNetwork.TERMINUS_SINGLE_KM + TransitNetwork.CROSSOVER_KM) + 5.0
 
 enum {GO, TURN, FADE}
 
@@ -40,6 +43,7 @@ class Step:
 	var b := 0.0
 	var rail_from := 0.0 # the same places along the drawn rails
 	var rail_to := 0.0
+	var zones: Array = [] # [other lane, Vector2 stretch, rail place]: drawn over it until its front is past that place
 
 
 class Plan:
@@ -65,6 +69,7 @@ class Ride:
 	var waited := 0.0
 	var trail: Array = [] # the lanes and curves it came from, latest first
 	var retired := false
+	var claimed: Array = [] # lanes whose zone it holds
 
 
 var layer # TrafficLayer
@@ -246,7 +251,166 @@ func make_plan(line: Dictionary, origin_km: Vector2) -> Plan:
 					step.rail_to = maxf(step.rail_from, rail.length - CAR_FRONT)
 			plan.steps.append(step)
 			last = step
+	if not plan.rails.is_empty():
+		for index in range(plan.steps.size()):
+			_find_zones(plan, index)
 	return plan
+
+
+## The stretches of other lanes a tram is drawn across by a terminus, while on a
+## step (and the curve after it), where its rails cross over to the platform's
+## track: its whole body, along the rails, as place() puts it. (Elsewhere the
+## rails keep to its lane but for a metre or two in corners.)
+func _find_zones(plan: Plan, index: int) -> void:
+	var lanes = layer.lanes
+	var count: int = plan.steps.size()
+	var step: Step = plan.steps[index]
+	if step.ending != TURN and plan.steps[posmod(index - 1, count)].ending != TURN:
+		return
+	var rail: Dictionary = plan.rails[step.run]
+	var next: Step = plan.steps[(index + 1) % count]
+	var first: float = step.rail_from
+	var last: float = step.rail_to
+	if step.ending == GO and next.run == step.run:
+		last = next.rail_from + (rail.length if next.rail_from < step.rail_to - 1.0 and rail.closed else 0.0)
+	if rail.closed and first < plan.length:
+		first += rail.length
+		last += rail.length if last < plan.length else 0.0
+	# Its lanes: this one, and those it drives on from or into without turning
+	# back (where its tail or front is, as the cars behind it know).
+	var before: Step = plan.steps[posmod(index - 1, count)]
+	var own: Array = [step.track]
+	if step.ending == GO:
+		own.append_array([lanes.curve(step.track, next.track), next.track])
+	if before.ending == GO:
+		own.append_array([lanes.curve(before.track, step.track), before.track])
+	var others: Array = []
+	for offset in [-1, 0, 1]:
+		var other: Step = plan.steps[posmod(index + offset, count)]
+		for way in [other.track.way, other.track.way ^ 1]:
+			for track in lanes.way_tracks[way]:
+				if not others.has(track):
+					others.append(track)
+		# The junctions at either end too: a tip may reach into one.
+		for node in [lanes.way_from[other.track.way], lanes.way_to[other.track.way]]:
+			for curve in lanes.node_curves[node]:
+				if not others.has(curve):
+					others.append(curve)
+	others = others.filter(func(track) -> bool: return not own.has(track))
+	own = own.filter(func(track) -> bool: return track != null)
+	var found: Dictionary = {}
+	var at: float = first - plan.length + CAR_FRONT
+	while at <= last + CAR_FRONT:
+		var point: Vector2 = Routes.sample(rail.points, at).point
+		at += 1.0
+		if at - 1.0 > TIP_REACH_M and at - 1.0 < rail.length - TIP_REACH_M:
+			continue
+		var off := INF
+		for track in own:
+			off = minf(off, point.distance_to(Routes.sample(track.points, Routes.project(track.points, point)).point))
+		if off < 0.8:
+			continue # where it is driving
+		for track in others:
+			var s: float = Routes.project(track.points, point)
+			if s > 0.0 and s < track.length and point.distance_to(Routes.sample(track.points, s).point) < ZONE_SIDE_M:
+				var span: Vector3 = found.get(track, Vector3(s, s, 0.0))
+				# Its tail is clear of it when its front is a length further on.
+				found[track] = Vector3(minf(span.x, s), maxf(span.y, s), at - 1.0 + plan.length - CAR_FRONT + ZONE_PAD_M)
+	for track in found:
+		step.zones.append([track, Vector2(found[track].x - ZONE_PAD_M, found[track].y + ZONE_PAD_M), found[track].z])
+
+
+## Where on its rails a tram's front is, on a step's lane at `s`, as place().
+static func _front_rail(plan: Plan, step: Step, s: float) -> float:
+	var at: float = lerpf(step.rail_from, step.rail_to, clampf((s - step.from) / maxf(0.1, step.to - step.from), 0.0, 1.0))
+	if plan.rails[step.run].closed and at < plan.length:
+		at += plan.rails[step.run].length
+	return at
+
+
+## Lets go of the stretches of this step its tail has left.
+func _shed(ride: Ride, s: float) -> void:
+	var step: Step = ride.plan.steps[ride.step]
+	if step.zones.is_empty() or ride.claimed.is_empty():
+		return
+	var at: float = _front_rail(ride.plan, step, s)
+	var needed: Dictionary = {}
+	for zone in zones_for(ride.plan, ride.step):
+		if zone[2] >= at or not step.zones.has(zone):
+			needed[zone[0]] = true
+	for track in ride.claimed.duplicate():
+		if not needed.has(track):
+			if track.zone_owner == ride.number:
+				track.zone_owner = -1
+			ride.claimed.erase(track)
+
+
+## The stretches a tram needs on a step: by a turn-back, those on the way back
+## too, so cars do not queue behind it where it will swing out.
+func zones_for(plan: Plan, step_id: int) -> Array:
+	var step: Step = plan.steps[step_id]
+	if step.ending != TURN:
+		return step.zones
+	return step.zones + plan.steps[(step_id + 1) % plan.steps.size()].zones
+
+
+## Whether a tram may go on into a step: the stretches it will be drawn across
+## are its own, or are clear and now made so. `insist`: cars standing there
+## leave.
+func claim(ride: Ride, step_id: int, insist: bool = false) -> bool:
+	var zones: Array = zones_for(ride.plan, step_id)
+	var clear := true
+	for zone in zones:
+		var track = zone[0]
+		if zone_of(track) != null and track.zone_owner != ride.number:
+			return false
+		if track.zone_owner != ride.number and not layer.clear_for(track, zone[1], ride.id, insist):
+			clear = false
+	if not clear:
+		return false
+	for zone in zones:
+		var track = zone[0]
+		if track.zone_owner == ride.number:
+			track.zone = Vector2(minf(track.zone.x, zone[1].x), maxf(track.zone.y, zone[1].y))
+		else:
+			track.zone_owner = ride.number
+			track.zone = zone[1]
+			ride.claimed.append(track)
+	return true
+
+
+## Lets go of the stretches it no longer needs: all but those of `keep_step`.
+func release(ride: Ride, keep_step: int = -1) -> void:
+	var keep: Dictionary = {}
+	if keep_step >= 0:
+		for zone in zones_for(ride.plan, keep_step):
+			keep[zone[0]] = zone[1] if not keep.has(zone[0]) else Vector2(minf(keep[zone[0]].x, zone[1].x), maxf(keep[zone[0]].y, zone[1].y))
+	for track in ride.claimed.duplicate():
+		if track.zone_owner != ride.number:
+			ride.claimed.erase(track)
+		elif keep.has(track):
+			track.zone = keep[track]
+		else:
+			track.zone_owner = -1
+			ride.claimed.erase(track)
+
+
+## Whether a place on a lane is ahead of the tram that holds a stretch of it,
+## in that lane: cars there drive on (where else could they go?).
+func ahead_of_owner(track, s: float) -> bool:
+	var ride: Ride = rides.get(track.zone_owner)
+	return ride != null and ride.id >= 0 and layer.car_track[ride.id] == track and s > layer.car_s[ride.id]
+
+
+## The stretch of a lane a tram holds; null if none.
+func zone_of(track):
+	if track.zone_owner < 0:
+		return null
+	var ride: Ride = rides.get(track.zone_owner)
+	if ride == null or ride.id < 0 or not ride.claimed.has(track):
+		track.zone_owner = -1
+		return null
+	return track.zone
 
 
 ## Whether a run sets off from the end of an open line.
@@ -368,7 +532,7 @@ func set_off(delta: float, first: bool = false) -> void:
 			# Another bus stands there: further back.
 			s = maxf(step.from, s - 15.0)
 			clear = _room(ride, step, s, true, first)
-		if clear:
+		if clear and claim(ride, ride.step, ride.waited > PATIENCE_SECONDS):
 			_enter(ride, step, s)
 
 
@@ -409,6 +573,7 @@ func _take_off(ride: Ride) -> void:
 	var step: Step = ride.plan.steps[ride.step]
 	var track = layer.car_track[ride.id]
 	ride.place = layer.car_s[ride.id] if track == step.track else step.to
+	release(ride)
 	layer.remove_ride(track, ride.id)
 	ride.id = -1
 	ride.until = -1.0
@@ -425,6 +590,7 @@ func recall() -> void:
 ## back); INF if none; -INF: it is gone from this lane.
 func hold(ride: Ride, s: float, speed: float) -> float:
 	var step: Step = ride.plan.steps[ride.step]
+	_shed(ride, s)
 	while ride.stop < step.stops.size():
 		var stop: float = step.stops[ride.stop]
 		if ride.until < 0.0 and speed < 0.4 and stop - s < 0.7:
@@ -447,10 +613,11 @@ func hold(ride: Ride, s: float, speed: float) -> float:
 	var next_id: int = (ride.step + 1) % ride.plan.steps.size()
 	var next: Step = ride.plan.steps[next_id]
 	ride.waited += 0.02
-	if not _room(ride, next, next.from, ride.waited > 1.0):
+	if not _room(ride, next, next.from, ride.waited > 1.0) or not claim(ride, next_id, ride.waited > 1.0):
 		return s
 	layer.remove_ride(step.track, ride.id)
 	ride.step = next_id
+	release(ride, next_id)
 	ride.stop = 0
 	_enter(ride, next, next.from)
 	layer.car_size[ride.id] = 1.0
@@ -474,10 +641,12 @@ func moved(ride: Ride, from, over: float) -> void:
 		ride.step = (ride.step + 1) % ride.plan.steps.size()
 		ride.stop = 0
 		ride.until = -1.0
+		release(ride, ride.step)
 
 
 ## Faded out: at the end of the line, or for good.
 func gone(ride: Ride) -> void:
+	release(ride)
 	ride.id = -1
 	ride.trail = []
 	if ride.retired:

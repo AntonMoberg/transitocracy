@@ -144,6 +144,7 @@ func _check_drive(layer, lanes, due: float) -> void:
 	var rolled := 0
 	var met := 0
 	var overlaps := 0
+	var touches: Dictionary = {} # car and vehicle -> tenths of a second, and how
 	var shown := 0
 	var standing: Dictionary = {}
 	var longest := 0.0
@@ -193,6 +194,8 @@ func _check_drive(layer, lanes, due: float) -> void:
 				var ahead: int = track.cars[index - 1]
 				if layer.car_ride[ahead] >= 0 and layer.car_size[ahead] > 0.95 and layer.car_size[track.cars[index]] > 0.95 and layer.car_leaving[track.cars[index]] == 0 and layer.car_s[ahead] - layer.car_tail[ahead] - 1.5 < layer.car_s[track.cars[index]]:
 					overlaps += 1
+		if step % 2 == 0:
+			_touching(layer, touches)
 		for node in range(lanes.node_curves.size()):
 			var driven: Array = lanes.node_curves[node].filter(func(curve) -> bool: return not curve.cars.is_empty() or fleet.tail_on(curve) > 0.5)
 			for a in range(driven.size()):
@@ -200,6 +203,13 @@ func _check_drive(layer, lanes, due: float) -> void:
 					if lanes.node_control[node] != Junctions.NONE and not driven[a].ramp and not driven[b].ramp and driven[a].source != driven[b].source and lanes.conflict(driven[a], driven[b]):
 						met += 1
 	spent.sort()
+	var touched := 0
+	var kinds: Dictionary = {}
+	for value in touches.values():
+		touched += value[0]
+		kinds[value[1]] = kinds.get(value[1], 0) + value[0]
+	print("Cars touching a bus or tram: %d pairs, %.1f s in all; %s" % [touches.size(), touched * 0.2, kinds])
+	_check(touched * 0.2 < 8.0, "cars keep clear of buses and trams (all but a corner now and then)")
 	var idle: Array = fleet.rides.values().filter(func(ride) -> bool: return rounds.get(ride.number, 0) < 5)
 	print("%d vehicles run, %.1f on the street on average, %d halts in 15 min (%.0f by the timetable), longest stand %.0f s; jumps %d %s, red lights run %d, stops rolled %d, crossing paths %d, overlaps %d; %d hardly moved %s; frame median %.2f ms, p95 %.2f ms with %d cars" % [wanted, shown / 9000.0, halts, due, longest, jumps.size(), jumps.slice(0, 6), ran, rolled, met, overlaps, idle.size(), idle.map(func(ride) -> Array: return [ride.plan.line_id, ride.step, ride.id]), spent[4500] / 1000.0, spent[8550] / 1000.0, layer.count])
 	_check(shown / 9000.0 > wanted * 0.8, "the line's vehicles are on the street")
@@ -209,6 +219,48 @@ func _check_drive(layer, lanes, due: float) -> void:
 	_check(met == 0, "their tails clear a junction before others cross")
 	_check(overlaps == 0, "nobody drives into them")
 	_check(idle.is_empty(), "none is stuck")
+
+
+## Cars whose bodies overlap a bus's or tram's, as drawn; why, by where each was.
+func _touching(layer, touches: Dictionary) -> void:
+	var fleet = layer.fleet
+	var cars: Array = []
+	for track in layer.active:
+		for id in track.cars:
+			if layer.car_ride[id] < 0 and layer.car_size[id] > 0.95:
+				var at: Dictionary = Routes.sample(track.points, clampf(layer.car_s[id], 0.0, track.length))
+				cars.append([id, at.point, at.direction, track])
+	for ride in fleet.rides.values():
+		if ride.id < 0 or layer.car_size[ride.id] < 0.95:
+			continue
+		var sections: int = fleet.TRAM_SECTIONS if ride.plan.tram else 1
+		var each: float = ride.plan.length / sections
+		for index in range(sections):
+			var front: Vector2 = fleet.place(ride, each * index)
+			var rear: Vector2 = fleet.place(ride, each * (index + 1))
+			var middle: Vector2 = (front + rear) * 0.5
+			var along: Vector2 = (front - rear).normalized()
+			for car in cars:
+				if car[1].distance_to(middle) > each:
+					continue
+				if _overlap(middle, along, Vector2(each * 0.5, fleet.HALF_WIDTH), car[1], car[2], Vector2(2.05, 0.8)):
+					var key := "%d:%d" % [car[0], ride.number]
+					var track = car[3]
+					var own = layer.car_track[ride.id]
+					var kind: String = "%s %s, car %s %s" % ["tram" if ride.plan.tram else "bus", "turning" if own.target != null else ("turning back" if ride.plan.steps[ride.step].ending != fleet.GO else "in lane"), "turning" if track.target != null else "in lane", "moving" if layer.car_speed[car[0]] > 0.3 else "standing"]
+					var entry: Array = touches.get(key, [0, kind])
+					entry[0] += 1
+					touches[key] = entry
+
+
+static func _overlap(a: Vector2, a_along: Vector2, a_half: Vector2, b: Vector2, b_along: Vector2, b_half: Vector2) -> bool:
+	var axes: Array = [a_along, Vector2(-a_along.y, a_along.x), b_along, Vector2(-b_along.y, b_along.x)]
+	for axis in axes:
+		var reach_a: float = a_half.x * absf(a_along.dot(axis)) + a_half.y * absf(a_along.cross(axis))
+		var reach_b: float = b_half.x * absf(b_along.dot(axis)) + b_half.y * absf(b_along.cross(axis))
+		if absf((b - a).dot(axis)) > reach_a + reach_b:
+			return false
+	return true
 
 
 func _check(ok: bool, message: String) -> void:

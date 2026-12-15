@@ -33,6 +33,7 @@ const SHOW_WITHIN_M := 3000.0 # camera distance; cars are specks beyond
 const SPACING_M := 7.0 # centre to centre in a standing queue
 const CAR_FRONT := 2.8 # from a car's middle to the line it waits at (TrafficLanes.CAR_FRONT_M)
 const START_M := 10.0 # trips start this far into a street, past its crosswalk
+const ZONE_M := 2.6 # a car's middle stays this far out of a stretch a tram holds
 const CLOSE_M := 4.8 # ... from the rear of the one ahead to the next one's centre
 const GAP_SECONDS := 5.0 # room a car wants in the traffic it gives way to...
 const SHORT_GAP_SECONDS := 2.5 # ... and what it makes do with after half a minute
@@ -586,7 +587,7 @@ func _place(way: int, standing: bool) -> void:
 		while at < track.cars.size() and car_s[track.cars[at]] > s - SPACING_M:
 			s = car_s[track.cars[at]] - room(track.cars[at])
 			at += 1
-		if s >= 0.0:
+		if s >= 0.0 and not zoned(track, s):
 			_new_car(track, s, 0.0, at)
 		return
 	for _try in range(4):
@@ -594,6 +595,8 @@ func _place(way: int, standing: bool) -> void:
 		var at := 0
 		while at < track.cars.size() and car_s[track.cars[at]] > s:
 			at += 1
+		if zoned(track, s):
+			continue
 		if (at == 0 or car_s[track.cars[at - 1]] - s > room(track.cars[at - 1])) and (at == track.cars.size() or s - car_s[track.cars[at]] > SPACING_M):
 			_new_car(track, s, lanes.way_speed[way] * 0.9, at)
 			return
@@ -616,7 +619,7 @@ func _start_trips(delta: float) -> void:
 				var tracks: Array = lanes.way_tracks[way]
 				var track = tracks[rng.randi() % tracks.size()]
 				var s: float = minf(START_M, track.length * 0.3)
-				if track.cars.is_empty() or car_s[track.cars[-1]] > s + room(track.cars[-1]):
+				if (track.cars.is_empty() or car_s[track.cars[-1]] > s + room(track.cars[-1])) and not zoned(track, s):
 					_new_car(track, s, 1.0, track.cars.size())
 			break
 
@@ -755,6 +758,10 @@ func _drive(delta: float) -> void:
 					var line: float = maxf(0.0, track.length - lanes.way_stop[track.way])
 					if s < line + 0.3 and line - s < 40.0 and line + 0.3 - s >= speed * speed / (2.0 * BRAKING):
 						ahead = minf(ahead, maxf(s, line))
+			if car_ride[id] != track.zone_owner and track.zone_owner >= 0 and s < track.zone.x and fleet.zone_of(track) != null and not fleet.ahead_of_owner(track, s):
+				ahead = minf(ahead, track.zone.x - ZONE_M)
+			elif on_curve and track.target.zone_owner >= 0 and car_ride[id] != track.target.zone_owner and fleet.zone_of(track.target) != null:
+				ahead = minf(ahead, track.length + track.target.zone.x - ZONE_M)
 			ahead = minf(ahead, hold)
 			if ride != null and car_leaving[id] == 1:
 				ahead = minf(ahead, s)
@@ -877,6 +884,10 @@ func _may_enter(id: int, track, next, left: float) -> int:
 					return WAIT
 			elif _rank(car_track[waiting].way) >= 0 and lanes.conflict(car_next[waiting], next):
 				return WAIT
+	if target.zone_owner >= 0 and car_ride[id] != target.zone_owner and fleet.zone_of(target) != null and target.zone.x < ZONE_M + room(id):
+		return WAIT # a tram is drawn across the start of that lane
+	if next.zone_owner >= 0 and car_ride[id] != next.zone_owner and fleet.zone_of(next) != null:
+		return WAIT # ... or across the junction
 	if people.visible and (people.blocks(next, left < car_speed[id] * car_speed[id] / (2.0 * BRAKING) - 0.5) or bikes.blocks(id, track, next, rank)):
 		return WAIT
 	for curve in lanes.node_curves[node]:
@@ -917,7 +928,56 @@ func _may_enter(id: int, track, next, left: float) -> int:
 				if away / maxf(speed, 4.0) < gap:
 					return WAIT
 				break
+	if car_ride[id] >= 0:
+		var ride = fleet.rides[car_ride[id]]
+		if not fleet.claim(ride, (ride.step + 1) % ride.plan.steps.size(), car_wait[id] > LET_IN_SECONDS):
+			return WAIT
 	return GO
+
+
+## Whether no car, bus or cyclist but `except` is on a stretch of a lane or
+## curve, or comes onto it before it can stop. `insist`: cars standing on it
+## leave (they fade out).
+func clear_for(track, zone: Vector2, except: int, insist: bool) -> bool:
+	var feeding: Array = [[track, 0.0]]
+	if track.target != null:
+		# A curve: nobody on it, nor told to take it.
+		for id in track.source.cars.slice(0, 1):
+			if car_go[id] == 1 and car_next[id] == track and id != except:
+				return false
+	else:
+		for curve in lanes.node_curves[lanes.way_from[track.way]]:
+			if curve.target == track:
+				feeding.append([curve, curve.length])
+				# Near the start: none may be left standing in the junction.
+				if zone.x < ZONE_M + 12.0:
+					if not curve.cars.is_empty():
+						return false
+					for id in curve.source.cars.slice(0, 1):
+						if car_go[id] == 1 and car_next[id] == curve:
+							return false
+	var clear := true
+	for entry in feeding:
+		for id in Array(entry[0].cars) + Array(entry[0].bikes):
+			if id == except:
+				continue
+			var s: float = car_s[id] - entry[1]
+			var front: float = s + (2.2 if car_track[id] != null else 1.0)
+			var rear: float = s - (car_tail[id] if car_ride[id] >= 0 else (2.2 if car_track[id] != null else 1.0))
+			if front > zone.x - 0.5 and rear < zone.y + 0.5:
+				if insist and car_ride[id] < 0 and car_track[id] != null and car_speed[id] < 0.5:
+					car_leaving[id] = 1
+				clear = false
+				continue
+			var speed: float = car_speed[id]
+			if s < zone.x and zone.x - ZONE_M - s < speed * speed / (2.0 * COMFORT_BRAKING) + speed * 0.3:
+				clear = false
+	return clear
+
+
+## Whether a new car at `s` would stand in a stretch a tram holds.
+func zoned(track, s: float) -> bool:
+	return track.zone_owner >= 0 and s > track.zone.x - ZONE_M - 5.0 and s < track.zone.y + ZONE_M + 5.0 and fleet.zone_of(track) != null
 
 
 ## Whether the others at a junction are letting a bus or tram in that is not `id`.

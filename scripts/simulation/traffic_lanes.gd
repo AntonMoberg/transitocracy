@@ -60,6 +60,11 @@ class Track:
 	## it had driven by then), whose tail may still be here.
 	var tail := -1
 	var tail_odo := 0.0
+	## A stretch a tram is drawn across though it is not its lane (by a
+	## terminus, where its rails cross over): the TransitFleet ride's number
+	## that holds it, and from where to where (car places).
+	var zone_owner := -1
+	var zone := Vector2.ZERO
 
 	func set_points(value: PackedVector2Array) -> void:
 		points = value
