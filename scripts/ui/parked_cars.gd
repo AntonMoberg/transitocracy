@@ -6,6 +6,10 @@ extends Node3D
 ## park off the street, workers and shoppers at the kerb while it has room; cars
 ## in garages and yards are not drawn.
 ##
+## Parking lots (ParkingLots) take cars off the street: workers and
+## shoppers park in a district's shop and office lots before the kerb, and
+## the lots behind flats hold their residents' cars, emptying in the day.
+##
 ## Where a bus or tram cuts a corner nobody parks, and the kerb is red.
 ##
 ## One MultiMesh per neighborhood holds all its bays in a fixed random order;
@@ -13,6 +17,7 @@ extends Node3D
 
 const TrafficLayer = preload("res://scripts/ui/traffic_layer.gd")
 const TransitFleet = preload("res://scripts/ui/transit_fleet.gd")
+const ParkingLots = preload("res://scripts/ui/parking_lots.gd")
 const TransitNetwork = preload("res://scripts/simulation/transit_network.gd")
 const Section = preload("res://scripts/simulation/street_cross_section.gd")
 
@@ -21,6 +26,12 @@ const Section = preload("res://scripts/simulation/street_cross_section.gd")
 const CARS_PER_PERSON := 0.85
 ## Residents' cars left on the street; the rest have a driveway or garage.
 const KERB_SHARE := 0.35
+## Share of a flats' lot's stalls taken while all its residents are home.
+const HOME_LOT_FILL := 0.9
+## Share of visiting cars that look for a stall in a lot before the kerb.
+const LOT_SHARE := 0.8
+## Height of a parking lot's surface (m).
+const LOT_HEIGHT := 0.08
 ## Bays further than this from any building stay empty (parks, open country).
 const BUILDING_CELL_KM := 0.04
 const BUS_CLEAR_KM := 0.0095 # a bus bay takes the stalls it covers
@@ -37,6 +48,8 @@ var no_parking: Array = [] # bays kept clear for turning vehicles (km, as the ba
 var check_at := 0
 var thread: Thread
 var lots: Dictionary = {} # neighborhood id -> MultiMeshInstance3D
+## neighborhood id -> {"home": MultiMeshInstance3D, "work": ...}: cars in lots
+var off_street: Dictionary = {}
 ## neighborhood id -> cars present on each hour (0..24) beyond its own at midnight
 var moved: Dictionary = {}
 var moved_key := 0
@@ -75,7 +88,23 @@ func sync(region, city_id: int, source: Dictionary, origin_km: Vector2, ways: Ar
 		return
 	streets_key = key
 	thread = Thread.new()
-	thread.start(_lay_out.bind(source.parking_bays, _districts(region, city_id), _buildings(region, city_id), _stops(region, city_id), origin_km, ways), Thread.PRIORITY_LOW)
+	thread.start(_lay_out.bind(source.parking_bays, _districts(region, city_id), _buildings(region, city_id), _stops(region, city_id), origin_km, ways, _lot_stalls(region, city_id)), Thread.PRIORITY_LOW)
+
+
+## The stalls of each district's parking lots: {id: {"home": [[centre km,
+## direction]], "work": [...]}}.
+static func _lot_stalls(region, city_id: int) -> Dictionary:
+	var result: Dictionary = {}
+	for id in region.cities[city_id]["neighborhood_ids"]:
+		var neighborhood = region.neighborhoods[id]
+		if neighborhood.street_layout == null:
+			continue
+		var stalls: Dictionary = {"home": [], "work": []}
+		for parking in ParkingLots.for_neighborhood(neighborhood):
+			stalls["home" if parking.home else "work"].append_array(parking.stalls)
+		if not stalls.home.is_empty() or not stalls.work.is_empty():
+			result[id] = stalls
+	return result
 
 
 static func _districts(region, city_id: int) -> Array:
@@ -120,7 +149,7 @@ static func _stops(region, city_id: int) -> Array:
 
 
 ## Worker: every usable bay by neighborhood, as MultiMesh buffers.
-static func _lay_out(bays: Array, districts: Array, buildings: Dictionary, stops: Array, origin_km: Vector2, ways: Array) -> Dictionary:
+static func _lay_out(bays: Array, districts: Array, buildings: Dictionary, stops: Array, origin_km: Vector2, ways: Array, lot_stalls: Dictionary = {}) -> Dictionary:
 	var cleared: Array = []
 	var sweeps: Dictionary = {} # cell -> pieces
 	for piece in TransitFleet.corners(ways, CORNER_MARGIN_M):
@@ -166,30 +195,42 @@ static func _lay_out(bays: Array, districts: Array, buildings: Dictionary, stops
 				home = district[0]
 		if home >= 0:
 			by_district[home].append(bay)
-	var result: Dictionary = {"cleared": cleared}
+	var result: Dictionary = {"cleared": cleared, "off_street": {}}
 	for id in by_district:
-		var rng := RandomNumberGenerator.new()
-		var own: Array = by_district[id]
-		# Put them in an order of their own: new streets leave it alone.
-		own = own.map(func(bay: Vector4) -> Array: return [_scramble(roundi(bay.x * 1000.0), roundi(bay.y * 1000.0)), bay])
-		own.sort_custom(func(a: Array, b: Array) -> bool: return a[0] < b[0])
-		var buffer := PackedFloat32Array()
-		buffer.resize(own.size() * 16)
-		var bounds := AABB()
-		for index in range(own.size()):
-			var bay: Vector4 = own[index][1]
-			rng.seed = own[index][0]
-			var along := Vector2(bay.z, bay.w).rotated(rng.randf_range(-0.04, 0.04))
-			var at: Vector2 = (Vector2(bay.x, bay.y) - origin_km) * 1000.0 + along * rng.randf_range(-0.5, 0.5)
-			var color: Color = TrafficLayer.COLORS[rng.randi() % TrafficLayer.COLORS.size()]
-			var place := Vector3(at.x, 0.0, at.y)
-			bounds = AABB(place, Vector3.ZERO) if index == 0 else bounds.expand(place)
-			var values: Array = [along.x, 0.0, -along.y, at.x, 0.0, 1.0, 0.0, TrafficLayer.ROAD_HEIGHT, along.y, 0.0, along.x, at.y, color.r, color.g, color.b, 1.0]
-			for value in range(16):
-				buffer[index * 16 + value] = values[value]
+		var own: Array = by_district[id].map(func(bay: Vector4) -> Array: return [Vector2(bay.x, bay.y), Vector2(bay.z, bay.w)])
 		if not own.is_empty():
-			result[id] = {"count": own.size(), "buffer": buffer, "bounds": bounds.grow(4.0)}
+			result[id] = _cars(own, origin_km, TrafficLayer.ROAD_HEIGHT, 0.5)
+	for id in lot_stalls:
+		var pools: Dictionary = {}
+		for kind in ["home", "work"]:
+			if not lot_stalls[id][kind].is_empty():
+				pools[kind] = _cars(lot_stalls[id][kind], origin_km, LOT_HEIGHT, 0.25)
+		result.off_street[id] = pools
 	return result
+
+
+## A car for each place ([centre km, direction]) as MultiMesh buffers, in an
+## order of their own (new streets and lots leave it alone): showing the
+## first so many parks that many.
+static func _cars(places: Array, origin_km: Vector2, height: float, slack_m: float) -> Dictionary:
+	var rng := RandomNumberGenerator.new()
+	var own: Array = places.map(func(place: Array) -> Array: return [_scramble(roundi(place[0].x * 1000.0), roundi(place[0].y * 1000.0)), place])
+	own.sort_custom(func(a: Array, b: Array) -> bool: return a[0] < b[0])
+	var buffer := PackedFloat32Array()
+	buffer.resize(own.size() * 16)
+	var bounds := AABB()
+	for index in range(own.size()):
+		var place: Array = own[index][1]
+		rng.seed = own[index][0]
+		var along: Vector2 = Vector2(place[1]).rotated(rng.randf_range(-0.04, 0.04))
+		var at: Vector2 = (Vector2(place[0]) - origin_km) * 1000.0 + along * rng.randf_range(-slack_m, slack_m)
+		var color: Color = TrafficLayer.COLORS[rng.randi() % TrafficLayer.COLORS.size()]
+		var spot := Vector3(at.x, 0.0, at.y)
+		bounds = AABB(spot, Vector3.ZERO) if index == 0 else bounds.expand(spot)
+		var values: Array = [along.x, 0.0, -along.y, at.x, 0.0, 1.0, 0.0, height, along.y, 0.0, along.x, at.y, color.r, color.g, color.b, 1.0]
+		for value in range(16):
+			buffer[index * 16 + value] = values[value]
+	return {"count": own.size(), "buffer": buffer, "bounds": bounds.grow(4.0)}
 
 
 static func _rectangle(at: Vector2, along: Vector2, half: Vector2) -> PackedVector2Array:
@@ -210,28 +251,42 @@ func _show(laid_out: Dictionary) -> void:
 	for lot in lots.values():
 		lot.queue_free()
 	lots.clear()
+	for pools in off_street.values():
+		for pool in pools.values():
+			pool.queue_free()
+	off_street.clear()
 	var mesh: ArrayMesh = TrafficLayer.car_mesh()
 	no_parking = laid_out.cleared
 	laid_out.erase("cleared")
+	var lot_pools: Dictionary = laid_out.get("off_street", {})
+	laid_out.erase("off_street")
 	for id in laid_out:
-		var lot := MultiMeshInstance3D.new()
-		lot.multimesh = MultiMesh.new()
-		lot.multimesh.transform_format = MultiMesh.TRANSFORM_3D
-		lot.multimesh.use_colors = true
-		lot.multimesh.mesh = mesh
-		lot.multimesh.instance_count = laid_out[id].count
-		lot.multimesh.buffer = laid_out[id].buffer
-		lot.multimesh.visible_instance_count = 0
-		lot.custom_aabb = laid_out[id].bounds
-		add_child(lot)
-		lots[id] = lot
+		lots[id] = _instance(laid_out[id], mesh)
+	for id in lot_pools:
+		off_street[id] = {}
+		for kind in lot_pools[id]:
+			off_street[id][kind] = _instance(lot_pools[id][kind], mesh)
+
+
+func _instance(cars: Dictionary, mesh: ArrayMesh) -> MultiMeshInstance3D:
+	var lot := MultiMeshInstance3D.new()
+	lot.multimesh = MultiMesh.new()
+	lot.multimesh.transform_format = MultiMesh.TRANSFORM_3D
+	lot.multimesh.use_colors = true
+	lot.multimesh.mesh = mesh
+	lot.multimesh.instance_count = cars.count
+	lot.multimesh.buffer = cars.buffer
+	lot.multimesh.visible_instance_count = 0
+	lot.custom_aabb = cars.bounds
+	add_child(lot)
+	return lot
 
 
 ## Park as many cars as each neighborhood has at this time of day.
 func update(region, state, camera_distance: float) -> void:
-	if state == null or lots.is_empty() or state.hourly_demand.size() < 24:
+	if state == null or lots.is_empty() and off_street.is_empty() or state.hourly_demand.size() < 24:
 		return
-	var key: int = hash([state.get_instance_id(), state.day_key, state.hourly_demand[0].size(), lots.keys()])
+	var key: int = hash([state.get_instance_id(), state.day_key, state.hourly_demand[0].size(), lots.keys(), off_street.keys()])
 	if key != moved_key:
 		moved_key = key
 		moved = {}
@@ -245,23 +300,39 @@ func update(region, state, camera_distance: float) -> void:
 		return
 	var hour: float = float(state.unix_seconds - state.day_key * 86400) / 3600.0
 	var whole: int = clampi(floori(hour), 0, 23)
-	for id in lots:
+	var shadows: int = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if camera_distance < SHADOWS_WITHIN_M else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	for id in moved:
 		var changes: PackedFloat32Array = moved[id]
 		var own: float = region.neighborhoods[id].population * CARS_PER_PERSON
 		parked[id] = maxf(0.0, own + lerpf(changes[whole], changes[whole + 1], clampf(hour - whole, 0.0, 1.0)))
-		kerb[id] = minf(parked[id], own) * KERB_SHARE + maxf(0.0, parked[id] - own)
-		var lot: MultiMeshInstance3D = lots[id]
-		var shown: int = mini(lot.multimesh.instance_count, roundi(kerb[id]))
-		if lot.multimesh.visible_instance_count != shown:
-			lot.multimesh.visible_instance_count = shown
-		var shadows: int = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if camera_distance < SHADOWS_WITHIN_M else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		if lot.cast_shadow != shadows:
-			lot.cast_shadow = shadows
+		var residents: float = minf(parked[id], own)
+		var visitors: float = maxf(0.0, parked[id] - own)
+		# Lots first: workers and shoppers in shops' and offices' lots,
+		# residents behind their flats (their cars, not the kerb's share).
+		var pools: Dictionary = off_street.get(id, {})
+		var in_lots := 0
+		if pools.has("work"):
+			in_lots = _park(pools.work, roundi(visitors * LOT_SHARE), shadows)
+		if pools.has("home"):
+			_park(pools.home, roundi(pools.home.multimesh.instance_count * HOME_LOT_FILL * residents / maxf(own, 1.0)), shadows)
+		kerb[id] = residents * KERB_SHARE + visitors - in_lots
+		if lots.has(id):
+			_park(lots[id], roundi(kerb[id]), shadows)
+
+
+## Shows up to `cars` of a pool's cars; returns how many found room.
+static func _park(pool: MultiMeshInstance3D, cars: int, shadows: int) -> int:
+	var shown: int = clampi(cars, 0, pool.multimesh.instance_count)
+	if pool.multimesh.visible_instance_count != shown:
+		pool.multimesh.visible_instance_count = shown
+	if pool.cast_shadow != shadows:
+		pool.cast_shadow = shadows
+	return shown
 
 
 ## Cars arriving less cars leaving, added up from midnight.
 func _add_hour(demand: Array, hour: int) -> void:
-	for id in lots:
+	for id in _districts_shown():
 		if not moved.has(id):
 			moved[id] = PackedFloat32Array([0.0])
 		var net := 0.0
@@ -275,6 +346,16 @@ func _add_hour(demand: Array, hour: int) -> void:
 		moved[id] = changes
 
 
+## Districts with kerbside bays or parking lots.
+func _districts_shown() -> Array:
+	var ids: Array = lots.keys()
+	for id in off_street:
+		if not lots.has(id):
+			ids.append(id)
+	return ids
+
+
+## Cars shown at the kerb.
 func shown_total() -> int:
 	var result := 0
 	for lot in lots.values():

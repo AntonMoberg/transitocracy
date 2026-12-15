@@ -24,11 +24,12 @@ const ROWS := "Row houses"
 const SUBURBAN := "Suburban"
 const SHOPS := "Shops"
 const INDUSTRY := "Industry"
+const OFFICE_PARK := "Office park"
 
 ## Densest first: the order the intensity bands and densification step
 ## through (shops and industry stand apart).
 const LADDER := [SUBURBAN, ROWS, APARTMENTS, CORE, DOWNTOWN]
-const ORDER := [DOWNTOWN, CORE, MAIN_STREET, APARTMENTS, ROWS, SUBURBAN, SHOPS, INDUSTRY]
+const ORDER := [DOWNTOWN, CORE, MAIN_STREET, APARTMENTS, ROWS, SUBURBAN, SHOPS, OFFICE_PARK, INDUSTRY]
 
 ## zones: [zone, share %] drawn per block from its seed; level: the level new
 ## lots start at per zone; max: the highest level densification reaches when
@@ -49,6 +50,8 @@ const FABRICS := {
 		"blurb": "Detached houses with gardens"},
 	SHOPS: {"zones": [["Commercial", 100]], "level": {"Commercial": 1}, "max": 2, "density": 1, "character": Character.FINE_GRAIN,
 		"blurb": "Shop rows"},
+	OFFICE_PARK: {"zones": [["Office", 70], ["Commercial", 30]], "level": {"Office": 1, "Commercial": 1}, "max": 1, "density": 1, "character": Character.GARDEN,
+		"blurb": "Low offices and big stores with parking in front"},
 	INDUSTRY: {"zones": [["Industry", 100]], "level": {"Industry": 0}, "max": 1, "density": 0, "character": Character.LARGE_PLOT,
 		"blurb": "Works and warehouses"},
 }
@@ -70,6 +73,12 @@ const FRONTAGE_KM := 0.05
 ## ... and within this share of the town's radius of its centre.
 const MAIN_STREET_REACH := 0.55
 const MAIN_STREET_BAND := Vector2(0.50, 0.87)
+## Office parks: on suburban land within this reach of an arterial, past
+## this share of the town's radius, where a second noise field is above
+## OFFICE_PARK_NOISE (so they come in clusters).
+const OFFICE_PARK_REACH_KM := 0.12
+const OFFICE_PARK_FROM := 0.45
+const OFFICE_PARK_NOISE := 0.66
 ## Noise: the cell size of the smooth field and its strength.
 const NOISE_KM := 0.55
 const NOISE := 0.09
@@ -135,6 +144,9 @@ static func block_plan(block: Dictionary) -> Dictionary:
 
 ## The level a block's buildings may densify to: a chosen fabric caps it.
 static func level_cap(block: Dictionary) -> int:
+	# Office parks stay low: their parking is their front yard.
+	if block.get("fabric", "") == OFFICE_PARK:
+		return int(spec(OFFICE_PARK).max)
 	if block.get("fabric_auto", true) or not block.has("fabric"):
 		return 99
 	return int(spec(block.fabric).max)
@@ -290,6 +302,8 @@ static func auto_fabric(ctx: Dictionary, point: Vector2) -> String:
 			fabric = band[1]
 			break
 	fabric = _capped(fabric, ctx.top)
+	if fabric in [SUBURBAN, ROWS] and ctx.top != MAIN_STREET and distance >= OFFICE_PARK_FROM and arterial_distance(ctx, point) <= OFFICE_PARK_REACH_KM and smooth_noise(point, int(ctx.seed) + 7717) >= OFFICE_PARK_NOISE:
+		return OFFICE_PARK
 	if value >= MAIN_STREET_BAND.x and value < MAIN_STREET_BAND.y and distance < MAIN_STREET_REACH and fabric != DOWNTOWN and fabric != CORE and arterial_distance(ctx, point) <= FRONTAGE_KM:
 		return MAIN_STREET
 	return fabric
@@ -324,7 +338,7 @@ static func _lattice(cell: Vector2i, seed_value: int) -> float:
 ## Map colours for the district tool, one per fabric.
 const COLORS := {
 	DOWNTOWN: Color("4a5f8c"), CORE: Color("8a6bb0"), MAIN_STREET: Color("d4894a"), APARTMENTS: Color("c86f78"),
-	ROWS: Color("d9b46c"), SUBURBAN: Color("8cbf7c"), SHOPS: Color("e3b23c"), INDUSTRY: Color("8d8f9e"),
+	ROWS: Color("d9b46c"), SUBURBAN: Color("8cbf7c"), SHOPS: Color("e3b23c"), OFFICE_PARK: Color("6f73a8"), INDUSTRY: Color("8d8f9e"),
 }
 
 

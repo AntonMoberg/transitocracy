@@ -5,7 +5,8 @@ extends SceneTree
 ## user://town_<seed>[_<city>].png. close=KM also saves a KM-wide close-up
 ## of each town's first park (or centre, at=X,Y km, or near=X,Y km from the
 ## town's centre along its grid) as user://town_<seed>_close.png;
-## with tilt, also the same view in 3D as user://town_<seed>_<city>_3d.png.
+## with tilt, also the same view in 3D as user://town_<seed>_<city>_3d.png
+## (and with hour=H,..., at those hours as ..._3d_<HH>.png).
 ## zoning also saves the town with the Zoning panel open and a district
 ## ghost under the cursor as user://town_<seed>_zoning.png, and the park fill
 ## over a gap as user://town_<seed>_fill.png.
@@ -27,6 +28,7 @@ func _run() -> void:
 	var tilt := false
 	var near := Vector2.INF # km from the town's centre, along its grid
 	var zoning := false
+	var hours: Array = [] # hour=H[,H...]: the 3D view at these hours too
 	for argument in OS.get_cmdline_user_args():
 		if argument.begins_with("seed="):
 			seed_value = int(argument.substr(5))
@@ -40,6 +42,8 @@ func _run() -> void:
 			near = Vector2(float(parts[0]), float(parts[1]))
 		elif argument == "tilt":
 			tilt = true
+		elif argument.begins_with("hour="):
+			hours = Array(argument.substr(5).split(",")).map(func(text: String) -> int: return int(text))
 		elif argument == "zoning":
 			zoning = true
 		elif argument.begins_with("close="):
@@ -164,6 +168,15 @@ func _run() -> void:
 				var tilt_path := "user://town_%d_%d_3d.png" % [seed_value, city_id]
 				root.get_texture().get_image().save_png(tilt_path)
 				print("SHOT 3d %s" % ProjectSettings.globalize_path(tilt_path))
+				for hour in hours:
+					var state = main.traffic_state
+					state.unix_seconds = state.day_key * 86400 + int(hour) * 3600
+					for frame in range(60):
+						await process_frame
+					await RenderingServer.frame_post_draw
+					var hour_path := "user://town_%d_%d_3d_%02d.png" % [seed_value, city_id, int(hour)]
+					root.get_texture().get_image().save_png(hour_path)
+					print("SHOT 3d %02d:00 %s" % [int(hour), ProjectSettings.globalize_path(hour_path)])
 				main.set_3d_view(false)
 	quit(0)
 
