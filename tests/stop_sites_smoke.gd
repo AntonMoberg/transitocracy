@@ -152,8 +152,9 @@ func _run() -> void:
 			_check(not ParkedCars.in_zones([zone], StopSites.at(site, 80.0, float(site.kerb_m) - Section.PARKING_M * 0.5)), "bays further along stay")
 	_check(zones.size() == expected, "every site on a street with parking clears its kerb (%d)" % zones.size())
 
-	# A stop clicked across the street from one of its own, a little along,
-	# mirrors it: the same place, facing the other way.
+	# A stop clicked across the street from one of its own, a few metres
+	# along, mirrors it: the same place, facing the other way; further along
+	# it stays where clicked (stops staggered on purpose).
 	var mirrored := 0
 	for point in LineSmoke.stop_points_across(region, city_id, 4):
 		var first: Dictionary = TransitTool.line_up(region, TransitNetwork.BUS, TransitNetwork.snap_stop(region, point, city_id, TransitNetwork.BUS))
@@ -162,13 +163,17 @@ func _run() -> void:
 		var placed: Dictionary = TransitNetwork.add_stop(region, TransitNetwork.BUS, first)
 		var heading := Vector2.from_angle(float(placed.heading))
 		var across: Vector2 = -heading.orthogonal() * -float(placed.side) # towards the far side
-		var click: Vector2 = placed.point + heading * 0.012 + across * 0.004
+		var click: Vector2 = placed.point + heading * 0.005 + across * 0.004
 		var opposite: Dictionary = TransitNetwork.snap_stop(region, click, city_id, TransitNetwork.BUS)
 		if opposite.is_empty() or TransitNetwork.travel_vector(opposite).dot(TransitNetwork.travel_vector(placed)) >= 0.0:
 			continue
 		var fitted: Dictionary = TransitTool.line_up(region, TransitNetwork.BUS, opposite)
 		_check(not fitted.is_empty() and fitted.point.distance_to(placed.point) < 0.0001, "a stop placed across from another mirrors it (%.1f m apart)" % (fitted.point.distance_to(placed.point) * 1000.0 if not fitted.is_empty() else -1.0))
 		_check(not fitted.is_empty() and TransitNetwork.travel_vector(fitted).dot(TransitNetwork.travel_vector(placed)) < -0.9, "and serves the other direction")
+		var staggered: Dictionary = TransitNetwork.snap_stop(region, placed.point + heading * 0.015 + across * 0.004, city_id, TransitNetwork.BUS)
+		if not staggered.is_empty():
+			var kept: Dictionary = TransitTool.line_up(region, TransitNetwork.BUS, staggered)
+			_check(kept.is_empty() or kept.point.distance_to(placed.point) > 0.010, "15 m along it stays staggered")
 		mirrored += 1
 	_check(mirrored > 0, "stops across the street were tried (%d)" % mirrored)
 

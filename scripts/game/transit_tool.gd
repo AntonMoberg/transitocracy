@@ -323,7 +323,8 @@ func _placeable(side: Array) -> Dictionary:
 	if snapped.is_empty():
 		plan_error = "Place %s on %s in a city." % [_stop_word(true), "an arterial or collector" if mode == TransitNetwork.TRAM else "a street"]
 		return {}
-	var fitted: Dictionary = line_up(host.region, mode, snapped)
+	# Shift: exactly where clicked (fit_stop still keeps it off junctions).
+	var fitted: Dictionary = fit_stop(host.region, mode, snapped) if _free() else line_up(host.region, mode, snapped)
 	if fitted.is_empty():
 		plan_error = platform_fit(host.region, mode, snapped)
 		return {}
@@ -385,6 +386,11 @@ static func line_up(region, stop_mode: String, snapped: Dictionary) -> Dictionar
 		if platform_fit(region, stop_mode, moved).is_empty():
 			return moved
 	return fit_stop(region, stop_mode, snapped)
+
+
+## Shift held: a new stop goes where clicked, not onto a stop beside it.
+static func _free() -> bool:
+	return Input.is_key_pressed(KEY_SHIFT)
 
 
 static func _kind_word(kind: String) -> String:
@@ -722,7 +728,7 @@ func hover(world: Vector2, ghost: bool = true) -> void:
 		# stop there.
 		# Beside a stop of the other mode it goes on that one's platform, and
 		# across from one of its own it mirrors it.
-		var other: Dictionary = StopSites.partner(host.region, mode, side[0])
+		var other: Dictionary = {} if _free() else StopSites.partner(host.region, mode, side[0])
 		at = side[0].point if other.is_empty() else other.point
 		travel = side[1]
 		target = at
@@ -926,7 +932,7 @@ func _refresh_controls() -> void:
 	if not plan_error.is_empty():
 		hint_label.text = plan_error
 	elif task == STOPS:
-		hint_label.text = "Click %s to place %s ($%s each)%s; click a stop to select it. %d placed." % ["an arterial or collector" if mode == TransitNetwork.TRAM else "a street", _stop_word(true), _count(TransitNetwork.stop_cost(mode, construction)), "" if mode == TransitNetwork.METRO else " on the side you click (traffic keeps right; give a loop a stop on each side where it comes back the same way)", placed]
+		hint_label.text = "Click %s to place %s ($%s each)%s; click a stop to select it. %d placed." % ["an arterial or collector" if mode == TransitNetwork.TRAM else "a street", _stop_word(true), _count(TransitNetwork.stop_cost(mode, construction)), "" if mode == TransitNetwork.METRO else " on the side you click (traffic keeps right; give a loop a stop on each side where it comes back the same way; hold Shift to place it exactly there, not opposite a stop just across)", placed]
 	elif task == LINE and editing_line_id >= 0:
 		hint_label.text = "Editing %s: drag a stop to move it, drag the line to add a stop, right-click a stop to take it out. Enter saves; Escape leaves it as it was." % TransitNetwork.find_line(host.region, editing_line_id).get("name", "the line")
 	elif task == LINE:

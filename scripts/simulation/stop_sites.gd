@@ -42,10 +42,12 @@ const LANE_TAPER_M := 20.0
 ## into the parking lane and the kerb stays where it is.
 const ISLAND_M := Section.PARKING_M
 ## A bus stop this close to a tram stop's site on the same side shares it (m);
-## a new stop this close to one of the other mode, or to one of its own across
-## the street, is placed on it (SNAP_M).
+## a new stop this close to one of the other mode is placed on it (SNAP_M),
+## and one this close to one of its own across the street mirrors it
+## (MIRROR_M: only near-misses, so stops can still be staggered on purpose).
 const SHARE_M := 16.0
 const SNAP_M := 30.0
+const MIRROR_M := 8.0
 ## A stop's street is looked for this close to the stop (km).
 const LINK_REACH_KM := 0.004
 ## The inner lane's outer edge, from the centre line (m).
@@ -221,8 +223,8 @@ static func lane_jogs(region, city_id: int) -> Array:
 ## The stop a new stop of `mode` at `snapped` lines up with, the nearest
 ## within SNAP_M on the same street and its line: one of the other platform
 ## mode (bus <-> tram), on either side, whose platform a bus shares; or one
-## of its own mode across the street (its vehicles going the other way), so
-## the pair mirror each other. {} if none.
+## of its own mode across the street (its vehicles going the other way)
+## within MIRROR_M, so the pair mirror each other. {} if none.
 static func partner(region, mode: String, snapped: Dictionary) -> Dictionary:
 	if not PLATFORM_M.has(mode) or snapped.is_empty():
 		return {}
@@ -234,7 +236,9 @@ static func partner(region, mode: String, snapped: Dictionary) -> Dictionary:
 	for stop in region.transit_stops:
 		if int(stop.city_id) != int(snapped.city_id) or String(stop.get("road_class", Roads.LOCAL)) != String(snapped.get("road_class", Roads.LOCAL)):
 			continue
+		var reach: float = SNAP_M
 		if String(stop.mode) == mode:
+			reach = MIRROR_M
 			var stop_travel: Vector2 = Vector2.from_angle(float(stop.get("heading", 0.0))) * signf(float(stop.get("side", 1)))
 			if stop_travel.dot(travel) >= 0.0:
 				continue # the same side: too close, not a mirror
@@ -242,7 +246,7 @@ static func partner(region, mode: String, snapped: Dictionary) -> Dictionary:
 			continue
 		var away: Vector2 = (stop.point - snapped.point) * 1000.0
 		var parallel: float = absf(Vector2.from_angle(float(stop.get("heading", 0.0))).dot(heading))
-		if parallel > 0.95 and absf(away.cross(heading)) < 1.0 and away.length() < best_m:
+		if parallel > 0.95 and absf(away.cross(heading)) < 1.0 and away.length() < minf(best_m, reach):
 			best_m = away.length()
 			best = stop
 	return best
