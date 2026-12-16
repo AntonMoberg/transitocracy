@@ -158,6 +158,11 @@ var ortho_size_m := 1000.0
 var dragging := false
 var rotating := false
 var pressed_at := Vector2.ZERO
+## A tool that may take a left-drag instead of the view panning (as
+## RegionMap.grab_target).
+var grab_target: Object = null
+var grabbing := false
+var right_at := Vector2.ZERO
 var moved := false
 
 
@@ -427,18 +432,37 @@ func _gui_input(event: InputEvent) -> void:
 						point_clicked.emit(world_at(button.position), true)
 						dragging = false
 						moved = true
+					else:
+						grabbing = grab_target != null and grab_target.grab(world_at(button.position))
 				else:
+					if grabbing:
+						grabbing = false
+						if moved:
+							grab_target.drop(world_at(button.position))
+							dragging = false
+							accept_event()
+							return
+						grab_target.let_go()
 					if dragging and not moved:
 						point_clicked.emit(world_at(button.position), false)
 					dragging = false
 				accept_event()
 			MOUSE_BUTTON_RIGHT, MOUSE_BUTTON_MIDDLE:
 				rotating = button.pressed
+				if button.button_index == MOUSE_BUTTON_RIGHT:
+					if button.pressed:
+						right_at = button.position
+					elif button.position.distance_to(right_at) <= 4.0 and grab_target != null:
+						grab_target.secondary(world_at(button.position))
 				accept_event()
 	elif event is InputEventMouseMotion:
 		var motion := event as InputEventMouseMotion
 		if rotating:
 			rotate_by(-motion.relative.x * 0.006)
+		elif grabbing:
+			if moved or motion.position.distance_to(pressed_at) > 4.0:
+				moved = true
+				grab_target.drag(world_at(motion.position))
 		elif dragging:
 			if moved or motion.position.distance_to(pressed_at) > 4.0:
 				moved = true
@@ -502,7 +526,7 @@ func _process(delta: float) -> void:
 		check_timer = 0.5
 		_refresh_content(false)
 	var step: int = roundi(log(distance / 2000.0) / log(2.0))
-	var key: int = hash([host.region.transit_revision, host.region.transit_lines.size(), host.region.road_geometry_revision, city_id, step, map != null and map.transit_drawing and map.transit_task == "line"])
+	var key: int = hash([host.region.transit_revision, host.region.transit_lines.size(), host.region.road_geometry_revision, city_id, step, map != null and map.transit_drawing and map.transit_task == "line", map.transit_editing_line if map != null else -1])
 	if key != transit_key:
 		line_scale_step = step
 		transit_key = key
@@ -953,7 +977,9 @@ func _build_transit(region) -> Node3D:
 		var color := Color(String(line.color))
 		if drafting:
 			color = color.lerp(DIMMED_LINE, 0.45)
-		_add_line(node, line, color, 1.2, drafting)
+		# A line being reshaped is drawn as the draft.
+		if not drafting or int(line.id) != map.transit_editing_line:
+			_add_line(node, line, color, 1.2, drafting)
 		if line.mode == TransitNetwork.TRAM:
 			_add_rails(node, line)
 	var stops := Batch.new()
@@ -961,9 +987,11 @@ func _build_transit(region) -> Node3D:
 		if int(stop.city_id) == city_id and stop.mode == TransitNetwork.METRO:
 			_add_stop(stops, stop, colors.get(int(stop.id), STOP_GREY), headings.get(int(stop.id), float(stop.heading)), int(stop.get("side", 1)))
 	# Bus and tram stops as part of the street (StopSites): a line running
-	# both ways stops on the far side too.
+	# both ways stops on the far side too; a bus stop sharing a tram's
+	# platform has nothing of its own.
 	for site in StopSites.for_city(region, city_id):
-		_add_site(stops, site, colors.get(int(site.stop_id), STOP_GREY))
+		if not site.has("shared"):
+			_add_site(stops, site, colors.get(int(site.stop_id), STOP_GREY))
 	_add_mesh(node, stops, "buildings", true)
 	return node
 

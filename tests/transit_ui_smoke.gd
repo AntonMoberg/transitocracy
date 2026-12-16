@@ -112,9 +112,63 @@ func _run() -> void:
 	_check(tool.points.is_empty() and levels.level() == "City", "Backspace takes back a stop instead of leaving the city")
 	_press_key(KEY_ESCAPE)
 	_check(not tool.drawing, "Escape cancels drawing")
+
+	# A built line is reshaped: drag its route to add a stop, drag a stop to
+	# move it, right-click one to take it out, then save (and undo).
+	_check(main.city_view.grab_target == tool and main.map_view.grab_target == tool, "the views hand drags to the line tool")
+	_check(not tool.grab(points[0]), "nothing is grabbed while not drawing")
+	tool.start()
+	for index in range(3):
+		main.map_view.transit_point_added.emit(points[index])
+	_press_key(KEY_ENTER)
+	await _settle()
+	tool.cancel()
+	var edited: Dictionary = region.transit_lines[region.transit_lines.size() - 1]
+	var edited_id: int = int(edited.id)
+	var original_stops: Array = edited.stop_ids.duplicate()
+	var line_count: int = region.transit_lines.size()
+	tool.edit_line(edited_id)
+	_check(tool.drawing and tool.editing_line_id == edited_id and tool.stop_ids == original_stops and tool.build_button.text == "Save line", "Edit makes a built line the draft")
+	_check(main.map_view.transit_editing_line == edited_id, "the map draws the draft in its place")
+	_check(tool.strip.visible and tool.strip.stops.size() == 3, "the strip shows the line's stops in order")
+	var offsets: PackedFloat32Array = tool.planned.stop_offsets_km
+	var on_leg: Vector2 = _path_point(tool.planned.path_points, (offsets[0] + offsets[1]) * 0.5)
+	_check(tool.grab(on_leg) and tool.grab_kind == "insert" and tool.grab_index == 0, "pressing on the route grabs its leg")
+	tool.drag(on_leg)
+	_check(main.map_view.transit_ghost_path.size() >= 2, "dragging shows the way through the new stop")
+	tool.drop(on_leg)
+	_check(tool.stop_ids.size() == 4 and tool.stop_ids[0] == original_stops[0] and tool.stop_ids[2] == original_stops[1], "dropping adds a stop on that leg (%s)" % tool.plan_error)
+	_check(main.map_view.transit_ghost_path.is_empty() and tool.grab_kind.is_empty(), "the drag ends with the drop")
+	var moved_to: int = TransitNetwork.stop_near(region, points[3], 0.02, TransitNetwork.BUS)
+	var last_marker: Vector2 = TransitNetwork.stop_marker(TransitNetwork.find_stop(region, int(tool.stop_ids[3])), tool._px_km())
+	_check(tool.grab(last_marker) and tool.grab_kind == "stop" and tool.grab_index == 3, "pressing on a stop of the line grabs it")
+	tool.drop(points[3])
+	_check(moved_to >= 0 and int(tool.stop_ids[3]) == moved_to, "dropping it on another stop moves it there (%s)" % tool.plan_error)
+	tool.secondary(TransitNetwork.stop_marker(TransitNetwork.find_stop(region, int(tool.stop_ids[1])), tool._px_km()))
+	_check(tool.stop_ids.size() == 3 and tool.strip.stops.size() == 3, "a right click takes a stop out of the line")
+	var undo_before: int = main.undo_stack.entries.size()
+	_press_key(KEY_ENTER)
+	await _settle()
+	var saved: Dictionary = TransitNetwork.find_line(region, edited_id)
+	_check(region.transit_lines.size() == line_count and not saved.is_empty() and int(saved.stop_ids[2]) == moved_to and String(saved.name) == String(edited.name), "Enter saves the line in place, keeping its name")
+	_check(not tool.drawing and tool.editing_line_id < 0, "saving ends the edit")
+	_check(main.undo_stack.entries.size() > undo_before, "the change can be undone")
+	main._undo()
+	await _settle()
+	_check(TransitNetwork.find_line(region, edited_id).stop_ids == original_stops, "undo puts the line back as it was")
 	if failures == 0:
 		print("Transit UI smoke checks passed.")
 	quit(1 if failures > 0 else 0)
+
+
+static func _path_point(path: PackedVector2Array, station: float) -> Vector2:
+	var along := 0.0
+	for index in range(1, path.size()):
+		var step: float = path[index - 1].distance_to(path[index])
+		if along + step >= station:
+			return path[index - 1].lerp(path[index], (station - along) / maxf(step, 0.000001))
+		along += step
+	return path[path.size() - 1]
 
 
 func _press_key(keycode: Key) -> void:

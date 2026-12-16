@@ -5,12 +5,15 @@ extends Node3D
 ## who is behind them at a stop. They know their way (TransitRoutes) and halt at
 ## every stop of their line.
 ##
-## Buses drive in the kerb lane, trams in the middle one, drawn on their rails. At
+## Buses drive in the kerb lane, trams in the middle one, drawn on their rails;
+## a bus stopping at a tram's island (StopSites.shared_islands) keeps to the
+## tram's lane along that street. At
 ## the end of a line, or where it turns back, a bus disappears for a moment and
 ## comes back on the other side; a tram just drives off the other way.
 
 const TransitNetwork = preload("res://scripts/simulation/transit_network.gd")
 const Routes = preload("res://scripts/simulation/transit_routes.gd")
+const StopSites = preload("res://scripts/simulation/stop_sites.gd")
 
 const CAR_FRONT := 2.2 # from the place a car is at to its front, as for a car
 const BUS_LENGTH := 12.0
@@ -78,6 +81,7 @@ var rides: Dictionary = {} # number -> Ride
 var next_number := 0
 var sync_key := 0
 var known_paths: Array = []
+var islands: Array = [] # [point (m around the origin), travel unit]: where buses halt at a tram's island
 var buses := MultiMeshInstance3D.new()
 var trams := MultiMeshInstance3D.new()
 
@@ -108,11 +112,12 @@ func sync(region, city_id: int, origin_km: Vector2, hour: float) -> void:
 	if key == sync_key:
 		return
 	sync_key = key
+	islands = StopSites.shared_islands(region, city_id).map(func(entry: Array) -> Array: return [(entry[0] - origin_km) * 1000.0, entry[1]])
 	var kept: Dictionary = {}
 	for entry in running:
 		var line: Dictionary = entry[0]
 		var line_id: int = int(line.id)
-		var plan_key: int = hash([layer.lanes.get_instance_id(), line.mode, line.path_points, line.stop_offsets_km, line.loop, line.color])
+		var plan_key: int = hash([layer.lanes.get_instance_id(), line.mode, line.path_points, line.stop_offsets_km, line.loop, line.color, islands])
 		var old: Plan = plans.get(line_id)
 		var plan: Plan = old if old != null and old.key == plan_key else make_plan(line, origin_km)
 		if plan == null:
@@ -214,7 +219,7 @@ func make_plan(line: Dictionary, origin_km: Vector2) -> Plan:
 			var part: Dictionary = parts[index]
 			var step := Step.new()
 			var tracks: Array = lanes.way_tracks[part.way]
-			step.track = tracks[0] if plan.tram else tracks[-1]
+			step.track = tracks[0] if plan.tram or _halts_at_island(run, part, index == parts.size() - 1, parts[0].from) else tracks[-1]
 			step.run = run_id
 			step.a = part.from
 			step.b = part.to
@@ -255,6 +260,21 @@ func make_plan(line: Dictionary, origin_km: Vector2) -> Plan:
 		for index in range(plan.steps.size()):
 			_find_zones(plan, index)
 	return plan
+
+
+## Whether a bus halts at a tram's island on this part of its run (islands).
+func _halts_at_island(run: Dictionary, part: Dictionary, last: bool, first_from: float) -> bool:
+	if islands.is_empty():
+		return false
+	for stop in run.stops:
+		var station: float = stop[0] if stop[0] >= first_from or not run.closed else stop[0] + run.length
+		if station < part.from or (station >= part.to and not (last and station <= part.to + 1.0)):
+			continue
+		var here: Dictionary = Routes.sample(run.points, stop[0])
+		for island in islands:
+			if here.point.distance_to(island[0]) < 4.0 and here.direction.dot(island[1]) > 0.7:
+				return true
+	return false
 
 
 ## The stretches of other lanes a tram is drawn across by a terminus, while on a

@@ -677,6 +677,38 @@ static func add_line(region, line: Dictionary, day_key: int) -> Dictionary:
 	return stored
 
 
+## What reshaping a built line into `line` costs: a tram pays for its new
+## track only (plan_line counts the line's own as laid), others for what the
+## new line costs beyond the old.
+static func edit_cost(old: Dictionary, line: Dictionary) -> float:
+	if old.is_empty():
+		return build_cost(line)
+	if String(line.mode) == TRAM:
+		return build_cost(line)
+	return maxf(0.0, build_cost(line) - build_cost(old))
+
+
+## Put `line` (as plan_line gives it) in place of the built line `line_id`,
+## keeping its name, colour, fare and opening day. `charge`: take
+## edit_cost from the city. Returns what was charged.
+static func replace_line(region, line_id: int, line: Dictionary, charge: bool = true) -> float:
+	for index in range(region.transit_lines.size()):
+		var old: Dictionary = region.transit_lines[index]
+		if int(old.id) != line_id:
+			continue
+		var stored: Dictionary = line.duplicate(true)
+		for field in ["id", "name", "color", "fare", "opened_day"]:
+			if old.has(field):
+				stored[field] = old[field]
+		var cost: float = edit_cost(old, stored) if charge and not region.dev_mode and int(stored.city_id) >= 0 else 0.0
+		region.transit_lines[index] = stored
+		region.transit_revision += 1
+		if cost > 0.0:
+			region.jurisdictions[region.city_jurisdiction_ids[stored.city_id]].treasury -= cost
+		return cost
+	return 0.0
+
+
 static func remove_line(region, line_id: int) -> bool:
 	for index in range(region.transit_lines.size()):
 		if int(region.transit_lines[index].id) == line_id:

@@ -3,7 +3,8 @@ extends SceneTree
 ## (StopSites): bulbs across the parking lane on one-lane streets, and a
 ## tram's island platform on a street widened to two lanes each way (when
 ## the town's tram street has a second link to widen).
-## Then the lines further out, and a line being drawn.
+## A bus line along the tram's stops shares their platforms.
+## Then the lines further out, a line being drawn and one being reshaped.
 ## Run with a graphical renderer; saves user://stop_site_*.png.
 
 const UiFixture = preload("res://tests/ui_fixture.gd")
@@ -37,6 +38,9 @@ func _run() -> void:
 	await _settle(40)
 	var trams: Array = _add(region, TransitNetwork.TRAM, tram_points, city_id)
 	var buses: Array = _add(region, TransitNetwork.BUS, LineSmoke.stop_points_across(region, city_id, 6), city_id)
+	# Clicked a few metres off each tram stop, they go onto its platform.
+	var sharing: Array = _add(region, TransitNetwork.BUS, tram_points.map(func(point: Vector2) -> Vector2: return point + Vector2(0.008, 0.003)), city_id)
+	print("bus stops on tram platforms: %d of %d" % [sharing.filter(func(id: int) -> bool: return trams.any(func(tram: int) -> bool: return TransitNetwork.find_stop(region, tram).point.distance_to(TransitNetwork.find_stop(region, id).point) < 0.0005)).size(), sharing.size()])
 	main.set_3d_view(true)
 	var view = main.city_view
 	var shots: Array = [["bus_bulb", buses[1]], ["tram_bulb", trams[0]]]
@@ -73,7 +77,34 @@ func _run() -> void:
 	view.show_city(city_id, first.point.lerp(pointer, 0.5), first.point.distance_to(pointer) * 1.6)
 	print("draft: %d stops, way to the pointer %d points, hover %s" % [tool.stop_ids.size(), main.map_view.transit_ghost_path.size(), main.map_view.transit_hover_point])
 	await _shot("line_draft")
+	# Reshaping the bus line on the tram's stops: a leg dragged to a street
+	# off the line.
+	tool.cancel()
+	var line_id: int = -1
+	for line in region.transit_lines:
+		if line.get("stop_ids", []).has(sharing[0]):
+			line_id = int(line.id)
+	tool.edit_line(line_id)
+	var offsets: PackedFloat32Array = tool.planned.stop_offsets_km
+	var path: PackedVector2Array = tool.planned.path_points
+	var leg_middle: Vector2 = _path_point(path, (offsets[0] + offsets[1]) * 0.5)
+	var off_line: Vector2 = leg_middle + (tool.points[1] - tool.points[0]).orthogonal().normalized() * 0.15
+	view.show_city(city_id, leg_middle.lerp(off_line, 0.5), maxf(0.5, tool.points[0].distance_to(tool.points[1]) * 1.4))
+	print("edit grab: %s" % tool.grab(leg_middle))
+	tool.drag(off_line)
+	print("editing: %d stops in the strip, way through the pointer %d points" % [tool.strip.stops.size(), main.map_view.transit_ghost_path.size()])
+	await _shot("line_edit")
 	quit(0)
+
+
+static func _path_point(path: PackedVector2Array, station: float) -> Vector2:
+	var along := 0.0
+	for index in range(1, path.size()):
+		var step: float = path[index - 1].distance_to(path[index])
+		if along + step >= station:
+			return path[index - 1].lerp(path[index], (station - along) / maxf(step, 0.000001))
+		along += step
+	return path[path.size() - 1]
 
 
 func _shot(name: String) -> void:
@@ -88,7 +119,7 @@ func _add(region, mode: String, points: Array, city: int) -> Array:
 	var ids: Array = []
 	var places: Array = []
 	for point in points:
-		var snapped: Dictionary = TransitTool.fit_stop(region, mode, TransitNetwork.snap_stop(region, point, city, mode))
+		var snapped: Dictionary = TransitTool.line_up(region, mode, TransitNetwork.snap_stop(region, point, city, mode))
 		if snapped.is_empty():
 			continue
 		var stop: Dictionary = TransitNetwork.add_stop(region, mode, snapped)

@@ -3,6 +3,8 @@ extends SceneTree
 ## across the parking lane, a tram island beside the inner lane with the
 ## lanes outside it swung out, or a kerbside stop; parking gives way to them,
 ## and a stop clicked too near a junction slides to where its platform fits.
+## A bus stop placed beside a tram island goes onto it: buses share the
+## island, halting in the tram's lane.
 
 const TestWorld = preload("res://tests/test_world.gd")
 const LineSmoke = preload("res://tests/transit_line_smoke.gd")
@@ -12,6 +14,7 @@ const StopSites = preload("res://scripts/simulation/stop_sites.gd")
 const Section = preload("res://scripts/simulation/street_cross_section.gd")
 const TrafficLanes = preload("res://scripts/simulation/traffic_lanes.gd")
 const ParkedCars = preload("res://scripts/ui/parked_cars.gd")
+const TrafficLayer = preload("res://scripts/ui/traffic_layer.gd")
 var failures := 0
 
 
@@ -98,11 +101,50 @@ func _run() -> void:
 		_check(absf(swung - (Section.LANE_M + StopSites.ISLAND_M)) < 0.6, "beside the island the next lane is a lane and an island out (%.2f m)" % swung)
 		_check(away == INF or absf(away - Section.LANE_M) < 0.6, "past the island it is back beside the inner lane (%.2f m)" % away)
 
+		# A bus stop clicked a little along the island's side shares it.
+		var jogs_before: int = StopSites.lane_jogs(region, city_id).size()
+		var click: Vector2 = StopSites.at(island, 10.0, float(island.kerb_m) - 1.0)
+		var snapped: Dictionary = TransitNetwork.snap_stop(region, click, city_id, TransitNetwork.BUS)
+		var fitted: Dictionary = TransitTool.line_up(region, TransitNetwork.BUS, snapped)
+		_check(not fitted.is_empty() and fitted.point.distance_to(island.point) < 0.0005, "a bus stop clicked beside a tram island goes onto it")
+		if not fitted.is_empty():
+			var bus_stop: Dictionary = TransitNetwork.add_stop(region, TransitNetwork.BUS, fitted)
+			var shared: Dictionary = {}
+			for site in StopSites.for_city(region, city_id):
+				if int(site.stop_id) == int(bus_stop.id):
+					shared = site
+			_check(shared.get("shared", -1) == int(island.stop_id) and String(shared.get("kind", "")) == StopSites.ISLAND, "the bus stop's site is the tram's island")
+			_check(StopSites.kerb_zone(shared).is_empty() and StopSites.lane_jog(shared).is_empty(), "it builds nothing of its own")
+			_check(StopSites.lane_jogs(region, city_id).size() == jogs_before, "the lanes swing once round the shared island")
+			_check(StopSites.shared_islands(region, city_id).size() == 1, "buses halt at one shared island")
+			# A bus line through it keeps to the tram's lane on that street.
+			var ahead: Dictionary = TransitNetwork.snap_stop(region, StopSites.at(island, 160.0, float(island.kerb_m) - 1.0), city_id, TransitNetwork.BUS)
+			if not ahead.is_empty():
+				var other: Dictionary = TransitNetwork.add_stop(region, TransitNetwork.BUS, ahead)
+				var bus_plan: Dictionary = TransitNetwork.plan_line(region, TransitNetwork.BUS, [bus_stop.point, other.point], false, 10.0, [], [int(bus_stop.id), int(other.id)])
+				_check(bus_plan.ok, "a bus line runs from the shared island")
+				if bus_plan.ok:
+					var line: Dictionary = TransitNetwork.add_line(region, bus_plan.line, 0)
+					var traffic = TrafficLayer.new()
+					traffic.set_lanes(lanes)
+					var fleet = traffic.fleet
+					fleet.islands = StopSites.shared_islands(region, city_id).map(func(entry: Array) -> Array: return [(entry[0] - origin) * 1000.0, entry[1]])
+					var fleet_plan = fleet.make_plan(line, origin)
+					# Both ways: the stop is served on both sides, each an island.
+					var lanes_used: Array = []
+					if fleet_plan != null:
+						for step in fleet_plan.steps:
+							for stop_s in step.stops:
+								if _near_place(step.track.points, stop_s, at):
+									lanes_used.append(step.track.lane)
+					_check(not lanes_used.is_empty() and lanes_used.all(func(lane: int) -> bool: return lane == 0), "the bus halts at the island in the tram's lane, both ways (lanes %s)" % [lanes_used])
+					traffic.free()
+
 	# Parking gives way where a bulb or island takes the parking lane.
 	var zones: Array = ParkedCars._stops(region, city_id)
 	var expected := 0
 	for site in StopSites.for_city(region, city_id):
-		if float(site.parking_m) > 0.0:
+		if float(site.parking_m) > 0.0 and not site.has("shared"):
 			expected += 1
 			var zone: Array = StopSites.kerb_zone(site)
 			var bay: Vector2 = StopSites.at(site, 0.0, float(site.kerb_m) - Section.PARKING_M * 0.5)
@@ -130,6 +172,17 @@ func _run() -> void:
 	if failures == 0:
 		print("Stop sites smoke checks passed.")
 	quit(1 if failures > 0 else 0)
+
+
+## Whether the place `s` along a lane's points is within 25 m of `at`.
+static func _near_place(points: PackedVector2Array, s: float, at: Vector2) -> bool:
+	var along := 0.0
+	for index in range(1, points.size()):
+		var step: float = points[index - 1].distance_to(points[index])
+		if along + step >= s:
+			return points[index - 1].lerp(points[index], clampf((s - along) / maxf(step, 0.001), 0.0, 1.0)).distance_to(at) < 25.0
+		along += step
+	return false
 
 
 static func _distance(points: PackedVector2Array, at: Vector2) -> float:

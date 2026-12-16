@@ -518,6 +518,9 @@ func _build_interface() -> void:
 	hud.slots.Transit.add_child(transit_tool)
 	map_view.transit_point_added.connect(transit_tool.add_point)
 	map_view.transit_hovered.connect(transit_tool.hover)
+	# Drawing or editing a line, its stops and stretches are dragged.
+	map_view.grab_target = transit_tool
+	city_view.grab_target = transit_tool
 	city_view.point_clicked.connect(_on_city_view_clicked)
 	city_view.point_hovered.connect(_on_city_view_hovered)
 	view_toggle = Button.new()

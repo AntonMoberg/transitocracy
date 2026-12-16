@@ -158,6 +158,8 @@ var transit_draft_stop_ids: Array = []
 var transit_hover_travel := Vector2.ZERO
 ## Drawing a line: the way it would take from its last stop to the pointer (km).
 var transit_ghost_path := PackedVector2Array()
+## The built line being reshaped: the draft stands in for it.
+var transit_editing_line := -1
 const TRANSIT_ARROW_SPACING = 70.0
 ## Info view colouring from InfoViews.build: {fills, rings, legend} or {}.
 var info_overlay: Dictionary = {}
@@ -219,6 +221,13 @@ var pointer_down: bool = false
 var pointer_dragged: bool = false
 var pointer_double_clicked: bool = false
 var pointer_start: Vector2 = Vector2.ZERO
+## A tool that may take a left-drag instead of the map panning: grab(world)
+## -> bool on press, drag(world) as it moves, drop(world) on release (or
+## let_go() when it never moved: then it is a click), secondary(world) on a
+## right click.
+var grab_target: Object = null
+var grabbing := false
+var right_start := Vector2.ZERO
 var last_frame_process_us: int = 0
 var last_draw_us: int = 0
 var last_draw_stages_us: Dictionary = {}
@@ -2430,7 +2439,8 @@ func _draw_transit(pen) -> void:
 	# With the world hidden the 3D view draws lines, stops and the draft line.
 	if not world_hidden:
 		for line in region.transit_lines:
-			_draw_transit_line(pen, line, Color(String(line.color)), ribbon, false)
+			if int(line.id) != transit_editing_line:
+				_draw_transit_line(pen, line, Color(String(line.color)), ribbon, false)
 		if not transit_draft_line.is_empty():
 			_draw_transit_line(pen, transit_draft_line, Color("26363c", 0.75), ribbon, true)
 		_draw_transit_stops(pen, ribbon)
@@ -3407,7 +3417,17 @@ func _gui_input(event: InputEvent) -> void:
 				pointer_down = true
 				pointer_dragged = false
 				pointer_start = mouse_button.position
+				grabbing = not mouse_button.double_click and grab_target != null and grab_target.grab(hover_world_position)
 			else:
+				if grabbing:
+					grabbing = false
+					if pointer_dragged:
+						grab_target.drop(_screen_to_world(mouse_button.position))
+						pointer_down = false
+						pointer_double_clicked = false
+						accept_event()
+						return
+					grab_target.let_go()
 				if pointer_down and not pointer_dragged and transit_drawing:
 					if pointer_double_clicked:
 						transit_finish_requested.emit()
@@ -3499,6 +3519,10 @@ func _gui_input(event: InputEvent) -> void:
 		elif mouse_button.button_index == MOUSE_BUTTON_RIGHT:
 			# Right-drag turns the map; a right click still cancels road drawing.
 			rotating_pointer = mouse_button.pressed
+			if mouse_button.pressed:
+				right_start = mouse_button.position
+			elif mouse_button.position.distance_to(right_start) <= 4.0 and grab_target != null:
+				grab_target.secondary(_screen_to_world(mouse_button.position))
 			if mouse_button.pressed and map_mode == "Roads":
 				road_cancel_requested.emit()
 			accept_event()
@@ -3517,7 +3541,10 @@ func _gui_input(event: InputEvent) -> void:
 		if pointer_down:
 			if motion.position.distance_to(pointer_start) > 4.0:
 				pointer_dragged = true
-			if pointer_dragged:
+			if grabbing:
+				if pointer_dragged:
+					grab_target.drag(hover_world_position)
+			elif pointer_dragged:
 				pan += motion.relative
 				_sync_view()
 				refresh_dynamic()

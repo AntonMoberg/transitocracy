@@ -15,12 +15,19 @@ extends VBoxContainer
 ## whichever is chosen when its end station is clicked. The preview shows the
 ## line's effect before building. Backspace takes back the last click; Enter or a
 ## double-click builds; Escape cancels.
+##
+## The line takes shape as it is drawn, and a built line is reshaped the same
+## way (Edit in the list of lines): drag one of its stops onto another stop or
+## street to move it there, drag a stretch of the line to add a stop on it, and
+## right-click a stop (or its × in the strip) to take it out. The strip below
+## the hint shows the line's stops in order, as on a transit map.
 
 const GameHUD = preload("res://scripts/ui/game_hud.gd")
 const TransitNetwork = preload("res://scripts/simulation/transit_network.gd")
 const TripChoices = preload("res://scripts/simulation/trip_choices.gd")
 const FlowTrace = preload("res://scripts/game/flow_trace.gd")
 const StopSites = preload("res://scripts/simulation/stop_sites.gd")
+const LineStrip = preload("res://scripts/ui/line_strip.gd")
 
 const STOPS = "stops"
 const LINE = "line"
@@ -54,6 +61,12 @@ var preview: Dictionary = {}
 var plan_error := ""
 var selected_stop := -1
 var ghost_key: Variant = null # what transit_ghost_path was routed for
+## The built line being reshaped (-1: drawing a new one).
+var editing_line_id := -1
+## A drag under way: "stop" moves stop_ids[grab_index], "insert" adds a stop
+## on the leg after it; "" none.
+var grab_kind := ""
+var grab_index := -1
 
 var mode_buttons: Dictionary = {}
 var construction_row: HBoxContainer
@@ -64,6 +77,7 @@ var draw_button: Button
 var headway_input: SpinBox
 var hint_label: Label
 var preview_label: RichTextLabel
+var strip: LineStrip
 var stop_box: HBoxContainer
 var stop_label: Label
 var remove_stop_button: Button
@@ -145,6 +159,13 @@ func _ready() -> void:
 	hint_label.add_theme_color_override("font_color", GameHUD.MUTED)
 	hint_label.add_theme_font_size_override("font_size", 13)
 	add_child(hint_label)
+	strip = LineStrip.new()
+	strip.visible = false
+	strip.remove_requested.connect(func(index: int) -> void:
+		_drop_from_draft(index)
+		_replan())
+	strip.hovered.connect(_strip_hovered)
+	add_child(strip)
 	stop_box = HBoxContainer.new()
 	stop_box.add_theme_constant_override("separation", 6)
 	add_child(stop_box)
@@ -220,6 +241,7 @@ func _begin(new_task: String) -> void:
 	task = new_task
 	drawing = true
 	selected_stop = -1
+	editing_line_id = -1
 	_clear_line()
 	stops_button.set_pressed_no_signal(task == STOPS)
 	draw_button.set_pressed_no_signal(task == LINE)
@@ -230,6 +252,7 @@ func cancel() -> void:
 	task = ""
 	drawing = false
 	selected_stop = -1
+	editing_line_id = -1
 	_clear_line()
 	stops_button.set_pressed_no_signal(false)
 	draw_button.set_pressed_no_signal(false)
@@ -300,7 +323,7 @@ func _placeable(side: Array) -> Dictionary:
 	if snapped.is_empty():
 		plan_error = "Place %s on %s in a city." % [_stop_word(true), "an arterial or collector" if mode == TransitNetwork.TRAM else "a street"]
 		return {}
-	var fitted: Dictionary = fit_stop(host.region, mode, snapped)
+	var fitted: Dictionary = line_up(host.region, mode, snapped)
 	if fitted.is_empty():
 		plan_error = platform_fit(host.region, mode, snapped)
 		return {}
@@ -351,6 +374,18 @@ static func fit_stop(region, stop_mode: String, snapped: Dictionary) -> Dictiona
 	return {}
 
 
+## Where a new bus or tram stop goes for a snapped click: onto a stop of the
+## other mode close by on the same street, so a bus shares a tram's
+## platform (StopSites.partner), where its platform fits; else fit_stop.
+static func line_up(region, stop_mode: String, snapped: Dictionary) -> Dictionary:
+	var other: Dictionary = StopSites.partner(region, stop_mode, snapped)
+	if not other.is_empty():
+		var moved: Dictionary = StopSites.onto(snapped, other)
+		if platform_fit(region, stop_mode, moved).is_empty():
+			return moved
+	return fit_stop(region, stop_mode, snapped)
+
+
 static func _kind_word(kind: String) -> String:
 	match kind:
 		StopSites.BULB: return "platform bulb"
@@ -395,19 +430,10 @@ func _click_line(world: Vector2) -> void:
 		plan_error = "The loop is closed. Enter builds it; Backspace opens it again."
 		_refresh_controls()
 		return
-	var stop_id: int = TransitNetwork.stop_near(host.region, world, _pick_km() * LINE_PICK_SCALE, mode, _px_km())
+	var stop_id: int = _stop_for(world)
 	if stop_id < 0:
-		# A street away from every stop: a new stop there, on the side clicked.
-		var fitted: Dictionary = _placeable(_snapped_side(world))
-		if fitted.is_empty():
-			_refresh_controls()
-			return
-		place_stop(fitted)
-		stop_id = _stop_at(fitted)
-		if stop_id < 0:
-			plan_error = "The city is busy; click again in a moment."
-			_refresh_controls()
-			return
+		_refresh_controls()
+		return
 	if not stop_ids.is_empty() and stop_id == stop_ids[stop_ids.size() - 1]:
 		return
 	if stop_ids.size() >= 2 and stop_id == stop_ids[0]:
@@ -425,11 +451,255 @@ func _click_line(world: Vector2) -> void:
 	_replan()
 
 
+## The stop a line click or drop at `world` takes: the nearest of the mode
+## within reach, else a new one placed on the street there; -1 (plan_error
+## says why) if none.
+func _stop_for(world: Vector2) -> int:
+	var stop_id: int = TransitNetwork.stop_near(host.region, world, _pick_km() * LINE_PICK_SCALE, mode, _px_km())
+	if stop_id >= 0:
+		return stop_id
+	# A street away from every stop: a new stop there, on the side clicked.
+	var fitted: Dictionary = _placeable(_snapped_side(world))
+	if fitted.is_empty():
+		return -1
+	place_stop(fitted)
+	stop_id = _stop_at(fitted)
+	if stop_id < 0:
+		plan_error = "The city is busy; click again in a moment."
+	return stop_id
+
+
+# --- Reshaping the line ------------------------------------------------------
+
+## The draft's stop whose marker is under `world`, or -1.
+func _draft_stop_at(world: Vector2) -> int:
+	var best := -1
+	var best_km: float = _pick_km() * LINE_PICK_SCALE
+	for index in range(stop_ids.size()):
+		var stop: Dictionary = TransitNetwork.find_stop(host.region, int(stop_ids[index]))
+		var distance: float = world.distance_to(TransitNetwork.stop_marker(stop, _px_km()) if not stop.is_empty() else points[index])
+		if distance <= best_km:
+			best = index
+			best_km = distance
+	return best
+
+
+## The leg of the planned line under `world` (leg i runs from stop i to the
+## next), or -1.
+func _draft_leg_at(world: Vector2) -> int:
+	if planned.is_empty():
+		return -1
+	var path: PackedVector2Array = planned.path_points
+	var best_km: float = _pick_km()
+	var station := -1.0
+	var along := 0.0
+	for index in range(1, path.size()):
+		var closest: Vector2 = Geometry2D.get_closest_point_to_segment(world, path[index - 1], path[index])
+		var distance: float = world.distance_to(closest)
+		if distance <= best_km:
+			best_km = distance
+			station = along + path[index - 1].distance_to(closest)
+		along += path[index - 1].distance_to(path[index])
+	if station < 0.0:
+		return -1
+	var offsets: PackedFloat32Array = planned.stop_offsets_km
+	var leg := 0
+	while leg + 1 < offsets.size() and offsets[leg + 1] <= station:
+		leg += 1
+	return mini(leg, stop_ids.size() - (1 if loop else 2))
+
+
+## Pressed on the map (RegionMap/CityView3D grab_target): drawing or editing
+## a line, a press on one of its stops or on its route starts a drag.
+func grab(world: Vector2) -> bool:
+	grab_kind = ""
+	if not drawing or task != LINE or host.region == null or stop_ids.is_empty():
+		return false
+	var index: int = _draft_stop_at(world)
+	if index >= 0:
+		grab_kind = "stop"
+		grab_index = index
+		return true
+	index = _draft_leg_at(world)
+	if index >= 0:
+		grab_kind = "insert"
+		grab_index = index
+		return true
+	return false
+
+
+## The drag moved: the marker where the stop would go, and the way the line
+## would take through it.
+func drag(world: Vector2) -> void:
+	if grab_kind.is_empty():
+		return
+	hover(world, false)
+	var target: Vector2 = host.map_view.transit_hover_point
+	if host.map_view.transit_hover_stop >= 0:
+		target = TransitNetwork.find_stop(host.region, host.map_view.transit_hover_stop).point
+	var count: int = stop_ids.size()
+	var before: int = grab_index - 1 if grab_kind == "stop" else grab_index
+	var after: int = grab_index + 1
+	var has_before: bool = before >= 0 or (loop and count > 1)
+	var has_after: bool = after < count or (loop and count > 1)
+	var key: Variant = ["drag", (target / GHOST_STEP_KM).round(), before, after] if not is_nan(target.x) else null
+	if key == ghost_key:
+		return
+	ghost_key = key
+	var ghost := PackedVector2Array()
+	if key != null:
+		if has_before:
+			ghost.append_array(TransitNetwork.ghost_leg(host.region, mode, points[posmod(before, count)], target))
+		if has_after:
+			ghost.append_array(TransitNetwork.ghost_leg(host.region, mode, target, points[posmod(after, count)]))
+	host.map_view.transit_ghost_path = ghost
+	host.map_view.queue_redraw()
+
+
+## The drag ended at `world`: the stop moved there, or a stop added there.
+func drop(world: Vector2) -> void:
+	var kind: String = grab_kind
+	grab_kind = ""
+	ghost_key = null
+	host.map_view.transit_ghost_path = PackedVector2Array()
+	if kind.is_empty() or not drawing:
+		return
+	plan_error = ""
+	var stop_id: int = _stop_for(world)
+	if stop_id >= 0:
+		var point: Vector2 = TransitNetwork.find_stop(host.region, stop_id).point
+		if kind == "stop":
+			if int(stop_ids[grab_index]) != stop_id:
+				if stop_ids.has(stop_id):
+					plan_error = "The line already stops there."
+				else:
+					stop_ids[grab_index] = stop_id
+					points[grab_index] = point
+		elif stop_ids.has(stop_id):
+			plan_error = "The line already stops there."
+		else:
+			var at: int = grab_index + 1
+			stop_ids.insert(at, stop_id)
+			points.insert(at, point)
+			segments.insert(mini(at - 1, segments.size()), construction)
+	_replan()
+
+
+## Pressed and let go without moving: a click after all.
+func let_go() -> void:
+	grab_kind = ""
+
+
+## A right click on the map: drawing or editing a line, the stop under it
+## leaves the line.
+func secondary(world: Vector2) -> void:
+	if not drawing or task != LINE or host.region == null:
+		return
+	var index: int = _draft_stop_at(world)
+	if index >= 0:
+		plan_error = ""
+		_drop_from_draft(index)
+		_replan()
+
+
+## Take the draft's stop at `index` out of the line (the stop stays).
+func _drop_from_draft(index: int) -> void:
+	if index < 0 or index >= stop_ids.size():
+		return
+	stop_ids.remove_at(index)
+	points.remove_at(index)
+	if not segments.is_empty():
+		segments.remove_at(clampi(index - 1, 0, segments.size() - 1))
+	if loop and stop_ids.size() < 3:
+		loop = false
+
+
+## Reshape a built line: it becomes the draft, and Save line puts it back.
+func edit_line(line_id: int) -> void:
+	var line: Dictionary = TransitNetwork.find_line(host.region, line_id)
+	if line.is_empty():
+		return
+	var ids: Array = line.get("stop_ids", [])
+	if ids.size() != line.stop_points.size() or ids.any(func(stop_id) -> bool: return TransitNetwork.find_stop(host.region, int(stop_id)).is_empty()):
+		plan_error = "%s was built before lines had their own stops; build it again to change it." % line.name
+		_refresh_controls()
+		return
+	if String(line.mode) != mode:
+		_choose_mode(String(line.mode))
+	_begin(LINE)
+	editing_line_id = line_id
+	for stop_id in ids:
+		stop_ids.append(int(stop_id))
+		points.append(TransitNetwork.find_stop(host.region, int(stop_id)).point)
+	segments = Array(line.get("segments", [])).duplicate()
+	loop = bool(line.get("loop", false))
+	headway_input.set_value_no_signal(float(line.headway_min))
+	_replan()
+
+
+## Hovering a stop in the strip shows it on the map.
+func _strip_hovered(index: int) -> void:
+	if host == null or host.map_view == null or not drawing:
+		return
+	if index >= 0 and index < stop_ids.size():
+		var stop: Dictionary = TransitNetwork.find_stop(host.region, int(stop_ids[index]))
+		host.map_view.transit_hover_point = TransitNetwork.stop_marker(stop, _px_km())
+		host.map_view.transit_hover_stop = int(stop_ids[index])
+	else:
+		host.map_view.transit_hover_point = Vector2(NAN, NAN)
+		host.map_view.transit_hover_stop = -1
+	host.map_view.transit_hover_travel = Vector2.ZERO
+	host.map_view.queue_redraw()
+
+
+## The strip's rows for the draft: names, platforms, changes to other lines
+## and the distance on to the next stop.
+func _strip_rows() -> Array:
+	var rows: Array = []
+	var offsets: PackedFloat32Array = planned.get("stop_offsets_km", PackedFloat32Array())
+	var length: float = float(planned.get("length_km", 0.0))
+	var sites: Dictionary = {}
+	if StopSites.PLATFORM_M.has(mode) and not stop_ids.is_empty():
+		var first: Dictionary = TransitNetwork.find_stop(host.region, int(stop_ids[0]))
+		for one in StopSites.for_city(host.region, int(first.get("city_id", -1))):
+			if not sites.has(int(one.stop_id)):
+				sites[int(one.stop_id)] = one
+	for index in range(stop_ids.size()):
+		var stop_id: int = int(stop_ids[index])
+		var stop: Dictionary = TransitNetwork.find_stop(host.region, stop_id)
+		var transfers: Array = []
+		var names: Array = []
+		var calls: Array = [stop_id]
+		var site: Dictionary = sites.get(stop_id, {})
+		if site.has("shared"):
+			calls.append(int(site.shared))
+		for other in host.region.transit_lines:
+			if int(other.id) == editing_line_id:
+				continue
+			var ids: Array = other.get("stop_ids", [])
+			if calls.any(func(id: int) -> bool: return ids.has(id)):
+				transfers.append(Color(String(other.color)))
+				names.append(String(other.name))
+		var next_km := -1.0
+		if index + 1 < offsets.size():
+			next_km = offsets[index + 1] - offsets[index]
+		elif loop and index < offsets.size():
+			next_km = length - offsets[index]
+		var detail: String = ""
+		if not site.is_empty():
+			detail = "tram island" if site.has("shared") else String(site.kind)
+		rows.append({
+			"name": String(stop.get("name", "?")), "detail": detail, "transfers": transfers, "next_km": next_km,
+			"tip": "%s%s" % [stop.get("name", "?"), ("\nChange to " + ", ".join(names)) if not names.is_empty() else ""],
+		})
+	return rows
+
+
 ## The pointer moved: show where a stop would go, or which stop a click
 ## picks; drawing a line, also the way it would take there from its last
 ## stop.
-func hover(world: Vector2) -> void:
-	if not drawing or host.region == null:
+func hover(world: Vector2, ghost: bool = true) -> void:
+	if not drawing or host.region == null or (ghost and not grab_kind.is_empty()):
 		return
 	var at := Vector2(NAN, NAN)
 	var travel := Vector2.ZERO
@@ -449,13 +719,16 @@ func hover(world: Vector2) -> void:
 		# The marker sits on the side of the street under the pointer, with an
 		# arrow for the direction its vehicles will travel: a click places a
 		# stop there.
-		at = side[0].point
+		# Beside a stop of the other mode, it goes on that one's platform.
+		var other: Dictionary = StopSites.partner(host.region, mode, side[0])
+		at = side[0].point if other.is_empty() else other.point
 		travel = side[1]
-		target = side[0].point
+		target = at
 	host.map_view.transit_hover_point = at
 	host.map_view.transit_hover_travel = travel
 	host.map_view.transit_hover_stop = existing
-	_ghost_to(target if line_task and not loop and not points.is_empty() else Vector2(NAN, NAN))
+	if ghost:
+		_ghost_to(target if line_task and not loop and not points.is_empty() else Vector2(NAN, NAN))
 	host.map_view.queue_redraw()
 
 
@@ -490,7 +763,7 @@ func _replan() -> void:
 		var result: Dictionary = TransitNetwork.plan_line(host.region, mode, points, loop, headway_input.value, segments, stop_ids)
 		if result.ok:
 			planned = result.line
-			preview = predict(host.region, host.flow_profile, planned)
+			preview = predict(host.region, host.flow_profile, planned, editing_line_id)
 		else:
 			plan_error = result.reason
 	_sync_map()
@@ -503,11 +776,12 @@ func _stop_word(plural: bool) -> String:
 
 
 ## Trips in the line's city with and without it, on today's travel demand.
-static func predict(region, flow_profile, line: Dictionary) -> Dictionary:
+## `replaces`: the built line the draft would take the place of (-1: none).
+static func predict(region, flow_profile, line: Dictionary, replaces: int = -1) -> Dictionary:
 	var draft: Dictionary = line.duplicate(true)
 	draft.id = region.next_transit_line_id
 	var city: Array = TransitNetwork.line_cities(draft)
-	var with_lines: Array = region.transit_lines.duplicate()
+	var with_lines: Array = region.transit_lines.filter(func(other: Dictionary) -> bool: return int(other.id) != replaces)
 	with_lines.append(draft)
 	var after_service = TransitNetwork.service(region, with_lines)
 	# The neighborhoods within walking distance of the new line's stops.
@@ -529,7 +803,7 @@ static func predict(region, flow_profile, line: Dictionary) -> Dictionary:
 		"car_trips_delta": after.car_trips - before.car_trips,
 		"transit_trips_delta": after.transit_trips - before.transit_trips,
 		"commute_delta": after.commute_minutes - before.commute_minutes,
-		"build_cost": TransitNetwork.build_cost(draft),
+		"build_cost": TransitNetwork.build_cost(draft) if replaces < 0 else TransitNetwork.edit_cost(TransitNetwork.find_line(region, replaces), draft),
 		"daily_cost": TransitNetwork.daily_operating_cost(draft, region),
 		"vehicles": TransitNetwork.vehicles(draft, region),
 		"speed": TransitNetwork.line_speed(region, draft),
@@ -546,6 +820,10 @@ func build() -> bool:
 	if planned.is_empty() or host.region == null:
 		return false
 	var line: Dictionary = planned.duplicate(true)
+	if editing_line_id >= 0:
+		_save_edit(line)
+		cancel()
+		return true
 	host.edit_transit(func() -> void:
 		var stored: Dictionary = TransitNetwork.add_line(host.region, line, host._current_day_key())
 		var line_id: int = int(stored.id)
@@ -559,6 +837,21 @@ func build() -> bool:
 	_clear_line()
 	_replan()
 	return true
+
+
+## Put the reshaped line in place of the built one (with undo).
+func _save_edit(line: Dictionary) -> void:
+	var line_id: int = editing_line_id
+	var old: Dictionary = TransitNetwork.find_line(host.region, line_id).duplicate(true)
+	if old.is_empty():
+		return
+	host.edit_transit(func() -> void:
+		var charged: float = TransitNetwork.replace_line(host.region, line_id, line)
+		var city_area_id: int = host.region.city_jurisdiction_ids[int(old.city_id)]
+		host.record_transit_undo("Change %s" % old.name, func() -> void:
+			TransitNetwork.replace_line(host.region, line_id, old, false)
+			host.region.jurisdictions[city_area_id].treasury += charged)
+	)
 
 
 func remove_line(line_id: int) -> void:
@@ -596,7 +889,8 @@ func _sync_map() -> void:
 	host.map_view.transit_draft_stop_ids = stop_ids.duplicate()
 	host.map_view.transit_draft_line = planned
 	host.map_view.transit_selected_stop = selected_stop
-	if not drawing or task != LINE or loop or points.is_empty() or (ghost_key != null and ghost_key[0] != points[points.size() - 1]):
+	host.map_view.transit_editing_line = editing_line_id if drawing and task == LINE else -1
+	if not drawing or task != LINE or loop or points.is_empty() or (ghost_key != null and (ghost_key[0] is String or ghost_key[0] != points[points.size() - 1])):
 		host.map_view.transit_ghost_path = PackedVector2Array()
 		ghost_key = null
 	if not drawing:
@@ -609,6 +903,10 @@ func _refresh_controls() -> void:
 	if build_button == null:
 		return
 	build_button.visible = task == LINE
+	build_button.text = "Save line" if editing_line_id >= 0 else "Build line"
+	var strip_rows: Array = _strip_rows() if task == LINE and host != null and host.region != null else []
+	var strip_color: String = String(TransitNetwork.find_line(host.region, editing_line_id).get("color", "26363c")) if editing_line_id >= 0 else "26363c"
+	strip.show_line(strip_rows, Color(strip_color), loop)
 	cancel_button.visible = drawing
 	build_button.disabled = planned.is_empty()
 	var metro: bool = mode == TransitNetwork.METRO
@@ -627,13 +925,15 @@ func _refresh_controls() -> void:
 		hint_label.text = plan_error
 	elif task == STOPS:
 		hint_label.text = "Click %s to place %s ($%s each)%s; click a stop to select it. %d placed." % ["an arterial or collector" if mode == TransitNetwork.TRAM else "a street", _stop_word(true), _count(TransitNetwork.stop_cost(mode, construction)), "" if mode == TransitNetwork.METRO else " on the side you click (traffic keeps right; give a loop a stop on each side where it comes back the same way)", placed]
+	elif task == LINE and editing_line_id >= 0:
+		hint_label.text = "Editing %s: drag a stop to move it, drag the line to add a stop, right-click a stop to take it out. Enter saves; Escape leaves it as it was." % TransitNetwork.find_line(host.region, editing_line_id).get("name", "the line")
 	elif task == LINE:
 		if stop_ids.size() < 2:
 			hint_label.text = "Click %s in order, or %s for a new one ($%s) on the side you click (%d so far). Backspace takes back the last; Escape cancels." % [_stop_word(true), "an arterial or collector" if mode == TransitNetwork.TRAM else "a street", _count(TransitNetwork.stop_cost(mode, construction)), stop_ids.size()]
 		elif loop:
 			hint_label.text = "Loop closed: %d stops • %.1f km. Enter or Build line builds it." % [stop_ids.size(), planned.get("length_km", 0.0)]
 		else:
-			hint_label.text = "%d stops • %.1f km. Keep clicking stops or streets, click the first stop to close the loop, or press Enter to build." % [stop_ids.size(), planned.get("length_km", 0.0)]
+			hint_label.text = "%d stops • %.1f km. Keep clicking stops or streets, click the first stop to close the loop, or press Enter to build. Drag a stop or the line to change it." % [stop_ids.size(), planned.get("length_km", 0.0)]
 	else:
 		hint_label.text = "New line: click stops or streets in order. Place stops lays out stops ahead.%s" % (" Metro lines may cross into neighboring cities." if metro else "")
 	_refresh_stop_box()
@@ -653,8 +953,15 @@ func _refresh_stop_box() -> void:
 		names.append(line.name)
 	var built: String = stop.mode.to_lower()
 	if StopSites.PLATFORM_M.has(String(stop.mode)):
-		var road_class: String = String(stop.get("road_class", "Local"))
-		built += ", " + _kind_word(StopSites.kind_for(stop.mode, road_class, StopSites.lanes_at(host.region, stop.point, road_class))).replace("stop", "kerbside stop")
+		var site: Dictionary = {}
+		for one in StopSites.for_city(host.region, int(stop.city_id)):
+			if int(one.stop_id) == selected_stop:
+				site = one
+				break
+		if site.has("shared"):
+			built += ", on the platform of %s" % TransitNetwork.find_stop(host.region, int(site.shared)).get("name", "a tram stop")
+		elif not site.is_empty():
+			built += ", " + _kind_word(String(site.kind)).replace("stop", "kerbside stop")
 	stop_label.text = "%s (%s)\n%s" % [stop.name, built, "Served by " + ", ".join(names) if not names.is_empty() else "No line stops here yet"]
 	remove_stop_button.disabled = not serving.is_empty()
 	remove_stop_button.tooltip_text = "Remove the lines that stop here first" if not serving.is_empty() else "Remove this stop"
@@ -723,6 +1030,14 @@ func refresh_lines() -> void:
 		label.clip_text = true
 		row.add_child(label)
 		var line_id: int = int(line.id)
+		var edit := Button.new()
+		edit.text = "Edit"
+		edit.toggle_mode = true
+		edit.button_pressed = line_id == editing_line_id
+		edit.focus_mode = Control.FOCUS_NONE
+		edit.tooltip_text = "Move, add or take out this line's stops"
+		edit.pressed.connect(func(): cancel() if line_id == editing_line_id else edit_line(line_id))
+		row.add_child(edit)
 		var who := Button.new()
 		who.text = "Riders"
 		who.toggle_mode = true

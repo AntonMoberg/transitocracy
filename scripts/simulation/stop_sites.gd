@@ -16,6 +16,10 @@ extends RefCounted
 ## - KERB: a bus on a street with no parking lane halts at the kerb in its
 ##   lane; the stop is a painted box and a shelter on the sidewalk.
 ##
+## A bus stop beside a tram stop (same side, within SHARE_M) shares the tram's
+## platform: its site is marked `shared` with the tram's kind, nothing of its
+## own is built, and buses halt in the tram's lane at the island.
+##
 ## Distances along and across the street are metres; points are km, as the
 ## region's. `right` points from the street's centre to the site's side.
 
@@ -37,6 +41,10 @@ const LANE_TAPER_M := 20.0
 ## An island is as wide as a parking lane, so the lanes beside it swing
 ## into the parking lane and the kerb stays where it is.
 const ISLAND_M := Section.PARKING_M
+## A bus stop this close to a tram stop's site on the same side shares it (m);
+## a new stop this close to one of the other mode is placed on it (SNAP_M).
+const SHARE_M := 16.0
+const SNAP_M := 30.0
 ## A stop's street is looked for this close to the stop (km).
 const LINK_REACH_KM := 0.004
 ## The inner lane's outer edge, from the centre line (m).
@@ -91,6 +99,29 @@ static func for_city(region, city_id: int) -> Array:
 		var side: int = int(stop.get("side", 1))
 		for sign in ([side, -side] if twice.has(int(stop.id)) else [side]):
 			result.append(site(stop, lanes, sign))
+	_share(result)
+	return result
+
+
+## Bus sites beside a tram site on the same side take on its platform.
+static func _share(sites: Array) -> void:
+	for bus in sites:
+		if String(bus.mode) != "Bus":
+			continue
+		for tram in sites:
+			if String(tram.mode) == "Tram" and tram.along.dot(bus.along) > 0.7 and tram.point.distance_to(bus.point) * 1000.0 < SHARE_M:
+				bus.shared = int(tram.stop_id)
+				for field in ["kind", "edge_m", "widen_m", "lanes", "road_class"]:
+					bus[field] = tram[field]
+				break
+
+
+## Where buses halt at a tram's island: [point (km), travel unit] per site.
+static func shared_islands(region, city_id: int) -> Array:
+	var result: Array = []
+	for one in for_city(region, city_id):
+		if one.has("shared") and String(one.kind) == ISLAND:
+			result.append([one.point, one.along])
 	return result
 
 
@@ -154,7 +185,7 @@ static func widening(site: Dictionary) -> PackedVector2Array:
 ## ParkedCars.in_zones: [kerb point, unit towards the centre, half length,
 ## reach] (km, unit, m, m); empty where it leaves the parking lane alone.
 static func kerb_zone(site: Dictionary) -> Array:
-	if float(site.parking_m) <= 0.0:
+	if float(site.parking_m) <= 0.0 or site.has("shared"):
 		return []
 	var half: float
 	match String(site.kind):
@@ -171,7 +202,7 @@ static func kerb_zone(site: Dictionary) -> Array:
 ## platform half length incl. noses (m), shift (m), taper (m)]; empty for
 ## other sites.
 static func lane_jog(site: Dictionary) -> Array:
-	if String(site.kind) != ISLAND:
+	if String(site.kind) != ISLAND or site.has("shared"):
 		return []
 	return [site.point, site.along, float(site.half_m) + NOSE_M, ISLAND_M, LANE_TAPER_M]
 
@@ -184,6 +215,39 @@ static func lane_jogs(region, city_id: int) -> Array:
 		if not jog.is_empty():
 			result.append(jog)
 	return result
+
+
+## The stop of the other platform mode (bus <-> tram) a new stop of `mode`
+## at `snapped` lines up with: the nearest within SNAP_M on the same street
+## and its line; {} if none.
+static func partner(region, mode: String, snapped: Dictionary) -> Dictionary:
+	if not PLATFORM_M.has(mode) or snapped.is_empty():
+		return {}
+	var other: String = "Tram" if mode == "Bus" else "Bus"
+	var heading := Vector2.from_angle(float(snapped.get("heading", 0.0)))
+	var best: Dictionary = {}
+	var best_m: float = SNAP_M
+	for stop in region.transit_stops:
+		if String(stop.mode) != other or int(stop.city_id) != int(snapped.city_id) or String(stop.get("road_class", Roads.LOCAL)) != String(snapped.get("road_class", Roads.LOCAL)):
+			continue
+		var away: Vector2 = (stop.point - snapped.point) * 1000.0
+		var parallel: float = absf(Vector2.from_angle(float(stop.get("heading", 0.0))).dot(heading))
+		if parallel > 0.95 and absf(away.cross(heading)) < 1.0 and away.length() < best_m:
+			best_m = away.length()
+			best = stop
+	return best
+
+
+## `snapped` moved onto `stop` (partner): its point and heading, keeping the
+## side its vehicles travel on.
+static func onto(snapped: Dictionary, stop: Dictionary) -> Dictionary:
+	var travel: Vector2 = Vector2.from_angle(float(snapped.get("heading", 0.0))) * float(snapped.get("side", 1))
+	var heading: float = float(stop.get("heading", 0.0))
+	var moved: Dictionary = snapped.duplicate()
+	moved.point = stop.point
+	moved.heading = heading
+	moved.side = 1 if Vector2.from_angle(heading).dot(travel) >= 0.0 else -1
+	return moved
 
 
 ## How much of a street a stop of `mode` needs either side of it before a
