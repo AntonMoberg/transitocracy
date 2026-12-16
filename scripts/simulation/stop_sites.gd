@@ -42,7 +42,8 @@ const LANE_TAPER_M := 20.0
 ## into the parking lane and the kerb stays where it is.
 const ISLAND_M := Section.PARKING_M
 ## A bus stop this close to a tram stop's site on the same side shares it (m);
-## a new stop this close to one of the other mode is placed on it (SNAP_M).
+## a new stop this close to one of the other mode, or to one of its own across
+## the street, is placed on it (SNAP_M).
 const SHARE_M := 16.0
 const SNAP_M := 30.0
 ## A stop's street is looked for this close to the stop (km).
@@ -217,18 +218,27 @@ static func lane_jogs(region, city_id: int) -> Array:
 	return result
 
 
-## The stop of the other platform mode (bus <-> tram) a new stop of `mode`
-## at `snapped` lines up with: the nearest within SNAP_M on the same street
-## and its line; {} if none.
+## The stop a new stop of `mode` at `snapped` lines up with, the nearest
+## within SNAP_M on the same street and its line: one of the other platform
+## mode (bus <-> tram), on either side, whose platform a bus shares; or one
+## of its own mode across the street (its vehicles going the other way), so
+## the pair mirror each other. {} if none.
 static func partner(region, mode: String, snapped: Dictionary) -> Dictionary:
 	if not PLATFORM_M.has(mode) or snapped.is_empty():
 		return {}
 	var other: String = "Tram" if mode == "Bus" else "Bus"
 	var heading := Vector2.from_angle(float(snapped.get("heading", 0.0)))
+	var travel: Vector2 = heading * signf(float(snapped.get("side", 1)))
 	var best: Dictionary = {}
 	var best_m: float = SNAP_M
 	for stop in region.transit_stops:
-		if String(stop.mode) != other or int(stop.city_id) != int(snapped.city_id) or String(stop.get("road_class", Roads.LOCAL)) != String(snapped.get("road_class", Roads.LOCAL)):
+		if int(stop.city_id) != int(snapped.city_id) or String(stop.get("road_class", Roads.LOCAL)) != String(snapped.get("road_class", Roads.LOCAL)):
+			continue
+		if String(stop.mode) == mode:
+			var stop_travel: Vector2 = Vector2.from_angle(float(stop.get("heading", 0.0))) * signf(float(stop.get("side", 1)))
+			if stop_travel.dot(travel) >= 0.0:
+				continue # the same side: too close, not a mirror
+		elif String(stop.mode) != other:
 			continue
 		var away: Vector2 = (stop.point - snapped.point) * 1000.0
 		var parallel: float = absf(Vector2.from_angle(float(stop.get("heading", 0.0))).dot(heading))

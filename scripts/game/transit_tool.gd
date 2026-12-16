@@ -374,9 +374,10 @@ static func fit_stop(region, stop_mode: String, snapped: Dictionary) -> Dictiona
 	return {}
 
 
-## Where a new bus or tram stop goes for a snapped click: onto a stop of the
-## other mode close by on the same street, so a bus shares a tram's
-## platform (StopSites.partner), where its platform fits; else fit_stop.
+## Where a new bus or tram stop goes for a snapped click: onto a stop close
+## by on the same street (StopSites.partner), where its platform fits: one of
+## the other mode, so a bus shares a tram's platform, or one of its own across
+## the street, so the two mirror each other; else fit_stop.
 static func line_up(region, stop_mode: String, snapped: Dictionary) -> Dictionary:
 	var other: Dictionary = StopSites.partner(region, stop_mode, snapped)
 	if not other.is_empty():
@@ -719,7 +720,8 @@ func hover(world: Vector2, ghost: bool = true) -> void:
 		# The marker sits on the side of the street under the pointer, with an
 		# arrow for the direction its vehicles will travel: a click places a
 		# stop there.
-		# Beside a stop of the other mode, it goes on that one's platform.
+		# Beside a stop of the other mode it goes on that one's platform, and
+		# across from one of its own it mirrors it.
 		var other: Dictionary = StopSites.partner(host.region, mode, side[0])
 		at = side[0].point if other.is_empty() else other.point
 		travel = side[1]
