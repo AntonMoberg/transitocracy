@@ -9,12 +9,14 @@ extends VBoxContainer
 ## New line: click stops of the chosen mode in order (all of them show as
 ## circles, and the pointer snaps to the nearest), or a street away from them
 ## to place a new stop there and take it; the way from the last stop to the
-## pointer shows as it moves. Clicking the first stop again closes the loop. A loop may turn back at a stop (a terminus at the end
+## pointer shows as it moves. Clicking the first stop again closes the loop and
+## builds the line at once. A loop may turn back at a stop (a terminus at the end
 ## of a street): it runs on a little past the stop and reverses, a tram over a
 ## crossover onto the other track. Each metro leg is built as tunnel or viaduct,
 ## whichever is chosen when its end station is clicked. The preview shows the
-## line's effect before building. Backspace takes back the last click; Enter or a
-## double-click builds; Escape cancels.
+## line's effect while it is drawn. A line left open runs back and forth: Build
+## line, Enter or a double-click builds it. Backspace takes back the last
+## click; Escape cancels.
 ##
 ## The line takes shape as it is drawn, and a built line is reshaped the same
 ## way (Edit in the list of lines): drag one of its stops onto another stop or
@@ -33,6 +35,8 @@ const TransitGlyph = preload("res://scripts/ui/transit_glyph.gd")
 const STOPS = "stops"
 const LINE = "line"
 const PICK_PIXELS = 16.0
+## A tool tile in the drawer.
+const TILE = Vector2(64, 60)
 ## Drawing a line, stops are picked (and the marker snaps to them) from this
 ## much further away.
 const LINE_PICK_SCALE = 1.6
@@ -88,7 +92,6 @@ var stop_box: HBoxContainer
 var stop_label: Label
 var remove_stop_button: Button
 var build_button: Button
-var cancel_button: Button
 var lines_box: VBoxContainer
 
 const MODE_TIPS = {
@@ -114,17 +117,19 @@ func _ready() -> void:
 		mode_buttons[mode_name] = button
 	modes.add_child(VSeparator.new())
 	var tasks := modes
-	stops_button = _icon_button(TransitGlyph.STOP, "Place stops: click streets to place stops; click a stop to select it", "Stops")
+	stops_button = _icon_button(TransitGlyph.STOP, "Place stops: click streets to place stops; click a stop to select it")
 	stops_button.toggled.connect(func(on: bool): start_stops() if on else cancel())
 	tasks.add_child(stops_button)
-	draw_button = _icon_button(TransitGlyph.LINE, "New line: click stops in order (a street with no stop gets a new one); click the first one again to close a loop", "Line")
+	draw_button = _icon_button(TransitGlyph.LINE, "New line: click stops in order (a street with no stop gets a new one); click the first one again to close a loop")
 	draw_button.toggled.connect(func(on: bool): start() if on else cancel())
 	tasks.add_child(draw_button)
+	# Metro: how the next station or leg is built, on the same row.
 	construction_row = HBoxContainer.new()
 	construction_row.add_theme_constant_override("separation", 6)
-	add_child(construction_row)
+	modes.add_child(construction_row)
+	construction_row.add_child(VSeparator.new())
 	construction_label = Label.new()
-	construction_label.add_theme_color_override("font_color", GameHUD.MUTED)
+	construction_label.visible = false # named in the buttons' tooltips
 	construction_row.add_child(construction_label)
 	for kind in [TransitNetwork.TUNNEL, TransitNetwork.ELEVATED]:
 		var kind_button := _icon_button(TransitGlyph.TUNNEL if kind == TransitNetwork.TUNNEL else TransitGlyph.VIADUCT, "")
@@ -180,17 +185,12 @@ func _ready() -> void:
 	info.add_child(preview_label)
 	var actions := HBoxContainer.new()
 	actions.add_theme_constant_override("separation", 6)
-	add_child(actions)
+	info.add_child(actions)
 	build_button = Button.new()
 	build_button.text = "Build line"
 	build_button.focus_mode = Control.FOCUS_NONE
 	build_button.pressed.connect(build)
 	actions.add_child(build_button)
-	cancel_button = Button.new()
-	cancel_button.text = "Cancel"
-	cancel_button.focus_mode = Control.FOCUS_NONE
-	cancel_button.pressed.connect(cancel)
-	actions.add_child(cancel_button)
 	var separator := HSeparator.new()
 	separator.name = "LinesSeparator"
 	info.add_child(separator)
@@ -205,28 +205,21 @@ func _ready() -> void:
 	_refresh_controls()
 
 
-## A toggle button showing a TransitGlyph (and a short word, if given); its
-## full name is in the tooltip.
-func _icon_button(kind: String, tip: String, word: String = "") -> Button:
+## A square toggle tile showing a TransitGlyph, as a city builder's tool
+## palette; what it does is in its tooltip.
+func _icon_button(kind: String, tip: String) -> Button:
 	var button := Button.new()
 	button.toggle_mode = true
 	button.focus_mode = Control.FOCUS_NONE
 	button.tooltip_text = tip
-	button.custom_minimum_size = Vector2(50.0 + (8.0 * word.length() + 6.0 if not word.is_empty() else 0.0), 40.0)
-	var row := HBoxContainer.new()
-	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	row.alignment = BoxContainer.ALIGNMENT_CENTER
-	row.add_theme_constant_override("separation", 6)
-	row.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	button.add_child(row)
+	button.custom_minimum_size = TILE
 	var glyph := TransitGlyph.new(kind)
-	glyph.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	row.add_child(glyph)
-	if not word.is_empty():
-		var label := Label.new()
-		label.text = word
-		label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		row.add_child(label)
+	glyph.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	glyph.offset_left = 10
+	glyph.offset_right = -10
+	glyph.offset_top = 10
+	glyph.offset_bottom = -10
+	button.add_child(glyph)
 	return button
 
 
@@ -465,8 +458,11 @@ func _click_line(world: Vector2) -> void:
 	if not stop_ids.is_empty() and stop_id == stop_ids[stop_ids.size() - 1]:
 		return
 	if stop_ids.size() >= 2 and stop_id == stop_ids[0]:
+		# Closing the loop finishes the line: it is built (or saved) at once.
 		loop = true
 		_replan()
+		if not planned.is_empty():
+			build()
 		return
 	if stop_ids.has(stop_id):
 		plan_error = "The line already stops there; click the first stop to close the loop."
@@ -931,20 +927,20 @@ func _sync_map() -> void:
 func _refresh_controls() -> void:
 	if build_button == null:
 		return
-	build_button.visible = task == LINE
+	# A loop builds when it closes; a line run back and forth needs telling.
+	build_button.visible = task == LINE and stop_ids.size() >= 2
 	options.visible = task == LINE
 	build_button.text = "Save line" if editing_line_id >= 0 else "Build line"
 	var strip_rows: Array = _strip_rows() if task == LINE and host != null and host.region != null else []
 	var strip_color: String = String(TransitNetwork.find_line(host.region, editing_line_id).get("color", "26363c")) if editing_line_id >= 0 else "26363c"
 	strip.show_line(strip_rows, Color(strip_color), loop)
-	cancel_button.visible = drawing
 	build_button.disabled = planned.is_empty()
 	var metro: bool = mode == TransitNetwork.METRO
 	construction_row.visible = metro and drawing
 	construction_label.text = "New station" if task == STOPS else "Next leg"
 	for kind in construction_buttons:
 		var word: String = ({TransitNetwork.TUNNEL: "Underground", TransitNetwork.ELEVATED: "Elevated"} if task == STOPS else {TransitNetwork.TUNNEL: "Tunnel", TransitNetwork.ELEVATED: "Viaduct"})[kind]
-		construction_buttons[kind].tooltip_text = "%s: %s" % [word, ("$%s per station" % _count(TransitNetwork.METRO_BUILD[kind].stop_cost)) if task == STOPS else ("$%s per km" % _count(TransitNetwork.METRO_BUILD[kind].km_cost))]
+		construction_buttons[kind].tooltip_text = "%s: %s, %s" % [construction_label.text, word.to_lower(), ("$%s per station" % _count(TransitNetwork.METRO_BUILD[kind].stop_cost)) if task == STOPS else ("$%s per km" % _count(TransitNetwork.METRO_BUILD[kind].km_cost))]
 	var placed: int = 0
 	if host != null and host.region != null:
 		for stop in host.region.transit_stops:
@@ -960,9 +956,9 @@ func _refresh_controls() -> void:
 		if stop_ids.size() < 2:
 			hint_label.text = "Click %s in order, or %s for a new one ($%s) on the side you click (%d so far). Backspace takes back the last; Escape cancels." % [_stop_word(true), "an arterial or collector" if mode == TransitNetwork.TRAM else "a street", _count(TransitNetwork.stop_cost(mode, construction)), stop_ids.size()]
 		elif loop:
-			hint_label.text = "Loop closed: %d stops • %.1f km. Enter or Build line builds it." % [stop_ids.size(), planned.get("length_km", 0.0)]
+			hint_label.text = "Loop closed: %d stops • %.1f km. Enter builds it." % [stop_ids.size(), planned.get("length_km", 0.0)]
 		else:
-			hint_label.text = "%d stops • %.1f km. Keep clicking stops or streets, click the first stop to close the loop, or press Enter to build. Drag a stop or the line to change it." % [stop_ids.size(), planned.get("length_km", 0.0)]
+			hint_label.text = "%d stops • %.1f km. Keep clicking stops or streets; click the first stop to close the loop and build it, or Build line (Enter) to run it back and forth. Drag a stop or the line to change it; Escape cancels." % [stop_ids.size(), planned.get("length_km", 0.0)]
 	else:
 		hint_label.text = "New line: click stops or streets in order. Place stops lays out stops ahead.%s" % (" Metro lines may cross into neighboring cities." if metro else "")
 	_refresh_stop_box()

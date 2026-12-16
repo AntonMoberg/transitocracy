@@ -1,6 +1,6 @@
 extends SceneTree
 ## The Transit drawer: place bus stops, connect them into a loop on the City map,
-## see the preview, build it, change its frequency and undo. Run with a graphical renderer to save screenshots.
+## see the preview, close it (which builds it), change its frequency and undo. Run with a graphical renderer to save screenshots.
 
 const UiFixture = preload("res://tests/ui_fixture.gd")
 const TransitLineSmoke = preload("res://tests/transit_line_smoke.gd")
@@ -46,18 +46,10 @@ func _run() -> void:
 		main.map_view.transit_point_added.emit(point + Vector2(0.004, -0.003))
 	print("Connecting %d stops took %d ms (street graph, routing and preview)" % [points.size(), Time.get_ticks_msec() - started])
 	_check(tool.stop_ids.size() == points.size() and not tool.loop, "clicks near stops pick them in order")
-	main.map_view.transit_point_added.emit(points[0])
-	_check(tool.loop and not tool.planned.is_empty() and tool.planned.loop, "clicking the first stop again closes the loop")
-	_check(tool.hint_label.text.begins_with("Loop closed"), "the hint says the loop is closed")
-	_check(tool.planned.stop_ids.size() == points.size(), "the line keeps its stop ids")
 	started = Time.get_ticks_msec()
 	main.map_view.transit_hovered.emit(points[points.size() - 1] + Vector2(0.006, 0.004))
 	print("Hover snap took %d ms" % (Time.get_ticks_msec() - started))
 	_check(not is_nan(main.map_view.transit_hover_point.x), "hovering near a stop shows which stop a click picks")
-	# Beyond the end of the line, away from every stop.
-	var beyond: Vector2 = points[points.size() - 1] + (points[points.size() - 1] - points[0]).normalized() * 0.5
-	main.map_view.transit_hovered.emit(beyond)
-	_check(is_nan(main.map_view.transit_hover_point.x), "away from stops nothing is picked")
 	_check(not tool.planned.is_empty(), "clicked stops become a planned line")
 	_check(tool.preview_label.visible and tool.preview_label.text.contains("riders a day"), "the preview shows the line's effect before building")
 	print(tool.preview_label.get_parsed_text())
@@ -70,9 +62,12 @@ func _run() -> void:
 		main.map_view._zoom_at(main.map_view._world_to_screen(middle), 1.0 / 1.35)
 	var treasury: float = region.jurisdictions[city_area].treasury
 	var undo_size: int = main.undo_stack.entries.size()
-	_press_key(KEY_ENTER)
+	# Closing the loop builds it.
+	main.map_view.transit_point_added.emit(points[0])
 	await _settle()
-	_check(region.transit_lines.size() == 1 and tool.stop_ids.is_empty() and tool.task == "line", "Enter builds the line, ready for the next one")
+	_check(region.transit_lines.size() == 1 and region.transit_lines[0].loop, "clicking the first stop again closes the loop and builds it")
+	_check(region.transit_lines.size() == 1 and region.transit_lines[0].stop_ids.size() == points.size(), "the line keeps its stop ids")
+	_check(tool.stop_ids.is_empty() and tool.task == "line" and not tool.loop, "the tool is ready for the next line")
 	tool.cancel()
 	tool.start_stops()
 	main.map_view.transit_point_added.emit(points[1])

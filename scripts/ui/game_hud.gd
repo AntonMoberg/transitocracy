@@ -96,6 +96,9 @@ class Glyph extends Control:
 	var kind := ""
 	func _draw() -> void:
 		var c := Color("287b88")
+		# Drawn on a 26 x 26 grid, scaled to fit and centred.
+		var s: float = minf(size.x, size.y) / 26.0
+		draw_set_transform((size - Vector2(26, 26) * s) * 0.5, 0.0, Vector2(s, s))
 		match kind:
 			"Roads":
 				draw_line(Vector2(6,2),Vector2(2,23),c,2,true)
@@ -191,28 +194,21 @@ func _build_footer() -> void:
 	for title in ["Roads","Transit","Zoning","Map","Statistics"]:
 		var button := Button.new()
 		button.name = title
-		button.custom_minimum_size = Vector2(62,54) # six fit a 1024 px window
+		# Icons only, named in the tooltip, as a city builder's toolbar.
+		button.custom_minimum_size = Vector2(58,54) # six fit a 1024 px window
 		button.focus_mode = Control.FOCUS_NONE
 		button.toggle_mode = true
 		button.tooltip_text = title
 		tools.add_child(button)
-		var column := VBoxContainer.new()
-		column.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		column.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-		column.offset_top = 3
-		button.add_child(column)
 		var glyph := Glyph.new()
 		glyph.kind = title
-		glyph.custom_minimum_size = Vector2(26,26)
-		glyph.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 		glyph.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		column.add_child(glyph)
-		var label := Label.new()
-		label.text = title
-		label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		label.add_theme_font_size_override("font_size",12)
-		label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		column.add_child(label)
+		glyph.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		glyph.offset_left = 12
+		glyph.offset_right = -12
+		glyph.offset_top = 10
+		glyph.offset_bottom = -10
+		button.add_child(glyph)
 		section_buttons[title] = button
 		button.pressed.connect(func(): select_section("" if section==title else title))
 	row.add_child(VSeparator.new())
