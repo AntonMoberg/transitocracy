@@ -342,11 +342,35 @@ func _placeable(side: Array) -> Dictionary:
 	if fitted.is_empty():
 		plan_error = platform_fit(host.region, mode, snapped)
 		return {}
-	var close: int = TransitNetwork.stop_near(host.region, fitted.point, TransitNetwork.MODES[mode].min_gap_km * 0.5, mode, 0.0, side[1])
-	if close >= 0:
-		plan_error = "Too close to %s." % TransitNetwork.find_stop(host.region, close).name
+	var close: Dictionary = crowding(host.region, mode, fitted)
+	if not close.is_empty():
+		plan_error = "Too close to %s, %d m along the street (stops of a line are at least %d m apart)." % [close.name, roundi(close.point.distance_to(fitted.point) * 1000.0), roundi(TransitNetwork.MODES[mode].min_gap_km * 500.0)]
 		return {}
 	return fitted
+
+
+## The stop of `stop_mode` a new one at `fitted` would crowd: the nearest on
+## the same street served the same way, closer than half the mode's stop
+## spacing; {} if none. Stops across the street (the other way), round the
+## corner or on the next street over don't count.
+static func crowding(region, stop_mode: String, fitted: Dictionary) -> Dictionary:
+	var travel: Vector2 = TransitNetwork.travel_vector(fitted)
+	var reach: float = float(TransitNetwork.MODES[stop_mode].min_gap_km) * 0.5
+	var best: Dictionary = {}
+	for stop in region.transit_stops:
+		if String(stop.mode) != stop_mode:
+			continue
+		var away: Vector2 = stop.point - fitted.point
+		if away.length() >= reach:
+			continue
+		if stop_mode != TransitNetwork.METRO:
+			# Same way along the same street: its travel lines up, and it
+			# lies on the street's line, not off to the side.
+			if TransitNetwork.travel_vector(stop).dot(travel) < 0.8 or absf(away.cross(travel)) > 0.012:
+				continue
+		if best.is_empty() or away.length() < (best.point - fitted.point).length():
+			best = stop
+	return best
 
 
 ## The placed stop of the chosen mode at a fitted place (just placed), or -1.

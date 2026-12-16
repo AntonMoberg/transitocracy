@@ -177,6 +177,14 @@ func _run() -> void:
 		mirrored += 1
 	_check(mirrored > 0, "stops across the street were tried (%d)" % mirrored)
 
+	# Only stops along the same street, the same way, crowd a new one.
+	var town := {"transit_stops": [{"id": 1, "name": "East", "mode": "Bus", "point": Vector2.ZERO, "heading": 0.0, "side": 1}]}
+	var at := func(point: Vector2, heading: float, side: int) -> Dictionary: return {"point": point, "heading": heading, "side": side}
+	_check(not TransitTool.crowding(town, "Bus", at.call(Vector2(0.04, 0.0), 0.0, 1)).is_empty(), "a stop 40 m on along the same way is too close")
+	_check(TransitTool.crowding(town, "Bus", at.call(Vector2(0.04, 0.0), 0.0, -1)).is_empty(), "one across the street is not")
+	_check(TransitTool.crowding(town, "Bus", at.call(Vector2(0.012, 0.015), PI * 0.5, 1)).is_empty(), "nor one round the corner")
+	_check(TransitTool.crowding(town, "Bus", at.call(Vector2(0.03, 0.08), 0.0, 1)).is_empty(), "nor one on the next street over")
+
 	# A stop clicked at a junction slides along its street to where it fits.
 	var street_graph: Dictionary = TransitNetwork.Streets.graph(region, city_id, TransitNetwork.Streets.MAIN)
 	var tried := 0
