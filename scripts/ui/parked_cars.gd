@@ -30,6 +30,7 @@ extends Node3D
 const TrafficLayer = preload("res://scripts/ui/traffic_layer.gd")
 const TransitFleet = preload("res://scripts/ui/transit_fleet.gd")
 const ParkingLots = preload("res://scripts/ui/parking_lots.gd")
+const Driveways = preload("res://scripts/ui/driveways.gd")
 const Spots = preload("res://scripts/ui/parked_car_spots.gd")
 const TransitNetwork = preload("res://scripts/simulation/transit_network.gd")
 const Section = preload("res://scripts/simulation/street_cross_section.gd")
@@ -41,6 +42,9 @@ const CARS_PER_PERSON := 0.85
 const KERB_SHARE := 0.35
 ## Share of a flats' lot's stalls taken while all its residents are home.
 const HOME_LOT_FILL := 0.9
+## Share of houses' driveway places taken while all residents are home
+## (the rest of their cars are in the garages).
+const DRIVE_FILL := 0.7
 ## Share of visiting cars that look for a stall in a lot before the kerb.
 const LOT_SHARE := 0.8
 ## Height of a parking lot's surface (m).
@@ -66,6 +70,9 @@ const MOUTH_REACH_M := 16.0
 ## Kerb bays left out before a lot's entrance: this far to either side of
 ## it, and looked for this far out from the block's edge (m).
 const ENTRANCE_CLEAR_M := Vector2(6.0, 12.0)
+## Bays and entrances are matched by cells this wide (km): wider than an
+## entrance's reach.
+const ZONE_CELL_KM := 0.04
 
 var streets_key := 0
 var no_parking: Array = [] # bays kept clear for turning vehicles (km, as the bays)
@@ -134,21 +141,29 @@ func sync(region, city_id: int, source: Dictionary, origin_km: Vector2, ways: Ar
 	thread.start(_lay_out.bind(source.parking_bays, _districts(region, city_id), _buildings(region, city_id), _stops(region, city_id), origin_km, ways, _lot_stalls(region, city_id)), Thread.PRIORITY_LOW)
 
 
-## The stalls of each district's parking lots: {id: {"home": [[centre km,
-## direction]], "work": [...]}}.
+## The stalls of each district's parking lots, and the places on its
+## houses' driveways: {id: {"home": [[centre km, direction]], "work": [...],
+## "drive": [...], "entrances": [...]}}.
 static func _lot_stalls(region, city_id: int) -> Dictionary:
 	var result: Dictionary = {}
 	for id in region.cities[city_id]["neighborhood_ids"]:
 		var neighborhood = region.neighborhoods[id]
 		if neighborhood.street_layout == null:
 			continue
-		var stalls: Dictionary = {"home": [], "work": [], "entrances": []}
+		var stalls: Dictionary = {"home": [], "work": [], "drive": [], "entrances": []}
 		for parking in ParkingLots.for_neighborhood(neighborhood):
 			# Each stall with its lot's entrances, the ways in.
 			for stall in parking.stalls:
 				stalls["home" if parking.home else "work"].append(stall + [parking.entrances])
 			stalls.entrances.append_array(parking.entrances)
-		if not stalls.home.is_empty() or not stalls.work.is_empty():
+		for drive in Driveways.for_neighborhood(neighborhood):
+			# As a lot's stall: in by the drive's mouth, straight up it
+			# (and backed straight out: the last `true`).
+			var ways: Array = [drive.entrance]
+			for spot in drive.spots:
+				stalls.drive.append([spot[0], spot[1], drive.entrance.at, {0: [drive.entrance.at]}, ways, true])
+			stalls.entrances.append(drive.entrance)
+		if not stalls.home.is_empty() or not stalls.work.is_empty() or not stalls.drive.is_empty():
 			result[id] = stalls
 	return result
 
@@ -262,19 +277,31 @@ static func _lay_out(bays: Array, districts: Array, buildings: Dictionary, stops
 	# street, where it crosses the kerb. Zones: [at, out, half width, reach]
 	# (km, unit, m, m), the bays' markings left out there too.
 	var zones: Array = []
+	var bay_cells: Dictionary = {} # cell (ZONE_CELL_KM) -> bays
+	for id_bays in by_district:
+		for bay in by_district[id_bays]:
+			bay_cells.get_or_add(Vector2i((Vector2(bay.x, bay.y) / ZONE_CELL_KM).floor()), []).append(bay)
 	for id in lot_stalls:
 		for entrance in lot_stalls[id].entrances:
 			var kerb := INF # the nearest bays out from it: its side's
-			for id_bays in by_district:
-				for bay in by_district[id_bays]:
-					var away: Vector2 = (Vector2(bay.x, bay.y) - entrance.at) * 1000.0
-					var out: float = away.dot(entrance.out)
-					if out > -1.0 and out < float(entrance.get("reach", 0.0)) + ENTRANCE_CLEAR_M.y and absf(away.cross(entrance.out)) < ENTRANCE_CLEAR_M.x:
-						kerb = minf(kerb, out)
+			var cell := Vector2i((Vector2(entrance.at) / ZONE_CELL_KM).floor())
+			for dx in range(-1, 2):
+				for dy in range(-1, 2):
+					for bay in bay_cells.get(cell + Vector2i(dx, dy), []):
+						var away: Vector2 = (Vector2(bay.x, bay.y) - entrance.at) * 1000.0
+						var out: float = away.dot(entrance.out)
+						if out > -1.0 and out < float(entrance.get("reach", 0.0)) + ENTRANCE_CLEAR_M.y and absf(away.cross(entrance.out)) < ENTRANCE_CLEAR_M.x:
+							kerb = minf(kerb, out)
 			if kerb < INF:
-				zones.append([entrance.at, entrance.out, ENTRANCE_CLEAR_M.x, kerb + 2.0])
+				zones.append([entrance.at, entrance.out, float(entrance.get("clear", ENTRANCE_CLEAR_M.x)), kerb + 2.0])
+	var zone_cells: Dictionary = {}
+	for zone in zones:
+		var cell := Vector2i((Vector2(zone[0]) / ZONE_CELL_KM).floor())
+		for dx in range(-1, 2):
+			for dy in range(-1, 2):
+				zone_cells.get_or_add(cell + Vector2i(dx, dy), []).append(zone)
 	for id in by_district:
-		by_district[id] = by_district[id].filter(func(bay: Vector4) -> bool: return not in_zones(zones, Vector2(bay.x, bay.y)))
+		by_district[id] = by_district[id].filter(func(bay: Vector4) -> bool: return not in_zones(zone_cells.get(Vector2i((Vector2(bay.x, bay.y) / ZONE_CELL_KM).floor()), []), Vector2(bay.x, bay.y)))
 	var result: Dictionary = {"cleared": cleared, "off_street": {}, "entrance_zones": zones}
 	for id in by_district:
 		var own: Array = by_district[id].map(func(bay: Vector4) -> Array: return [Vector2(bay.x, bay.y), Vector2(bay.z, bay.w)])
@@ -282,7 +309,7 @@ static func _lay_out(bays: Array, districts: Array, buildings: Dictionary, stops
 			result[id] = _cars(own, origin_km, TrafficLayer.ROAD_HEIGHT, 0.5)
 	for id in lot_stalls:
 		var pools: Dictionary = {}
-		for kind in ["home", "work"]:
+		for kind in ["home", "work", "drive"]:
 			if not lot_stalls[id][kind].is_empty():
 				pools[kind] = _cars(lot_stalls[id][kind], origin_km, LOT_HEIGHT, 0.25)
 		result.off_street[id] = pools
@@ -322,7 +349,7 @@ static func _cars(places: Array, origin_km: Vector2, height: float, slack_m: flo
 			var paths: Dictionary = {}
 			for entrance in place[3]:
 				paths[entrance] = PackedVector2Array(place[3][entrance].map(to_m))
-			routes.append([to_m.call(place[2]), paths, lots_in[ways]])
+			routes.append([to_m.call(place[2]), paths, lots_in[ways]] + ([true] if place.size() > 5 else []))
 	return {"count": own.size(), "buffer": buffer, "bounds": bounds.grow(4.0), "routes": routes}
 
 
@@ -659,6 +686,8 @@ func update(region, state, camera_distance: float) -> void:
 			in_lots = _park(pools.work, roundi(visitors * LOT_SHARE), shadows)
 		if pools.has("home"):
 			_park(pools.home, roundi(pools.home.multimesh.instance_count * HOME_LOT_FILL * residents / maxf(own, 1.0)), shadows)
+		if pools.has("drive"):
+			_park(pools.drive, roundi(pools.drive.multimesh.instance_count * DRIVE_FILL * residents / maxf(own, 1.0)), shadows)
 		kerb[id] = residents * KERB_SHARE + visitors - in_lots
 		if lots.has(id):
 			_park(lots[id], roundi(kerb[id]), shadows)
@@ -724,6 +753,12 @@ func shown_total() -> int:
 	for lot in lots.values():
 		result += lot.multimesh.visible_instance_count
 	return result
+
+
+## Whether a route (a stall's) is a house's drive: backed straight out
+## onto the street.
+static func is_drive(route: Array) -> bool:
+	return route.size() > 3
 
 
 ## Whether a point (km) is where a lot's entrance crosses the kerb.

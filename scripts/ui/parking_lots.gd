@@ -140,6 +140,11 @@ static func _stalls(lot: Dictionary, footprints: Array, block_outline: PackedVec
 		low = low.min(local)
 		high = high.max(local)
 	var to_world := func(x: float, y: float) -> Vector2: return anchor + (u * x + v * y) / 1000.0
+	# The lot in this frame: the world's coordinates are too large for
+	# Geometry2D's point tests.
+	var shape := PackedVector2Array()
+	for point in polygon:
+		shape.append(Vector2((point - anchor).dot(u), (point - anchor).dot(v)) * 1000.0)
 	var near_box: Rect2 = Rect2(anchor, Vector2.ZERO)
 	for point in polygon:
 		near_box = near_box.expand(point)
@@ -289,7 +294,7 @@ static func _stalls(lot: Dictionary, footprints: Array, block_outline: PackedVec
 			var x: float = low.x + EDGE_M
 			while x + STALL_WIDTH_M <= high.x - EDGE_M + 0.01:
 				var corners: Array = [to_world.call(x + 0.2, y + 0.2), to_world.call(x + STALL_WIDTH_M - 0.2, y + 0.2), to_world.call(x + STALL_WIDTH_M - 0.2, y + STALL_DEPTH_M - 0.2), to_world.call(x + 0.2, y + STALL_DEPTH_M - 0.2)]
-				var fits: bool = corners.all(func(corner: Vector2) -> bool: return Geometry2D.is_point_in_polygon(corner, polygon))
+				var fits: bool = [Vector2(x + 0.2, y + 0.2), Vector2(x + STALL_WIDTH_M - 0.2, y + 0.2), Vector2(x + STALL_WIDTH_M - 0.2, y + STALL_DEPTH_M - 0.2), Vector2(x + 0.2, y + STALL_DEPTH_M - 0.2)].all(func(corner: Vector2) -> bool: return Geometry2D.is_point_in_polygon(corner, shape))
 				if fits:
 					var outline := PackedVector2Array(corners)
 					fits = not nearby.any(func(footprint: PackedVector2Array) -> bool: return not Geometry2D.intersect_polygons(footprint, outline).is_empty())
@@ -310,7 +315,7 @@ static func _stalls(lot: Dictionary, footprints: Array, block_outline: PackedVec
 			var steps: int = maxi(1, ceili(a.distance_to(b) / 3.0))
 			for step in range(steps + 1):
 				var point: Vector2 = a.lerp(b, float(step) / steps)
-				if not Geometry2D.is_point_in_polygon(to_world.call(point.x, point.y), polygon):
+				if not Geometry2D.is_point_in_polygon(point, shape):
 					inside = false
 					break
 			paved_ways[key] = inside and clear_way.call(a, b)
@@ -563,7 +568,7 @@ static func _stalls(lot: Dictionary, footprints: Array, block_outline: PackedVec
 				if used.has(cell):
 					continue
 				var centre := low + (Vector2(cell) + Vector2(0.5, 0.5)) * GREEN_CELL_M
-				if not Geometry2D.is_point_in_polygon(to_world.call(centre.x, centre.y), polygon):
+				if not Geometry2D.is_point_in_polygon(centre, shape):
 					continue
 				var in_building := false
 				for index in range(blocks.size()):

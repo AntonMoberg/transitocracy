@@ -71,6 +71,10 @@ const YARD_PATIENCE := 30.0
 const TURN_M := 5.0
 ## Corners of a car's way in a lot are rounded over this far (m) each side.
 const YARD_TURN_M := 3.0
+## A car backing off a house's drive swings this far (m) up the lane.
+const DRIVE_SWING_M := 4.5
+## The lane is held this far (m) behind where its rear swings to.
+const HOLD_REAR_M := 3.5
 ## In a lot, cars keep this far (m) right of the driveway's and aisles' middle.
 const LOT_LANE_M := 1.6
 ## Pulling out of or into a place: at most this fast (m/s), over this much
@@ -141,6 +145,9 @@ var serve_wait := 0.0
 ## speed, color, spot, out (leaving: joins `track` at `anchor`), back (m of
 ## the path driven in reverse, backing out of the stall), wait, size}.
 var yards: Array = []
+## Lanes cars back across off houses' drives: track -> [Vector2(from s,
+## to s)]; cars on them stop before.
+var lane_holds: Dictionary = {}
 var car_move := PackedByteArray() # 0 on its lane; 1 pulling out of a place; 2 pulling into one; 3 turning into a parking lot
 var car_anchor := PackedFloat32Array() # where on the lane the pull starts (1) or ends (2)
 var car_span := PackedFloat32Array() # the length of lane the pull takes
@@ -284,6 +291,7 @@ func clear_cars() -> void:
 	car_spot.clear()
 	car_route.clear()
 	yards.clear()
+	lane_holds.clear()
 	if parking != null and is_instance_valid(parking):
 		parking.release_all()
 	count = 0
@@ -727,15 +735,32 @@ func _pull_out_at(track, spot: Dictionary) -> bool:
 	if spot.has("route"):
 		# Backing out of a stall, out by the lot's mouth; it joins the lane
 		# there when there is a gap.
+		var drive: bool = parking.is_drive(spot.route)
+		if drive and (spot.s < DRIVE_SWING_M or not _gap_at(track, spot.s - DRIVE_SWING_M)):
+			return false # a car is coming: it waits on the drive
 		var colour: Color = parking.take(spot)
 		var path: PackedVector2Array = parking.path_in(spot.route, int(spot.mouth), spot.at)
 		path.reverse()
 		var join: float = minf(spot.s + TURN_M, track.length - lanes.way_stop[track.way] - 1.0)
+		var back: float = path[0].distance_to(path[1])
+		if drive:
+			# Off a house's drive: backed down it and round into the lane,
+			# then forward.
+			path = _backed_out(spot.at, path[1], ParkedCarsSpots.point(track, spot.s), ParkedCarsSpots.point(track, spot.s - DRIVE_SWING_M))
+			back = 0.0
+			for index in range(1, path.size()):
+				back += path[index - 1].distance_to(path[index])
+			join = minf(spot.s + TURN_M, track.length - lanes.way_stop[track.way] - 1.0)
 		path.append(ParkedCarsSpots.point(track, join))
-		path = _keep_right(path)
-		var yard: Dictionary = _add_yard(path, 0.0, maxi(0, COLORS.find(colour)), null, true, path[0].distance_to(path[1]))
+		if not drive:
+			path = _keep_right(path)
+		var yard: Dictionary = _add_yard(path, 0.0, maxi(0, COLORS.find(colour)), null, true, back)
 		yard["track"] = track
 		yard["anchor"] = join
+		if drive:
+			# The lane it swings across is its own till it is on its way.
+			yard["hold"] = Vector2(spot.s - DRIVE_SWING_M - HOLD_REAR_M, join + 3.0)
+			lane_holds.get_or_add(track, []).append(yard.hold)
 		yard["head_out"] = (ParkedCarsSpots.point(track, join + 1.0) - ParkedCarsSpots.point(track, join - 1.0)).normalized()
 		trip_ends.out[spot.kind] += 1
 		return true
@@ -845,6 +870,31 @@ static func _keep_right(path: PackedVector2Array) -> PackedVector2Array:
 	return result
 
 
+## Backing off a drive: from `at` down to its mouth, then round (gently:
+## no corner for _rounded to cut) to `to` on the lane, whose line `kerb`
+## is where the drive meets it.
+static func _backed_out(at: Vector2, mouth: Vector2, kerb: Vector2, to: Vector2) -> PackedVector2Array:
+	var path := PackedVector2Array([at])
+	var steps := 40
+	for step in range(steps + 1):
+		var t: float = float(step) / steps
+		path.append(mouth.lerp(kerb, t).lerp(kerb.lerp(to, t), t))
+	return path
+
+
+## Whether a car may come onto the lane at `s`: none just ahead, nor
+## coming up behind.
+func _gap_at(track, s: float) -> bool:
+	var at := 0
+	while at < track.cars.size() and car_s[track.cars[at]] > s:
+		at += 1
+	if at > 0 and car_s[track.cars[at - 1]] - s < room(track.cars[at - 1]) + 2.0:
+		return false
+	if at < track.cars.size() and s - car_s[track.cars[at]] < SPACING_M + 12.0 + car_speed[track.cars[at]] * 2.5:
+		return false
+	return not zoned(track, s)
+
+
 func _add_yard(path: PackedVector2Array, speed: float, colour: int, spot, out: bool, back: float) -> Dictionary:
 	path = _rounded(path, back)
 	var stations := PackedFloat32Array([0.0])
@@ -856,7 +906,7 @@ func _add_yard(path: PackedVector2Array, speed: float, colour: int, spot, out: b
 
 
 ## A lot path with its corners rounded (up to YARD_TURN_M before and after
-## each), but not where it stops backing (`back` m along it).
+## each), but not while backing (the first `back` m) nor where that stops.
 static func _rounded(path: PackedVector2Array, back: float) -> PackedVector2Array:
 	var result := PackedVector2Array([path[0]])
 	var along := 0.0
@@ -865,7 +915,7 @@ static func _rounded(path: PackedVector2Array, back: float) -> PackedVector2Arra
 		var before: Vector2 = path[index] - path[index - 1]
 		var after: Vector2 = path[index + 1] - path[index]
 		var bend: float = absf(before.angle_to(after))
-		if (back > 0.0 and absf(along - back) < 0.01) or bend < 0.05 or bend > 2.9:
+		if (back > 0.0 and along < back + 0.01) or bend < 0.05 or bend > 2.9:
 			result.append(path[index])
 			continue
 		var reach: float = minf(YARD_TURN_M, minf(before.length(), after.length()) * 0.5)
@@ -882,6 +932,10 @@ static func _rounded(path: PackedVector2Array, back: float) -> PackedVector2Arra
 ## Cars in parking lots: along their paths, into their stalls or out to
 ## the lane, where they wait for a gap.
 func _drive_yards(delta: float) -> void:
+	lane_holds.clear()
+	for yard in yards:
+		if yard.has("hold") and yard.size >= 1.0:
+			lane_holds.get_or_add(yard.track, []).append(yard.hold)
 	var kept: Array = []
 	for yard in yards:
 		var length: float = yard.stations[-1]
@@ -1279,6 +1333,9 @@ func _drive(delta: float) -> void:
 				ahead = minf(ahead, track.zone.x - ZONE_M)
 			elif on_curve and track.target.zone_owner >= 0 and car_ride[id] != track.target.zone_owner and fleet.zone_of(track.target) != null:
 				ahead = minf(ahead, track.length + track.target.zone.x - ZONE_M)
+			for held in lane_holds.get(track, []):
+				if s < held.x:
+					ahead = minf(ahead, held.x - HOLD_REAR_M) # a car backing out
 			if car_move[id] == 1:
 				wanted = minf(wanted, PULL_SPEED)
 			elif car_move[id] == 3:
@@ -1334,7 +1391,8 @@ func _drive(delta: float) -> void:
 				var spot: Dictionary = car_spot[id]
 				var path := PackedVector2Array([ParkedCarsSpots.point(track, s)])
 				path.append_array(parking.path_in(spot.route, int(spot.mouth), spot.at))
-				path = _keep_right(path)
+				if not parking.is_drive(spot.route):
+					path = _keep_right(path)
 				car_spot[id] = null # it keeps its place, in the lot
 				var yard: Dictionary = _add_yard(path, minf(speed, YARD_SPEED), car_color[id], spot, false, 0.0)
 				yard["head_in"] = (ParkedCarsSpots.point(track, s + 1.0) - ParkedCarsSpots.point(track, s - 1.0)).normalized()
