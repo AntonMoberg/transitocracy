@@ -76,9 +76,14 @@ var construction_buttons: Dictionary = {}
 var stops_button: Button
 var draw_button: Button
 var headway_input: SpinBox
+var options: HBoxContainer # the new line's frequency
 var hint_label: Label
 var preview_label: RichTextLabel
 var strip: LineStrip
+## What the tools show and set (the hint, the new line's frequency, the
+## stop strip, the preview, the list of lines): main puts it in the HUD's side
+## panel, the tools themselves in the toolbar drawer.
+var info := VBoxContainer.new()
 var stop_box: HBoxContainer
 var stop_label: Label
 var remove_stop_button: Button
@@ -95,6 +100,8 @@ const MODE_TIPS = {
 
 func _ready() -> void:
 	add_theme_constant_override("separation", 8)
+	info.add_theme_constant_override("separation", 8)
+	info.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	var modes := HBoxContainer.new()
 	modes.add_theme_constant_override("separation", 6)
 	add_child(modes)
@@ -105,9 +112,8 @@ func _ready() -> void:
 		button.pressed.connect(_choose_mode.bind(mode_name))
 		modes.add_child(button)
 		mode_buttons[mode_name] = button
-	var tasks := HBoxContainer.new()
-	tasks.add_theme_constant_override("separation", 6)
-	add_child(tasks)
+	modes.add_child(VSeparator.new())
+	var tasks := modes
 	stops_button = _icon_button(TransitGlyph.STOP, "Place stops: click streets to place stops; click a stop to select it", "Stops")
 	stops_button.toggled.connect(func(on: bool): start_stops() if on else cancel())
 	tasks.add_child(stops_button)
@@ -126,9 +132,9 @@ func _ready() -> void:
 		kind_button.pressed.connect(_choose_construction.bind(kind))
 		construction_row.add_child(kind_button)
 		construction_buttons[kind] = kind_button
-	var options := HBoxContainer.new()
+	options = HBoxContainer.new()
 	options.add_theme_constant_override("separation", 8)
-	add_child(options)
+	info.add_child(options)
 	var every := Label.new()
 	every.text = "Every"
 	every.add_theme_color_override("font_color", GameHUD.MUTED)
@@ -146,17 +152,17 @@ func _ready() -> void:
 	hint_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	hint_label.add_theme_color_override("font_color", GameHUD.MUTED)
 	hint_label.add_theme_font_size_override("font_size", 13)
-	add_child(hint_label)
+	info.add_child(hint_label)
 	strip = LineStrip.new()
 	strip.visible = false
 	strip.remove_requested.connect(func(index: int) -> void:
 		_drop_from_draft(index)
 		_replan())
 	strip.hovered.connect(_strip_hovered)
-	add_child(strip)
+	info.add_child(strip)
 	stop_box = HBoxContainer.new()
 	stop_box.add_theme_constant_override("separation", 6)
-	add_child(stop_box)
+	info.add_child(stop_box)
 	stop_label = Label.new()
 	stop_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	stop_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -171,7 +177,7 @@ func _ready() -> void:
 	preview_label.fit_content = true
 	preview_label.scroll_active = false
 	preview_label.custom_minimum_size.x = 300
-	add_child(preview_label)
+	info.add_child(preview_label)
 	var actions := HBoxContainer.new()
 	actions.add_theme_constant_override("separation", 6)
 	add_child(actions)
@@ -185,15 +191,17 @@ func _ready() -> void:
 	cancel_button.focus_mode = Control.FOCUS_NONE
 	cancel_button.pressed.connect(cancel)
 	actions.add_child(cancel_button)
-	add_child(HSeparator.new())
+	var separator := HSeparator.new()
+	separator.name = "LinesSeparator"
+	info.add_child(separator)
 	var heading := Label.new()
 	heading.text = "LINES"
 	heading.add_theme_font_size_override("font_size", 12)
 	heading.add_theme_color_override("font_color", GameHUD.ACCENT)
-	add_child(heading)
+	info.add_child(heading)
 	lines_box = VBoxContainer.new()
 	lines_box.add_theme_constant_override("separation", 6)
-	add_child(lines_box)
+	info.add_child(lines_box)
 	_refresh_controls()
 
 
@@ -924,6 +932,7 @@ func _refresh_controls() -> void:
 	if build_button == null:
 		return
 	build_button.visible = task == LINE
+	options.visible = task == LINE
 	build_button.text = "Save line" if editing_line_id >= 0 else "Build line"
 	var strip_rows: Array = _strip_rows() if task == LINE and host != null and host.region != null else []
 	var strip_color: String = String(TransitNetwork.find_line(host.region, editing_line_id).get("color", "26363c")) if editing_line_id >= 0 else "26363c"

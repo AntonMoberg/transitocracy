@@ -516,6 +516,7 @@ func _build_interface() -> void:
 	transit_tool = TransitTool.new()
 	transit_tool.host = self
 	hud.slots.Transit.add_child(transit_tool)
+	hud.add_side_panel("Transit").add_child(transit_tool.info)
 	map_view.transit_point_added.connect(transit_tool.add_point)
 	map_view.transit_hovered.connect(transit_tool.hover)
 	# Drawing or editing a line, its stops and stretches are dragged.

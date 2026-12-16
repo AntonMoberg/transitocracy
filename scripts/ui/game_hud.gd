@@ -21,6 +21,9 @@ var inspector_panel: PanelContainer
 var inspector_body: VBoxContainer
 var inspector_scroll: ScrollContainer
 var drawers: Dictionary = {}
+## Panels on the left for what an open section's tools show (add_side_panel).
+var side_panels: Dictionary = {}
+var layout_queued := false
 var slots: Dictionary = {}
 var section_buttons: Dictionary = {}
 var tool_buttons: Dictionary = {}
@@ -43,6 +46,7 @@ var shape_status: Label
 var zoning_details_button: Button
 var demand_meter: Control
 const SHAPE_BAR_HEIGHT = 92.0
+const SIDE_WIDTH = 410.0 # a side panel (add_side_panel)
 
 
 ## Demand for new homes and jobs (GrowthDirector.demand): two bars, 0..1.
@@ -440,6 +444,40 @@ func _heading(title: String, close: Callable) -> HBoxContainer:
 	return row
 
 
+## A panel on the left, under the info buttons, for what a section's tools
+## show and set, open while the section is; it is as tall as its content
+## (scrolling past the screen). Returns its body.
+func add_side_panel(title: String) -> VBoxContainer:
+	var panel := PanelContainer.new()
+	panel.name = title + "Side"
+	panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	panel.visible = false
+	add_child(panel)
+	var scroll := ScrollContainer.new()
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	panel.add_child(scroll)
+	var body := VBoxContainer.new()
+	body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	body.add_theme_constant_override("separation", 8)
+	scroll.add_child(body)
+	body.minimum_size_changed.connect(_queue_layout)
+	if slots.has(title):
+		slots[title].minimum_size_changed.connect(_queue_layout)
+	side_panels[title] = panel
+	slots[title + "Side"] = body
+	_layout()
+	return body
+
+
+## Lay out again once this frame's changes are in (a panel's content grew).
+func _queue_layout() -> void:
+	if not layout_queued:
+		layout_queued = true
+		(func() -> void:
+			layout_queued = false
+			_layout()).call_deferred()
+
+
 ## Places the level navigation widgets (breadcrumb, minimap, hover card) on the HUD.
 func attach_navigation(crumbs: Control, overview: Control, card: Control) -> void:
 	breadcrumb = crumbs
@@ -590,6 +628,11 @@ func _layout() -> void:
 	for key in drawers:
 		var width: float = minf(900.0 if key=="Statistics" else (340.0 if key=="Menu" else (440.0 if key=="Transit" else 760.0)),available_width)
 		var height: float = minf({"Roads":240.0,"Transit":430.0,"Zoning":220.0,"Map":190.0,"Statistics":420.0,"Menu":340.0}[key],size.y-FOOTER_HEIGHT-24)
+		if side_panels.has(key):
+			# Only tools left in the drawer: as small as they are.
+			var tools: Vector2 = slots[key].get_combined_minimum_size()
+			width = minf(maxf(300.0, tools.x + 48.0), available_width)
+			height = minf(tools.y + 70.0, size.y-FOOTER_HEIGHT-24)
 		# Tool drawers open in the middle, over the toolbar's buttons.
 		drawers[key].position = Vector2(available_width-width+12 if key=="Menu" else 12.0+(available_width-width)*0.5,size.y-FOOTER_HEIGHT-height-12)
 		drawers[key].size = Vector2(width,height)
@@ -609,10 +652,21 @@ func _layout() -> void:
 	if info_bar != null:
 		info_bar.position = Vector2(12, top)
 		info_bar.size = info_bar.get_combined_minimum_size()
+	var left := 12.0
+	for key in side_panels:
+		var panel: PanelContainer = side_panels[key]
+		panel.visible = key == section
+		if panel.visible:
+			var below: float = top + (info_bar.size.y + 8.0 if info_bar != null else 0.0)
+			var content: float = slots[key + "Side"].get_combined_minimum_size().y + 26.0
+			var room: float = size.y - FOOTER_HEIGHT - 12.0 - below
+			panel.position = Vector2(12.0, below)
+			panel.size = Vector2(SIDE_WIDTH, clampf(content, 60.0, maxf(60.0, room)))
+			left = 12.0 + SIDE_WIDTH + 12.0
 	if minimap != null:
 		minimap.position = Vector2(12, size.y - FOOTER_HEIGHT - 12 - minimap.size.y)
 		minimap.visible = section.is_empty() or section == "Menu"
-	safe_area_changed.emit(Vector4(12,top,inspector_width+24 if inspector_panel.visible else 12.0,bottom))
+	safe_area_changed.emit(Vector4(left,top,inspector_width+24 if inspector_panel.visible else 12.0,bottom))
 
 
 ## Shows a town's demand (GrowthDirector.demand) in the shape bar.
