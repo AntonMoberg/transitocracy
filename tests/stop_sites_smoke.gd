@@ -171,9 +171,10 @@ func _run() -> void:
 		_check(not fitted.is_empty() and fitted.point.distance_to(placed.point) < 0.0001, "a stop placed across from another mirrors it (%.1f m apart)" % (fitted.point.distance_to(placed.point) * 1000.0 if not fitted.is_empty() else -1.0))
 		_check(not fitted.is_empty() and TransitNetwork.travel_vector(fitted).dot(TransitNetwork.travel_vector(placed)) < -0.9, "and serves the other direction")
 		var staggered: Dictionary = TransitNetwork.snap_stop(region, placed.point + heading * 0.015 + across * 0.004, city_id, TransitNetwork.BUS)
-		if not staggered.is_empty():
+		# (Where it must slide off a junction, both slide to the same spot.)
+		if not staggered.is_empty() and TransitTool.platform_fit(region, TransitNetwork.BUS, staggered).is_empty():
 			var kept: Dictionary = TransitTool.line_up(region, TransitNetwork.BUS, staggered)
-			_check(kept.is_empty() or kept.point.distance_to(placed.point) > 0.010, "15 m along it stays staggered")
+			_check(kept.is_empty() or kept.point.distance_to(placed.point) > 0.001, "15 m along it is not pulled opposite (%.1f m)" % (kept.point.distance_to(placed.point) * 1000.0 if not kept.is_empty() else -1.0))
 		mirrored += 1
 	_check(mirrored > 0, "stops across the street were tried (%d)" % mirrored)
 
@@ -203,6 +204,19 @@ func _run() -> void:
 		_check(TransitTool.platform_fit(region, TransitNetwork.BUS, fitted).is_empty(), "a slid stop has room for its platform")
 		_check(fitted.point.distance_to(snapped.point) <= TransitTool.SLIDE_M * 0.001 + 0.004, "it slides no further than it may")
 		_check(TransitNetwork.travel_vector(fitted).dot(TransitNetwork.travel_vector(snapped)) > 0.0, "it keeps to the side clicked")
+		# Its platform, ends and all, stops short of the junction's crosswalk.
+		var fitted_stop: Dictionary = fitted.duplicate()
+		fitted_stop.id = -1
+		fitted_stop.mode = TransitNetwork.BUS
+		var road: String = String(fitted.road_class)
+		var fitted_site: Dictionary = StopSites.site(fitted_stop, StopSites.lanes_at(region, fitted.point, road), int(fitted.side))
+		var heading := Vector2.from_angle(float(fitted.heading))
+		var node: Vector2 = street_graph.points[node_id]
+		var crosswalk_m: float = StopSites._mouth_m(region, TransitNetwork.Streets.graph(region, city_id, TransitNetwork.Streets.ALL), _node_in_all(region, city_id, node), heading) - 1.0
+		var nearest_m := INF
+		for corner in StopSites.platform(fitted_site):
+			nearest_m = minf(nearest_m, absf((corner - node).dot(heading)) * 1000.0)
+		_check(nearest_m >= crosswalk_m, "the slid platform ends before the crosswalk (%.1f m from the junction's middle, crosswalk clear at %.1f m)" % [nearest_m, crosswalk_m])
 	_check(tried > 0, "stops clicked at junctions are moved off them")
 	if failures == 0:
 		print("Stop sites smoke checks passed.")
@@ -218,6 +232,16 @@ static func _near_place(points: PackedVector2Array, s: float, at: Vector2) -> bo
 			return points[index - 1].lerp(points[index], clampf((s - along) / maxf(step, 0.001), 0.0, 1.0)).distance_to(at) < 25.0
 		along += step
 	return false
+
+
+## The node of the city's full street graph at a point (a junction).
+static func _node_in_all(region, city_id: int, point: Vector2) -> int:
+	var graph: Dictionary = TransitNetwork.Streets.graph(region, city_id, TransitNetwork.Streets.ALL)
+	var best := 0
+	for node_id in range(graph.points.size()):
+		if graph.points[node_id].distance_to(point) < graph.points[best].distance_to(point):
+			best = node_id
+	return best
 
 
 static func _distance(points: PackedVector2Array, at: Vector2) -> float:

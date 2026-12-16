@@ -403,7 +403,7 @@ static func platform_fit(region, stop_mode: String, snapped: Dictionary) -> Stri
 	var needed: float = StopSites.room_needed_km(stop_mode, road_class, lanes)
 	if StopSites.junction_room_km(region, snapped) >= needed:
 		return ""
-	return "No room for the %s here: it needs %d m of street clear of junctions either side." % [_kind_word(StopSites.kind_for(stop_mode, road_class, lanes)), roundi(needed * 1000.0)]
+	return "No room for the %s here: it needs %d m of street clear of the crosswalks either side." % [_kind_word(StopSites.kind_for(stop_mode, road_class, lanes)), roundi(needed * 1000.0)]
 
 
 ## A snapped stop moved along its street, as little as it takes, to where

@@ -279,23 +279,45 @@ static func reach_m(mode: String, road_class: String, lanes: int) -> float:
 	return half
 
 
-## How much of a street a stop of `mode` needs either side of it before a
-## junction (km): its platform and the tapers.
+## How much of a street a stop of `mode` needs either side of it, clear of
+## a junction's mouth (km): its platform and its ends; an island also the
+## first half of the lanes' swing round it.
 static func room_needed_km(mode: String, road_class: String, lanes: int) -> float:
 	if not PLATFORM_M.has(mode):
 		return 0.0
-	var half: float = float(PLATFORM_M[mode]) * 0.5
-	match kind_for(mode, road_class, lanes):
-		BULB:
-			half += BULB_TAPER_M
-		ISLAND:
-			half += NOSE_M + (LANE_TAPER_M * 0.5)
-	# The junction's own mouth: its crosswalk and the street across.
-	return (half + 6.0) * 0.001
+	var reach: float = reach_m(mode, road_class, lanes)
+	if kind_for(mode, road_class, lanes) == ISLAND:
+		reach += LANE_TAPER_M * 0.5
+	return reach * 0.001
 
 
-## How far along the street a snapped stop is from the nearest junction or
-## street end (km), measured on the city's full street graph.
+## How far a junction's mouth reaches up a street from its middle (m): the
+## widest street crossing it, its crosswalk standing off that street's kerb
+## and the stretch kept clear past it (as StreetDetailGeometry paints them),
+## and a metre to spare. A street's own dead end has no crosswalk.
+const CROSSWALK_CLEAR_M := 0.3 + 3.0 + 1.5 + 1.0
+
+static func _mouth_m(region, street_graph: Dictionary, node_id: int, heading: Vector2) -> float:
+	var node: Vector2 = street_graph.points[node_id]
+	var widest := 0.0
+	for edge_id in street_graph.adjacency[node_id]:
+		var edge: Dictionary = street_graph.edges[edge_id]
+		var path: PackedVector2Array = edge.path
+		var out: Vector2 = (path[1] - path[0]) if int(edge.a) == node_id else (path[-2] - path[-1])
+		if out.length() <= 0.0 or absf(out.normalized().dot(heading)) > 0.95:
+			continue # the stop's own street, going on through
+		var road_class: String = String(edge.get("class", Roads.LOCAL))
+		var lanes: int = lanes_at(region, node + out.normalized() * 0.01, road_class)
+		var half: float = Section.carriageway(road_class, lanes) * 0.5 + Section.KERB_M
+		# At a slant the crossing street's kerb is further up this one.
+		var sine: float = maxf(0.3, absf(out.normalized().cross(heading)))
+		widest = maxf(widest, half / sine)
+	return widest + CROSSWALK_CLEAR_M if widest > 0.0 else 2.0
+
+
+## How much of its street a snapped stop has clear on its nearer side (km):
+## from the stop to the mouth of the nearest junction (_mouth_m), or to the
+## street's end, measured on the city's full street graph.
 static func junction_room_km(region, snapped: Dictionary) -> float:
 	var street_graph: Dictionary = Streets.graph(region, int(snapped.city_id), Streets.ALL)
 	var heading := Vector2.from_angle(float(snapped.get("heading", 0.0)))
@@ -310,5 +332,5 @@ static func junction_room_km(region, snapped: Dictionary) -> float:
 		if absf(away.x) > 0.08 or absf(away.y) > 0.08:
 			continue
 		if absf(away.cross(heading)) < across_km:
-			room = minf(room, absf(away.dot(heading)))
+			room = minf(room, absf(away.dot(heading)) - _mouth_m(region, street_graph, node_id, heading) * 0.001)
 	return room
