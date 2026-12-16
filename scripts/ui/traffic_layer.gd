@@ -232,6 +232,7 @@ func set_lanes(new_lanes) -> void:
 		if track.target == null:
 			staying[track.key] = track
 	lanes = new_lanes
+	_sweeps.clear()
 	let_in.clear()
 	active = []
 	var ways: int = lanes.way_from.size()
@@ -1467,7 +1468,12 @@ func _may_enter(id: int, track, next, left: float) -> int:
 		return FULL
 	var target = next.target
 	if target.curve_id >= 0 and target.curve_id != next.curve_id and not lanes.curves[target.curve_id].cars.is_empty():
-		return WAIT # another car is turning into that lane
+		# Another car is turning into that lane: wait, unless the last of
+		# them will be in it well ahead, to follow there.
+		var merging = lanes.curves[target.curve_id]
+		var last: int = merging.cars[-1]
+		if merging.length - car_s[last] + room(id) + MERGE_GAP_M > next.length + left:
+			return WAIT
 	if not target.cars.is_empty():
 		var last: int = target.cars[-1]
 		# A long one also wants room for its own length, if the street has it.
@@ -1516,6 +1522,12 @@ func _may_enter(id: int, track, next, left: float) -> int:
 			continue # it follows that one at a distance
 		if curve != next and (not curve.cars.is_empty() or (curve.tail >= 0 and fleet.tail_on(curve) > 0.0)) and lanes.conflict(curve, next):
 			return WAIT
+		# A tram's long body swings wide of its lane in a turn: cars keep
+		# out of where it sweeps (beside it, or into its path's corner).
+		if curve != next and curve.source != track and _tram_on(curve) and _swept(curve, next):
+			return WAIT
+	if car_ride[id] < 0 and _tram_drawn_over(next):
+		return WAIT # a tram's body (as drawn on its rails) lies across the way
 	var gap: float = lerpf(GAP_SECONDS, SHORT_GAP_SECONDS, clampf(car_wait[id] / 30.0, 0.0, 1.0))
 	for way in lanes.node_in[node]:
 		var other_rank: int = _rank(way)
@@ -1524,7 +1536,8 @@ func _may_enter(id: int, track, next, left: float) -> int:
 				continue
 			for car in other.cars:
 				var path = car_next[car] if car_decided[car] == 1 else null
-				if car_decided[car] == 1 and (path == null or not lanes.conflict(path, next)):
+				var swept: bool = path != null and _is_tram(car) and _swept(path, next)
+				if car_decided[car] == 1 and (path == null or (not lanes.conflict(path, next) and not swept)):
 					continue # its trip ends here, or it goes clear of this one
 				if car_go[car] == 1:
 					return WAIT
@@ -1554,6 +1567,112 @@ func _may_enter(id: int, track, next, left: float) -> int:
 		if not fleet.claim(ride, (ride.step + 1) % ride.plan.steps.size(), car_wait[id] > LET_IN_SECONDS):
 			return WAIT
 	return GO
+
+
+## Into a lane another car is turning into, a car goes only when that one
+## will be in it at least its own room and this much (m) ahead.
+const MERGE_GAP_M := 6.0
+
+
+## A tram's body (drawn as straight sections between points of its path)
+## and a car's path come no nearer (m) than half the tram's width, half a
+## car's and a little room.
+const TRAM_CLEAR_M := TransitFleet.HALF_WIDTH + 0.8 + 0.3
+
+
+func _is_tram(id: int) -> bool:
+	return car_ride[id] >= 0 and fleet != null and fleet.rides.has(car_ride[id]) and fleet.rides[car_ride[id]].plan.tram
+
+
+## Whether a tram is on a curve, or its tail still is.
+func _tram_on(curve) -> bool:
+	if curve.tail >= 0 and fleet.tail_on(curve) > 0.0 and fleet.rides.has(curve.tail) and fleet.rides[curve.tail].plan.tram:
+		return true
+	for car in curve.cars:
+		if _is_tram(car):
+			return true
+	return false
+
+
+var _sweeps: Dictionary = {} # [tram's curve, other curve] -> whether it sweeps it
+
+
+## Whether a tram taking curve `a` reaches, with its body's sections cutting
+## inside the turn, a car taking `b` (or standing at its lane's end).
+func _swept(a, b) -> bool:
+	var key := [a, b]
+	if _sweeps.has(key):
+		return _sweeps[key]
+	var reach: float = TransitFleet.TRAM_LENGTH
+	var path: PackedVector2Array = _stretch(a.source.points, a.source.length - reach, a.source.length)
+	path.append_array(a.points)
+	path.append_array(_stretch(a.target.points, 0.0, minf(reach, a.target.length)))
+	var lengths := PackedFloat32Array([0.0])
+	for index in range(1, path.size()):
+		lengths.append(lengths[-1] + path[index - 1].distance_to(path[index]))
+	var other: PackedVector2Array = _stretch(b.source.points, b.source.length - 6.0, b.source.length)
+	other.append_array(b.points)
+	var each: float = reach / float(TransitFleet.TRAM_SECTIONS)
+	var start: float = minf(reach, a.source.length)
+	var result := false
+	var front: float = start
+	while front <= lengths[-1] and not result:
+		for section in range(TransitFleet.TRAM_SECTIONS):
+			var p: Vector2 = _along(path, lengths, front - TransitFleet.CAR_FRONT - each * section)
+			var q: Vector2 = _along(path, lengths, front - TransitFleet.CAR_FRONT - each * (section + 1))
+			for index in range(1, other.size()):
+				var closest: PackedVector2Array = Geometry2D.get_closest_points_between_segments(p, q, other[index - 1], other[index])
+				if closest[0].distance_to(closest[1]) < TRAM_CLEAR_M:
+					result = true
+					break
+			if result:
+				break
+		front += 1.5
+	_sweeps[key] = result
+	return result
+
+
+## Whether any tram's body, where it is drawn now, lies across `curve`.
+func _tram_drawn_over(curve) -> bool:
+	if fleet == null:
+		return false
+	var start: Vector2 = curve.points[0]
+	for ride in fleet.rides.values():
+		if ride.id < 0 or not ride.plan.tram:
+			continue
+		var front: Vector2 = fleet.place(ride, 0.0)
+		if front.distance_to(start) > ride.plan.length + curve.length + 10.0:
+			continue
+		var each: float = ride.plan.length / float(TransitFleet.TRAM_SECTIONS)
+		var p: Vector2 = front
+		for section in range(TransitFleet.TRAM_SECTIONS):
+			var q: Vector2 = fleet.place(ride, each * (section + 1))
+			for index in range(1, curve.points.size()):
+				var closest: PackedVector2Array = Geometry2D.get_closest_points_between_segments(p, q, curve.points[index - 1], curve.points[index])
+				if closest[0].distance_to(closest[1]) < TRAM_CLEAR_M:
+					return true
+			p = q
+	return false
+
+
+## The points of a polyline from `from` to `to` (m along it), every 2 m.
+static func _stretch(points: PackedVector2Array, from: float, to: float) -> PackedVector2Array:
+	var result := PackedVector2Array()
+	var at: float = maxf(0.0, from)
+	while at < to:
+		result.append(TransitFleet.Routes.sample(points, at).point)
+		at += 2.0
+	return result
+
+
+## The point `at` metres along a polyline with cumulative `lengths`.
+static func _along(points: PackedVector2Array, lengths: PackedFloat32Array, at: float) -> Vector2:
+	at = clampf(at, 0.0, lengths[-1])
+	for index in range(1, points.size()):
+		if lengths[index] >= at:
+			var span: float = lengths[index] - lengths[index - 1]
+			return points[index - 1].lerp(points[index], (at - lengths[index - 1]) / span if span > 0.0 else 0.0)
+	return points[-1]
 
 
 ## Whether no car, bus or cyclist but `except` is on a stretch of a lane or
