@@ -180,6 +180,9 @@ static func town_radius(region, city_id: int) -> float:
 ## fabric, nearby arterial segments and industry bearing. Built once per
 ## layout; read-only on the region, so worker threads may build it.
 static func context(region, city_id: int, box: Rect2) -> Dictionary:
+	# (Empty if the city is gone: a worker can outlive the region it read.)
+	if city_id < 0 or city_id >= region.cities.size():
+		return {}
 	var city: Dictionary = region.cities[city_id]
 	var radius: float = town_radius(region, city_id)
 	var top: String = top_fabric(region, city_id, radius)
@@ -392,6 +395,8 @@ static func assign(region, city_id: int, layout, chosen: Dictionary = {}, shown:
 	if not missing and chosen.is_empty():
 		return false
 	var ctx: Dictionary = context(region, city_id, layout.bounds)
+	if ctx.is_empty():
+		return false
 	var changed := false
 	for index in range(layout.blocks.size()):
 		var block: Dictionary = layout.blocks[index]
@@ -419,6 +424,8 @@ static func assign(region, city_id: int, layout, chosen: Dictionary = {}, shown:
 static func preview(region, city_id: int, layout) -> Dictionary:
 	var ctx: Dictionary = context(region, city_id, layout.bounds)
 	var result: Dictionary = {}
+	if ctx.is_empty():
+		return result
 	for index in range(layout.blocks.size()):
 		if not layout.blocks[index].park:
 			result[index] = auto_fabric(ctx, block_center(layout.blocks[index]))
