@@ -15,6 +15,7 @@ const Section = preload("res://scripts/simulation/street_cross_section.gd")
 const TrafficLanes = preload("res://scripts/simulation/traffic_lanes.gd")
 const ParkedCars = preload("res://scripts/ui/parked_cars.gd")
 const TrafficLayer = preload("res://scripts/ui/traffic_layer.gd")
+const CityView3D = preload("res://scripts/ui/city_view_3d.gd")
 var failures := 0
 
 
@@ -187,6 +188,26 @@ func _run() -> void:
 	_check(TransitTool.crowding(town, "Bus", at.call(Vector2(0.04, 0.0), 0.0, -1)).is_empty(), "one across the street is not")
 	_check(TransitTool.crowding(town, "Bus", at.call(Vector2(0.012, 0.015), PI * 0.5, 1)).is_empty(), "nor one round the corner")
 	_check(TransitTool.crowding(town, "Bus", at.call(Vector2(0.03, 0.08), 0.0, 1)).is_empty(), "nor one on the next street over")
+
+	# The painted lane lines swing out round an island as the lanes do: the
+	# line on its side moves out by the island's width beside it, eased back
+	# over the taper; lines across the street and far off stay put.
+	var along := Vector2(1.0, 0.0)
+	var jog: Array = [Vector2.ZERO, along, 20.0, StopSites.ISLAND_M, StopSites.LANE_TAPER_M]
+	var right := Vector2(-along.y, along.x)
+	var lane_line := PackedVector2Array([Vector2(-0.2, 0.0) + right * StopSites.INNER_EDGE_M * 0.001, Vector2(0.2, 0.0) + right * StopSites.INNER_EDGE_M * 0.001])
+	var swung: PackedVector2Array = CityView3D.jogged_line(lane_line, [jog])
+	var beside := INF
+	var far := 0.0
+	for point in swung:
+		if absf(point.x) < 0.003:
+			beside = point.dot(right) * 1000.0
+		if absf(point.x) > 0.15:
+			far = maxf(far, absf(point.dot(right) * 1000.0 - StopSites.INNER_EDGE_M))
+	_check(absf(beside - (StopSites.INNER_EDGE_M + StopSites.ISLAND_M)) < 0.05, "the lane line beside an island moves out by its width (%.2f m)" % beside)
+	_check(far < 0.01, "and is back in place past the taper")
+	var across_line := PackedVector2Array([lane_line[0] - right * StopSites.INNER_EDGE_M * 0.002, lane_line[1] - right * StopSites.INNER_EDGE_M * 0.002])
+	_check(CityView3D.jogged_line(across_line, [jog]) == across_line, "the line across the street stays straight")
 
 	# A stop clicked at a junction slides along its street to where it fits.
 	var street_graph: Dictionary = TransitNetwork.Streets.graph(region, city_id, TransitNetwork.Streets.MAIN)

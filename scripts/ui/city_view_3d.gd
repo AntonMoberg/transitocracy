@@ -122,6 +122,7 @@ var red_kerbs_node: Node3D # in parked_node: no parking where buses and trams tu
 var red_kerbs_key := 0
 var lane_jogs_source := 0
 var lane_jogs_hash := 0
+var lane_jogs: Array = [] # StopSites.lane_jogs, for the lane lines round islands
 var street_zones: Array = [] # lots' entrances: no parking marks there (ParkedCars.in_zones)
 var street_zones_key := 0
 var signs_node # JunctionSigns: signs, traffic lights and stop lines
@@ -712,7 +713,8 @@ func _build_streets() -> void:
 	var source: Dictionary = _detail_source()
 	if source.is_empty():
 		return
-	var key: String = "%d:%d:%d" % [source.epoch, city_id, source.features.size()]
+	var jogs_key: int = _lane_jogs_key(host.region) if host != null and host.region != null else 0
+	var key: String = "%d:%d:%d:%d" % [source.epoch, city_id, source.features.size(), jogs_key]
 	if key == street_key or street_thread != null:
 		return
 	street_key = key
@@ -723,7 +725,7 @@ func _build_streets() -> void:
 		ids.append_array(MapGeometry.query(source, reach, layer))
 	street_thread = Thread.new()
 	street_thread_key = key
-	street_thread.start(_street_batches.bind(source, ids, street_zones), Thread.PRIORITY_LOW)
+	street_thread.start(_street_batches.bind(source, ids, street_zones, lane_jogs.duplicate(true)), Thread.PRIORITY_LOW)
 
 
 ## The street worker calls back into this view: let it finish before the
@@ -749,7 +751,7 @@ func _finish_street_thread(discard: bool) -> void:
 
 
 ## Worker: geometry for the given features, in batches of a few thousand.
-func _street_batches(source: Dictionary, ids: Array, zones: Array = []) -> Array:
+func _street_batches(source: Dictionary, ids: Array, zones: Array = [], jogs: Array = []) -> Array:
 	var started: int = Time.get_ticks_msec()
 	var batches: Array = []
 	var batch := Batch.new()
@@ -778,6 +780,11 @@ func _street_batches(source: Dictionary, ids: Array, zones: Array = []) -> Array
 				feature.points = mark
 			elif ParkedCars.in_zones(near, middle / maxf(1.0, points.size())):
 				continue # a lot's entrance crosses the kerb here
+		if not jogs.is_empty() and feature.layer == "street_details" and ":lane:" in String(feature.get("identity", "")):
+			var swung: PackedVector2Array = jogged_line(points, jogs)
+			if swung != points:
+				feature = feature.duplicate()
+				feature.points = swung
 		_street_feature(batch, feature)
 		count += 1
 		if count % 4000 == 0:
@@ -787,6 +794,50 @@ func _street_batches(source: Dictionary, ids: Array, zones: Array = []) -> Array
 	timings["street_worker"] = Time.get_ticks_msec() - started
 	timings["street_features"] = ids.size()
 	return batches
+
+
+## A lane line swung out round the tram islands beside it, as the lanes are
+## (TrafficLanes._jogged): the lines outside an island's inner lane, on its
+## side of the street, move out by its width, eased over the taper at each
+## end; unchanged (the same array) where no island is near.
+static func jogged_line(points: PackedVector2Array, jogs: Array) -> PackedVector2Array:
+	var near: Array = []
+	for jog in jogs:
+		var reach: float = (float(jog[2]) + float(jog[4]) + 5.0) * 0.001
+		var at: Vector2 = jog[0]
+		for index in range(1, points.size()):
+			if at.distance_to(Geometry2D.get_closest_point_to_segment(at, points[index - 1], points[index])) < reach + 0.02:
+				near.append(jog)
+				break
+	if near.is_empty():
+		return points
+	# Points every 2.5 m, so the swing is smooth.
+	var dense := PackedVector2Array([points[0]])
+	for index in range(1, points.size()):
+		var a: Vector2 = points[index - 1]
+		var b: Vector2 = points[index]
+		var steps: int = maxi(1, ceili(a.distance_to(b) / 0.0025))
+		for step in range(1, steps + 1):
+			dense.append(a.lerp(b, float(step) / float(steps)))
+	var result := PackedVector2Array()
+	var moved := false
+	for point in dense:
+		var shift := Vector2.ZERO
+		for jog in near:
+			var along: Vector2 = jog[1]
+			var right := Vector2(-along.y, along.x)
+			var lateral_m: float = (point - Vector2(jog[0])).dot(right) * 1000.0
+			# Only lines on the island's side, outside its inner lane.
+			if lateral_m < StopSites.INNER_EDGE_M - 0.5 or lateral_m > 20.0:
+				continue
+			var away_m: float = absf((point - Vector2(jog[0])).dot(along)) * 1000.0 - float(jog[2])
+			var ease: float = 1.0 if away_m <= 0.0 else smoothstep(float(jog[4]), 0.0, away_m)
+			if ease > 0.0:
+				shift += right * float(jog[3]) * ease * 0.001
+		if shift != Vector2.ZERO:
+			moved = true
+		result.append(point + shift)
+	return result if moved else points
 
 
 ## A stall's T mark (StreetDetail._t_mark's points) near lots' entrances
@@ -1184,6 +1235,15 @@ func _add_site(batch: Batch, site: Dictionary, color: Color) -> void:
 				var full: float = half + StopSites.NOSE_M
 				var reach: float = full + StopSites.LANE_TAPER_M
 				_ribbon(batch, PackedVector2Array([StopSites.at(site, -reach, site.kerb_m + Section.KERB_M), StopSites.at(site, -full, edge + Section.KERB_M), StopSites.at(site, full, edge + Section.KERB_M), StopSites.at(site, reach, site.kerb_m + Section.KERB_M)]), 0.3, 0.115, ROAD_TINT.lerp(CASING_TINT, 0.6), PackedFloat32Array(), false)
+				# The sidewalk steps back with the kerb (the widened asphalt
+				# covers it where it was), paved across the verge.
+				var back: float = Section.roadside(String(site.road_class))
+				var walk := PackedVector2Array()
+				for step in [[-reach, site.kerb_m], [-full, edge], [full, edge], [reach, site.kerb_m]]:
+					walk.append(StopSites.at(site, step[0], step[1] + Section.KERB_M))
+				for step in [[reach, site.kerb_m], [full, edge], [-full, edge], [-reach, site.kerb_m]]:
+					walk.append(StopSites.at(site, step[0], step[1] + back))
+				_flat_polygon(batch, walk, 0.113, SIDEWALK_COLOR)
 			var inner: float = site.edge_m
 			var outer: float = inner + StopSites.ISLAND_M
 			_prism(batch, StopSites.platform(site), 0.3, PLATFORM_COLOR, 0.08)
@@ -1392,7 +1452,8 @@ func _lane_jogs_key(region) -> int:
 	var source: int = hash([region.transit_revision, region.transit_lines.size(), region.road_geometry_revision, city_id])
 	if source != lane_jogs_source:
 		lane_jogs_source = source
-		lane_jogs_hash = hash(StopSites.lane_jogs(region, city_id))
+		lane_jogs = StopSites.lane_jogs(region, city_id)
+		lane_jogs_hash = hash(lane_jogs)
 	return lane_jogs_hash
 
 

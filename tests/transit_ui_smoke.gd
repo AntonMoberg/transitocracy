@@ -151,6 +151,29 @@ func _run() -> void:
 	main._undo()
 	await _settle()
 	_check(TransitNetwork.find_line(region, edited_id).stop_ids == original_stops, "undo puts the line back as it was")
+
+	# The same through the mouse, as a player does it: press on the route,
+	# drag and let go, in the map and in the 3D view.
+	for in_3d in [false, true]:
+		main.set_3d_view(in_3d)
+		await _settle()
+		tool.edit_line(edited_id)
+		var view: Control = main.city_view if in_3d else main.map_view
+		var stops_before_drag: int = tool.stop_ids.size()
+		var leg_offsets: PackedFloat32Array = tool.planned.stop_offsets_km
+		var grab_at: Vector2 = _path_point(tool.planned.path_points, (leg_offsets[0] + leg_offsets[1]) * 0.5)
+		var from_screen: Vector2 = main.city_view.screen_of(grab_at) if in_3d else main.map_view._world_to_screen(grab_at)
+		var to_screen: Vector2 = from_screen + Vector2(3.0, 9.0)
+		_mouse_move(view, from_screen)
+		_mouse_button(view, from_screen, true)
+		_check(tool.grab_kind == "insert", "pressing the mouse on the route grabs it (%s)" % ("3D" if in_3d else "map"))
+		_mouse_move(view, to_screen)
+		_check(not main.map_view.transit_ghost_path.is_empty(), "dragging with the mouse shows the way (%s)" % ("3D" if in_3d else "map"))
+		_mouse_button(view, to_screen, false)
+		_check(tool.stop_ids.size() == stops_before_drag + 1 and tool.grab_kind.is_empty(), "letting go adds the stop there (%s: %s)" % ["3D" if in_3d else "map", tool.plan_error])
+		_press_key(KEY_ESCAPE)
+		_check(not tool.drawing and TransitNetwork.find_line(region, edited_id).stop_ids == original_stops, "Escape drops the edit, the line as it was")
+	main.set_3d_view(false)
 	if failures == 0:
 		print("Transit UI smoke checks passed.")
 	quit(1 if failures > 0 else 0)
@@ -164,6 +187,23 @@ static func _path_point(path: PackedVector2Array, station: float) -> Vector2:
 			return path[index - 1].lerp(path[index], (station - along) / maxf(step, 0.000001))
 		along += step
 	return path[path.size() - 1]
+
+
+func _mouse_move(view: Control, at: Vector2) -> void:
+	var motion := InputEventMouseMotion.new()
+	motion.position = at
+	motion.global_position = at
+	motion.relative = Vector2(3.0, 9.0)
+	view._gui_input(motion)
+
+
+func _mouse_button(view: Control, at: Vector2, pressed: bool) -> void:
+	var button := InputEventMouseButton.new()
+	button.button_index = MOUSE_BUTTON_LEFT
+	button.pressed = pressed
+	button.position = at
+	button.global_position = at
+	view._gui_input(button)
 
 
 func _press_key(keycode: Key) -> void:
