@@ -62,10 +62,22 @@ func _run() -> void:
 	view.show_city(city_id, bus_stop.point, 2.4)
 	view.yaw = 0.0
 	await _shot("lines")
-	# Drawing a new line: the others step back, and the way to the pointer shows.
 	main.hud.select_section("Transit")
 	await _settle(10)
 	var tool = main.transit_tool
+	# Placing a stop, tilted: the marker sits at the kerb of the side under
+	# the pointer, with an arrow the way its buses will go.
+	tool.start_stops()
+	var street: Dictionary = TransitNetwork.find_stop(region, int(buses[3]))
+	var heading := Vector2.from_angle(float(street.heading))
+	var ahead: Vector2 = street.point + heading * 0.06
+	view.show_city(city_id, ahead, 0.25)
+	view.yaw = float(street.heading) + PI * 0.5
+	for side in [1.0, -1.0]:
+		view.point_hovered.emit(ahead + heading.orthogonal() * -side * 0.004, Vector2(800, 500))
+		await _shot("hover_side_%s" % ("right" if side > 0.0 else "left"))
+	tool.cancel()
+	# Drawing a new line: the others step back, and the way to the pointer shows.
 	tool.start()
 	var first: Dictionary = TransitNetwork.find_stop(region, int(buses[1]))
 	view.point_clicked.emit(first.point, false)

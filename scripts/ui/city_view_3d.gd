@@ -200,14 +200,18 @@ func _ready() -> void:
 	var world_environment := WorldEnvironment.new()
 	world_environment.environment = environment
 	world.add_child(world_environment)
-	for key in ["static", "roads", "buildings", "transit", "info"]:
+	for key in ["static", "roads", "buildings", "transit", "info", "pointer"]:
 		var material := StandardMaterial3D.new()
 		material.vertex_color_use_as_albedo = true
 		material.vertex_color_is_srgb = true
 		material.cull_mode = BaseMaterial3D.CULL_DISABLED
 		material.roughness = 0.95
-		if key in ["transit", "info"]:
+		if key in ["transit", "info", "pointer"]:
 			material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		if key == "pointer":
+			# What the pointer points at shows through buildings in front.
+			material.no_depth_test = true
+			material.render_priority = 2
 		if key == "info":
 			material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 			material.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
@@ -1674,7 +1678,7 @@ func _sync_draft() -> void:
 	if map == null:
 		return
 	var hover: Vector2 = map.transit_hover_point
-	var key: int = hash([map.transit_drawing, map.transit_draft_points, map.transit_draft_line.get("length_km", 0.0), map.transit_draft_line.get("segments", []), map.transit_draft_line.get("mode", ""), map.transit_draft_line.get("path_points", PackedVector2Array()).size(), hover, map.transit_selected_stop, map.transit_mode, map.transit_hover_stop, map.transit_ghost_path, line_scale_step, top_down, host.region.transit_revision if host != null and host.region != null else 0])
+	var key: int = hash([map.transit_drawing, map.transit_draft_points, map.transit_draft_line.get("length_km", 0.0), map.transit_draft_line.get("segments", []), map.transit_draft_line.get("mode", ""), map.transit_draft_line.get("path_points", PackedVector2Array()).size(), hover, map.transit_selected_stop, map.transit_mode, map.transit_hover_stop, map.transit_hover_travel, map.transit_ghost_path, line_scale_step, top_down, host.region.transit_revision if host != null and host.region != null else 0])
 	if key == draft_key:
 		return
 	draft_key = key
@@ -1715,11 +1719,36 @@ func _sync_draft() -> void:
 				# Snapped to a stop: a ring round it.
 				_disc(marks, hover, 14.0 * scale, 2.2 * scale, Color("287b88"))
 				_disc(marks, hover, 10.5 * scale, 2.25 * scale, Color.WHITE)
-			_disc(marks, hover, 10.0 * scale, 2.3 * scale, Color("287b88"))
-			_disc(marks, hover, 6.0 * scale, 2.4 * scale, Color.WHITE)
+				_disc(marks, hover, 10.0 * scale, 2.3 * scale, Color("287b88"))
+				_disc(marks, hover, 6.0 * scale, 2.4 * scale, Color.WHITE)
+			else:
+				var pointer := Batch.new()
+				_side_marker(pointer, hover, map.transit_hover_travel, px_km, scale)
+				if not top_down:
+					_add_mesh(node, pointer, "pointer")
 		if not top_down:
 			_add_mesh(node, marks, "transit")
 	_replace("draft_node", node)
+
+
+## Where a click places a new stop: a small ring at the kerb of the side
+## under the pointer (where the stop will be drawn, TransitNetwork.stop_marker)
+## and an arrow for the way its vehicles will travel. Metro (no side): on the
+## point itself.
+func _side_marker(batch: Batch, point: Vector2, travel: Vector2, px_km: float, scale: float) -> void:
+	var color := Color("287b88")
+	var at: Vector2 = point
+	if travel != Vector2.ZERO:
+		travel = travel.normalized()
+		at += Vector2(-travel.y, travel.x) * maxf(TransitNetwork.STOP_KERB_KM, TransitNetwork.STOP_SIDE_PX * px_km)
+	var radius: float = 4.5 * scale
+	_disc(batch, at, radius, 1.9 * scale, color)
+	_disc(batch, at, radius * 0.5, 2.0 * scale, Color.WHITE)
+	if travel != Vector2.ZERO:
+		var base: Vector2 = at + travel * (radius + 1.0 * scale) * 0.001
+		var tip: Vector2 = base + travel * 4.5 * scale * 0.001
+		var across: Vector2 = Vector2(-travel.y, travel.x) * 3.2 * scale * 0.001
+		_flat_polygon(batch, PackedVector2Array([base - across, tip, base + across]), 1.9 * scale, color)
 
 
 ## Roads under construction, and the road being drawn: its queued segments
