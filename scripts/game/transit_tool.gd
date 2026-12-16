@@ -28,6 +28,7 @@ const TripChoices = preload("res://scripts/simulation/trip_choices.gd")
 const FlowTrace = preload("res://scripts/game/flow_trace.gd")
 const StopSites = preload("res://scripts/simulation/stop_sites.gd")
 const LineStrip = preload("res://scripts/ui/line_strip.gd")
+const TransitGlyph = preload("res://scripts/ui/transit_glyph.gd")
 
 const STOPS = "stops"
 const LINE = "line"
@@ -97,31 +98,20 @@ func _ready() -> void:
 	var modes := HBoxContainer.new()
 	modes.add_theme_constant_override("separation", 6)
 	add_child(modes)
+	var glyphs: Dictionary = {TransitNetwork.BUS: TransitGlyph.BUS, TransitNetwork.TRAM: TransitGlyph.TRAM, TransitNetwork.METRO: TransitGlyph.METRO}
 	for mode_name in [TransitNetwork.BUS, TransitNetwork.TRAM, TransitNetwork.METRO]:
-		var button := Button.new()
-		button.text = mode_name
-		button.toggle_mode = true
-		button.focus_mode = Control.FOCUS_NONE
+		var button := _icon_button(glyphs[mode_name], MODE_TIPS[mode_name])
 		button.button_pressed = mode_name == mode
-		button.tooltip_text = MODE_TIPS[mode_name]
 		button.pressed.connect(_choose_mode.bind(mode_name))
 		modes.add_child(button)
 		mode_buttons[mode_name] = button
 	var tasks := HBoxContainer.new()
 	tasks.add_theme_constant_override("separation", 6)
 	add_child(tasks)
-	stops_button = Button.new()
-	stops_button.text = "Place stops"
-	stops_button.toggle_mode = true
-	stops_button.focus_mode = Control.FOCUS_NONE
-	stops_button.tooltip_text = "Click streets to place stops; click a stop to select it"
+	stops_button = _icon_button(TransitGlyph.STOP, "Place stops: click streets to place stops; click a stop to select it", "Stops")
 	stops_button.toggled.connect(func(on: bool): start_stops() if on else cancel())
 	tasks.add_child(stops_button)
-	draw_button = Button.new()
-	draw_button.text = "New line"
-	draw_button.toggle_mode = true
-	draw_button.focus_mode = Control.FOCUS_NONE
-	draw_button.tooltip_text = "Click stops in order (a street with no stop gets a new one); click the first one again to close a loop"
+	draw_button = _icon_button(TransitGlyph.LINE, "New line: click stops in order (a street with no stop gets a new one); click the first one again to close a loop", "Line")
 	draw_button.toggled.connect(func(on: bool): start() if on else cancel())
 	tasks.add_child(draw_button)
 	construction_row = HBoxContainer.new()
@@ -131,9 +121,7 @@ func _ready() -> void:
 	construction_label.add_theme_color_override("font_color", GameHUD.MUTED)
 	construction_row.add_child(construction_label)
 	for kind in [TransitNetwork.TUNNEL, TransitNetwork.ELEVATED]:
-		var kind_button := Button.new()
-		kind_button.toggle_mode = true
-		kind_button.focus_mode = Control.FOCUS_NONE
+		var kind_button := _icon_button(TransitGlyph.TUNNEL if kind == TransitNetwork.TUNNEL else TransitGlyph.VIADUCT, "")
 		kind_button.button_pressed = kind == construction
 		kind_button.pressed.connect(_choose_construction.bind(kind))
 		construction_row.add_child(kind_button)
@@ -207,6 +195,31 @@ func _ready() -> void:
 	lines_box.add_theme_constant_override("separation", 6)
 	add_child(lines_box)
 	_refresh_controls()
+
+
+## A toggle button showing a TransitGlyph (and a short word, if given); its
+## full name is in the tooltip.
+func _icon_button(kind: String, tip: String, word: String = "") -> Button:
+	var button := Button.new()
+	button.toggle_mode = true
+	button.focus_mode = Control.FOCUS_NONE
+	button.tooltip_text = tip
+	button.custom_minimum_size = Vector2(50.0 + (8.0 * word.length() + 6.0 if not word.is_empty() else 0.0), 40.0)
+	var row := HBoxContainer.new()
+	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("separation", 6)
+	row.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	button.add_child(row)
+	var glyph := TransitGlyph.new(kind)
+	glyph.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	row.add_child(glyph)
+	if not word.is_empty():
+		var label := Label.new()
+		label.text = word
+		label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		row.add_child(label)
+	return button
 
 
 func _choose_mode(mode_name: String) -> void:
@@ -920,10 +933,9 @@ func _refresh_controls() -> void:
 	var metro: bool = mode == TransitNetwork.METRO
 	construction_row.visible = metro and drawing
 	construction_label.text = "New station" if task == STOPS else "Next leg"
-	construction_buttons[TransitNetwork.TUNNEL].text = "Underground" if task == STOPS else "Tunnel"
-	construction_buttons[TransitNetwork.ELEVATED].text = "Elevated" if task == STOPS else "Viaduct"
 	for kind in construction_buttons:
-		construction_buttons[kind].tooltip_text = ("$%s per station" % _count(TransitNetwork.METRO_BUILD[kind].stop_cost)) if task == STOPS else ("$%s per km" % _count(TransitNetwork.METRO_BUILD[kind].km_cost))
+		var word: String = ({TransitNetwork.TUNNEL: "Underground", TransitNetwork.ELEVATED: "Elevated"} if task == STOPS else {TransitNetwork.TUNNEL: "Tunnel", TransitNetwork.ELEVATED: "Viaduct"})[kind]
+		construction_buttons[kind].tooltip_text = "%s: %s" % [word, ("$%s per station" % _count(TransitNetwork.METRO_BUILD[kind].stop_cost)) if task == STOPS else ("$%s per km" % _count(TransitNetwork.METRO_BUILD[kind].km_cost))]
 	var placed: int = 0
 	if host != null and host.region != null:
 		for stop in host.region.transit_stops:

@@ -590,7 +590,8 @@ func _layout() -> void:
 	for key in drawers:
 		var width: float = minf(900.0 if key=="Statistics" else (340.0 if key=="Menu" else (440.0 if key=="Transit" else 760.0)),available_width)
 		var height: float = minf({"Roads":240.0,"Transit":430.0,"Zoning":220.0,"Map":190.0,"Statistics":420.0,"Menu":340.0}[key],size.y-FOOTER_HEIGHT-24)
-		drawers[key].position = Vector2(available_width-width+12 if key=="Menu" else 12.0,size.y-FOOTER_HEIGHT-height-12)
+		# Tool drawers open in the middle, over the toolbar's buttons.
+		drawers[key].position = Vector2(available_width-width+12 if key=="Menu" else 12.0+(available_width-width)*0.5,size.y-FOOTER_HEIGHT-height-12)
 		drawers[key].size = Vector2(width,height)
 	var bottom: float = FOOTER_HEIGHT+12
 	if shape_bar != null:
