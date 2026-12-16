@@ -25,6 +25,7 @@ const StreetDetail = preload("res://scripts/ui/street_detail_geometry.gd")
 const TransitNetwork = preload("res://scripts/simulation/transit_network.gd")
 const LocalTraffic = preload("res://scripts/simulation/local_street_traffic.gd")
 const TransitStreets = preload("res://scripts/simulation/transit_streets.gd")
+const StopSites = preload("res://scripts/simulation/stop_sites.gd")
 const TrafficLayer = preload("res://scripts/ui/traffic_layer.gd")
 const ParkedCars = preload("res://scripts/ui/parked_cars.gd")
 const PeopleLayer = preload("res://scripts/ui/people_layer.gd")
@@ -119,6 +120,8 @@ var foot_traffic := FootTraffic.new()
 var parked_node # ParkedCars: cars in the kerbside bays
 var red_kerbs_node: Node3D # in parked_node: no parking where buses and trams turn
 var red_kerbs_key := 0
+var lane_jogs_source := 0
+var lane_jogs_hash := 0
 var street_zones: Array = [] # lots' entrances: no parking marks there (ParkedCars.in_zones)
 var street_zones_key := 0
 var signs_node # JunctionSigns: signs, traffic lights and stop lines
@@ -139,6 +142,8 @@ const INFO_LIFT = 0.35
 const STOP_GREY = Color("8a979c")
 const LANE_OFFSET_M = 1.75 # centre of the right-hand lane
 const BUS_BAY = Color("e7d27a")
+const PLATFORM_COLOR = Color("c9ccc6")
+const TACTILE_COLOR = Color("e8d36a")
 const TRACK_BED = Color("8f979e")
 const RAIL_COLOR = Color("4a5055")
 const INFO_ALPHA = 0.4
@@ -496,7 +501,7 @@ func _process(delta: float) -> void:
 		check_timer = 0.5
 		_refresh_content(false)
 	var step: int = roundi(log(distance / 2000.0) / log(2.0))
-	var key: int = hash([host.region.transit_revision, host.region.transit_lines.size(), city_id, step])
+	var key: int = hash([host.region.transit_revision, host.region.transit_lines.size(), host.region.road_geometry_revision, city_id, step])
 	if key != transit_key:
 		line_scale_step = step
 		transit_key = key
@@ -930,11 +935,7 @@ func _build_transit(region) -> Node3D:
 	node.name = "Transit"
 	var colors: Dictionary = {}
 	var headings: Dictionary = {}
-	var both_ways: Dictionary = {}
 	for line in region.transit_lines:
-		if not bool(line.get("loop", false)):
-			for stop_id in line.get("stop_ids", []):
-				both_ways[int(stop_id)] = true
 		for index in range(line.get("stop_ids", []).size()):
 			var stop_id: int = int(line.stop_ids[index])
 			if not colors.has(stop_id):
@@ -951,13 +952,12 @@ func _build_transit(region) -> Node3D:
 			_add_rails(node, line)
 	var stops := Batch.new()
 	for stop in region.transit_stops:
-		if int(stop.city_id) == city_id:
-			var color: Color = colors.get(int(stop.id), STOP_GREY)
-			var heading: float = headings.get(int(stop.id), float(stop.heading))
-			_add_stop(stops, stop, color, heading, int(stop.get("side", 1)))
-			# A line running both ways stops on the far side too.
-			if both_ways.has(int(stop.id)) and stop.mode != TransitNetwork.METRO:
-				_add_stop(stops, stop, color, heading, -int(stop.get("side", 1)))
+		if int(stop.city_id) == city_id and stop.mode == TransitNetwork.METRO:
+			_add_stop(stops, stop, colors.get(int(stop.id), STOP_GREY), headings.get(int(stop.id), float(stop.heading)), int(stop.get("side", 1)))
+	# Bus and tram stops as part of the street (StopSites): a line running
+	# both ways stops on the far side too.
+	for site in StopSites.for_city(region, city_id):
+		_add_site(stops, site, colors.get(int(site.stop_id), STOP_GREY))
 	_add_mesh(node, stops, "buildings", true)
 	return node
 
@@ -1096,8 +1096,53 @@ func _offset_path(path: PackedVector2Array, offset_m: float) -> PackedVector2Arr
 	return result
 
 
-## One placed stop as street furniture: a bus shelter with a painted bay, a
-## tram platform with shelter, a metro entrance or an elevated station.
+## A bus or tram stop where it meets the street (StopSites): a sidewalk
+## bulb across the parking lane, a refuge island beside the tram's lane with
+## a crossing to the kerb (the street widened for it where it has no parking
+## lane), or a painted box at the kerb; each with a shelter in the line colour.
+func _add_site(batch: Batch, site: Dictionary, color: Color) -> void:
+	var along: Vector2 = site.along
+	var right: Vector2 = site.right
+	var half: float = site.half_m
+	var tram: bool = String(site.mode) == TransitNetwork.TRAM
+	match String(site.kind):
+		StopSites.BULB:
+			var top: float = 0.3 if tram else 0.2
+			_prism(batch, StopSites.platform(site), top, SIDEWALK_COLOR.darkened(0.04) if not tram else PLATFORM_COLOR, 0.08)
+			# The edge the doors open onto.
+			_ribbon(batch, PackedVector2Array([StopSites.at(site, -half, site.edge_m + 0.35), StopSites.at(site, half, site.edge_m + 0.35)]), 0.5, top + 0.01, TACTILE_COLOR, PackedFloat32Array(), false)
+			_shelter(batch, StopSites.at(site, 0.0, site.kerb_m - 0.3), along, right, color, top)
+		StopSites.ISLAND:
+			var widening: PackedVector2Array = StopSites.widening(site)
+			if not widening.is_empty():
+				_flat_polygon(batch, widening, 0.112, ROAD_TINT)
+				var edge: float = site.kerb_m + site.widen_m
+				var full: float = half + StopSites.NOSE_M
+				var reach: float = full + StopSites.LANE_TAPER_M
+				_ribbon(batch, PackedVector2Array([StopSites.at(site, -reach, site.kerb_m + Section.KERB_M), StopSites.at(site, -full, edge + Section.KERB_M), StopSites.at(site, full, edge + Section.KERB_M), StopSites.at(site, reach, site.kerb_m + Section.KERB_M)]), 0.3, 0.115, ROAD_TINT.lerp(CASING_TINT, 0.6), PackedFloat32Array(), false)
+			var inner: float = site.edge_m
+			var outer: float = inner + StopSites.ISLAND_M
+			_prism(batch, StopSites.platform(site), 0.3, PLATFORM_COLOR, 0.08)
+			_ribbon(batch, PackedVector2Array([StopSites.at(site, -half, inner + 0.35), StopSites.at(site, half, inner + 0.35)]), 0.5, 0.31, TACTILE_COLOR, PackedFloat32Array(), false)
+			# A railing along the cars' side, open at the crossing end.
+			_box(batch, StopSites.at(site, 2.0, outer - 0.15), along, half * 2.0 - 4.0, 0.08, 0.3, 1.2, Color("6d7478"))
+			_shelter(batch, StopSites.at(site, 0.0, (inner + outer) * 0.5 - 0.2), along, right, color, 0.3)
+			# A zebra from the island's tail across the outer lanes to the kerb.
+			var kerb: float = site.kerb_m + site.widen_m
+			var stripe: float = outer + 0.4
+			while stripe < kerb - 0.3:
+				_ribbon(batch, PackedVector2Array([StopSites.at(site, -half + 0.5, stripe), StopSites.at(site, -half + 3.5, stripe)]), 0.5, 0.145, StreetDetail.PAINT_COLOR, PackedFloat32Array(), false)
+				stripe += 1.0
+		_:
+			# The bus halts in the kerb lane: a box painted there.
+			var lane_in: float = site.edge_m - Section.LANE_M + 0.3
+			var lane_out: float = site.edge_m - 0.3
+			var box := PackedVector2Array([StopSites.at(site, -half, lane_in), StopSites.at(site, half, lane_in), StopSites.at(site, half, lane_out), StopSites.at(site, -half, lane_out), StopSites.at(site, -half, lane_in)])
+			_ribbon(batch, box, 0.2, 0.145, BUS_BAY, PackedFloat32Array(), false)
+			_shelter(batch, StopSites.at(site, 0.0, site.kerb_m + Section.walk_middle(site.road_class)), along, right, color)
+
+
+## A metro station: its entrance at the kerb, or an elevated station.
 func _add_stop(batch: Batch, stop: Dictionary, color: Color, heading: float, side_sign: int = 1) -> void:
 	var at: Vector2 = stop.point
 	var road_class: String = String(stop.get("road_class", Roads.LOCAL))
@@ -1107,14 +1152,6 @@ func _add_stop(batch: Batch, stop: Dictionary, color: Color, heading: float, sid
 	var curb_m: float = Section.carriageway(road_class) * 0.5
 	var walk_m: float = curb_m + Section.walk_middle(road_class)
 	match String(stop.mode):
-		TransitNetwork.BUS:
-			_box(batch, at + side * (curb_m - 1.6) / 1000.0, along, 13.0, 3.0, 0.155, 0.165, BUS_BAY)
-			_shelter(batch, at + side * walk_m / 1000.0, along, side, color)
-		TransitNetwork.TRAM:
-			var platform: Vector2 = at + side * (curb_m + 1.2) / 1000.0
-			_box(batch, platform, along, 26.0, 2.8, 0.0, 0.35, Color("c9ccc6"))
-			_box(batch, platform + side * 1.3 / 1000.0, along, 26.0, 0.2, 0.35, 0.4, Color("f2f2ec"))
-			_shelter(batch, platform, along, side, color, 0.35)
 		TransitNetwork.METRO:
 			if String(stop.get("construction", "")) == TransitNetwork.ELEVATED:
 				var deck := Vector2.from_angle(heading)
@@ -1264,7 +1301,7 @@ func _sync_cars(delta: float) -> void:
 	cars_node.visible = true
 	cars_node.road_sample = map._road_sample
 	cars_node.local_districts = map.live_traffic_state.local_districts if map.live_traffic_state != null else {}
-	cars_node.sync_streets(region, city_id, city_bounds.grow(0.5), origin_km, hash([city_id, region.generation_seed, TransitStreets._revision(region)]))
+	cars_node.sync_streets(region, city_id, city_bounds.grow(0.5), origin_km, hash([city_id, region.generation_seed, TransitStreets._revision(region), _lane_jogs_key(region)]))
 	var source: Dictionary = _detail_source()
 	if cars_node.lanes != null and not source.is_empty():
 		if signs_node == null:
@@ -1282,6 +1319,17 @@ func _sync_cars(delta: float) -> void:
 		parked_node.view_camera = camera
 		parked_node.traffic_on = cars_node.parking != null and cars_node.fresh
 	cars_node.advance(delta if host.playing else 0.0)
+
+
+## Changes when the lanes beside tram islands swing differently
+## (StopSites.lane_jogs), worked out again only when stops, lines or roads
+## change.
+func _lane_jogs_key(region) -> int:
+	var source: int = hash([region.transit_revision, region.transit_lines.size(), region.road_geometry_revision, city_id])
+	if source != lane_jogs_source:
+		lane_jogs_source = source
+		lane_jogs_hash = hash(StopSites.lane_jogs(region, city_id))
+	return lane_jogs_hash
 
 
 ## People and cyclists: the sidewalks once the crosswalks are known, and the

@@ -1,0 +1,89 @@
+extends SceneTree
+## Close-up shots of bus and tram stops where they meet the street
+## (StopSites): bulbs across the parking lane on one-lane streets, and a
+## tram's island platform on a street widened to two lanes each way (when
+## the town's tram street has a second link to widen).
+## Run with a graphical renderer; saves user://stop_site_*.png.
+
+const UiFixture = preload("res://tests/ui_fixture.gd")
+const LineSmoke = preload("res://tests/transit_line_smoke.gd")
+const TransitNetwork = preload("res://scripts/simulation/transit_network.gd")
+const TransitTool = preload("res://scripts/game/transit_tool.gd")
+
+
+func _initialize() -> void:
+	call_deferred("_run")
+
+
+func _run() -> void:
+	root.size = Vector2i(1600, 1000)
+	var main = await UiFixture.attach_small(self)
+	main.playing = false
+	var region = main.region
+	var city_id: int = region.start_city_id
+	var tram_points: Array = LineSmoke.stop_points_across(region, city_id, 5, TransitNetwork.TRAM)
+	# Widen the main road under the last tram stop to two lanes each way
+	# (unless the first stops share it): there it becomes an island.
+	var under: Array = tram_points.map(func(point: Vector2): return _link_at(region, point))
+	var island: int = -1
+	for index in range(under.size() - 1, 0, -1):
+		if under[index] != null and not under.slice(0, 2).has(under[index]):
+			under[index].lanes_per_direction = 2
+			island = index
+			break
+	region.road_geometry_revision += 1
+	main._navigate_to(region.city_jurisdiction_ids[city_id])
+	await _settle(40)
+	var trams: Array = _add(region, TransitNetwork.TRAM, tram_points, city_id)
+	var buses: Array = _add(region, TransitNetwork.BUS, LineSmoke.stop_points_across(region, city_id, 6), city_id)
+	main.set_3d_view(true)
+	var view = main.city_view
+	var shots: Array = [["bus_bulb", buses[1]], ["tram_bulb", trams[0]]]
+	if island >= 0 and island < trams.size():
+		shots.append(["tram_island", trams[island]])
+	for shot in shots:
+		var stop: Dictionary = TransitNetwork.find_stop(region, int(shot[1]))
+		if stop.is_empty():
+			continue
+		view.show_city(city_id, stop.point, 0.09)
+		view.yaw = float(stop.heading) + PI * 0.5
+		for frame in range(120):
+			await process_frame
+		await RenderingServer.frame_post_draw
+		root.get_texture().get_image().save_png("user://stop_site_%s.png" % shot[0])
+		print("saved stop_site_%s (%s, %s)" % [shot[0], stop.mode, stop.road_class])
+	quit(0)
+
+
+func _add(region, mode: String, points: Array, city: int) -> Array:
+	var ids: Array = []
+	var places: Array = []
+	for point in points:
+		var snapped: Dictionary = TransitTool.fit_stop(region, mode, TransitNetwork.snap_stop(region, point, city, mode))
+		if snapped.is_empty():
+			continue
+		var stop: Dictionary = TransitNetwork.add_stop(region, mode, snapped)
+		ids.append(int(stop.id))
+		places.append(stop.point)
+	var plan: Dictionary = TransitNetwork.plan_line(region, mode, places, false, 6.0, [], ids)
+	if plan.ok:
+		TransitNetwork.add_line(region, plan.line, 0)
+	return ids
+
+
+## The main road nearest a point.
+func _link_at(region, point: Vector2):
+	var best := INF
+	var nearest = null
+	for link in region.road_links:
+		for index in range(1, link.points.size()):
+			var distance: float = point.distance_to(Geometry2D.get_closest_point_to_segment(point, link.points[index - 1], link.points[index]))
+			if distance < best:
+				best = distance
+				nearest = link
+	return nearest
+
+
+func _settle(frames: int = 20) -> void:
+	for step in range(frames):
+		await process_frame

@@ -113,6 +113,8 @@ static func stop_points_across(region, city_id: int, count: int, mode: String = 
 	var points: Array = []
 	for step in range(count):
 		var stop: Dictionary = TransitNetwork.snap_stop(region, first.lerp(last, float(step) / float(count - 1)), city_id, mode)
+		# Where its platform fits, as the Place stops tool puts it.
+		stop = TransitTool.fit_stop(region, mode, stop) if not stop.is_empty() else stop
 		if not stop.is_empty():
 			points.append(stop.point)
 	return points

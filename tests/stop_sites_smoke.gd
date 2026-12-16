@@ -1,0 +1,145 @@
+extends SceneTree
+## Bus and tram stops take their place in the street (StopSites): a bulb
+## across the parking lane, a tram island beside the inner lane with the
+## lanes outside it swung out, or a kerbside stop; parking gives way to them,
+## and a stop clicked too near a junction slides to where its platform fits.
+
+const TestWorld = preload("res://tests/test_world.gd")
+const LineSmoke = preload("res://tests/transit_line_smoke.gd")
+const TransitNetwork = preload("res://scripts/simulation/transit_network.gd")
+const TransitTool = preload("res://scripts/game/transit_tool.gd")
+const StopSites = preload("res://scripts/simulation/stop_sites.gd")
+const Section = preload("res://scripts/simulation/street_cross_section.gd")
+const TrafficLanes = preload("res://scripts/simulation/traffic_lanes.gd")
+const ParkedCars = preload("res://scripts/ui/parked_cars.gd")
+var failures := 0
+
+
+func _initialize() -> void:
+	call_deferred("_run")
+
+
+func _run() -> void:
+	# Which kind of site each street gets.
+	_check(StopSites.kind_for("Bus", "Local", 1) == StopSites.BULB, "a bus stop on a street with parking is a bulb")
+	_check(StopSites.kind_for("Tram", "Arterial", 1) == StopSites.BULB, "a tram stop on a one-lane street is a bulb")
+	_check(StopSites.kind_for("Tram", "Arterial", 2) == StopSites.ISLAND, "a tram stop on a two-lane street is an island")
+	_check(StopSites.kind_for("Tram", "Collector", 2) == StopSites.ISLAND, "and on a two-lane collector without parking too")
+	_check(StopSites.kind_for("Bus", "Collector", 2) == StopSites.KERB, "a bus on a street without parking stops at the kerb")
+
+	var built: Dictionary = TestWorld.build(1729)
+	var region = built.region
+	var city_id: int = region.start_city_id
+	var points: Array = LineSmoke.stop_points_across(region, city_id, 5, TransitNetwork.TRAM)
+	_check(points.size() >= 3, "tram stops fit along the town's main streets (%d)" % points.size())
+	var ids: Array = []
+	for point in points:
+		var stop: Dictionary = TransitNetwork.add_stop(region, TransitNetwork.TRAM, TransitNetwork.snap_stop(region, point, city_id, TransitNetwork.TRAM))
+		ids.append(int(stop.id))
+	var plan: Dictionary = TransitNetwork.plan_line(region, TransitNetwork.TRAM, points, false, 6.0, [], ids)
+	_check(plan.ok, "a tram line connects them")
+	if plan.ok:
+		TransitNetwork.add_line(region, plan.line, 0)
+	var sites: Array = StopSites.for_city(region, city_id)
+	_check(sites.size() == ids.size() * 2, "a line running both ways stops on both sides (%d sites)" % sites.size())
+	for site in sites:
+		var platform: PackedVector2Array = StopSites.platform(site)
+		_check(platform.size() >= 6, "each site has its platform")
+		var lanes: int = StopSites.lanes_at(region, site.point, site.road_class)
+		_check(String(site.kind) == StopSites.kind_for("Tram", site.road_class, lanes), "a site's kind follows its street")
+		# The platform's edge meets the vehicle's lane and stays off the rails.
+		var nearest := INF
+		for corner in platform:
+			nearest = minf(nearest, absf((corner - site.point).dot(site.right)) * 1000.0)
+		_check(nearest >= 2.9, "the platform stays clear of the tram's body (%.1f m from the centre)" % nearest)
+
+	# An island swings the lanes outside it; the tram's lane runs straight.
+	var island: Dictionary = {}
+	for site in sites:
+		if String(site.kind) == StopSites.ISLAND:
+			island = site
+			break
+	if island.is_empty():
+		# This seed's tram street has one lane each way: widen it.
+		for link in region.road_links:
+			if link.road_class != "Highway":
+				link.lanes_per_direction = 2
+		sites = StopSites.for_city(region, city_id)
+		for site in sites:
+			if String(site.kind) == StopSites.ISLAND:
+				island = site
+				break
+	_check(not island.is_empty(), "a tram stop on a two-lane street is an island")
+	if not island.is_empty():
+		var origin: Vector2 = region.cities[city_id].center_km
+		var lanes = TrafficLanes.build(TrafficLanes.collect(region, city_id, region.cities[city_id].frame_km.grow(0.5)), origin)
+		var at: Vector2 = (Vector2(island.point) - origin) * 1000.0
+		var inner := INF
+		var outer := INF
+		var away := INF
+		for way in range(lanes.way_tracks.size()):
+			var tracks: Array = lanes.way_tracks[way]
+			if tracks.size() < 2 or tracks[0].points.size() < 2:
+				continue
+			var heading: Vector2 = (tracks[0].points[-1] - tracks[0].points[0]).normalized()
+			if heading.dot(island.along) < 0.9:
+				continue
+			var near_inner: float = _distance(tracks[0].points, at)
+			if near_inner > 6.0:
+				continue
+			inner = near_inner
+			outer = _distance(tracks[1].points, at)
+			# Further along, beyond the taper, the lane is back in place.
+			var later: Vector2 = at + Vector2(island.along) * (float(island.half_m) + StopSites.NOSE_M + StopSites.LANE_TAPER_M + 8.0)
+			if _distance(tracks[0].points, later) < 6.0:
+				away = _distance(tracks[1].points, later) - _distance(tracks[0].points, later)
+		var swung: float = outer - inner
+		print("Island lanes: inner %.2f m, next %.2f m off the stop; past it %.2f m apart" % [inner, outer, away])
+		_check(absf(swung - (Section.LANE_M + StopSites.ISLAND_M)) < 0.6, "beside the island the next lane is a lane and an island out (%.2f m)" % swung)
+		_check(away == INF or absf(away - Section.LANE_M) < 0.6, "past the island it is back beside the inner lane (%.2f m)" % away)
+
+	# Parking gives way where a bulb or island takes the parking lane.
+	var zones: Array = ParkedCars._stops(region, city_id)
+	var expected := 0
+	for site in StopSites.for_city(region, city_id):
+		if float(site.parking_m) > 0.0:
+			expected += 1
+			var zone: Array = StopSites.kerb_zone(site)
+			var bay: Vector2 = StopSites.at(site, 0.0, float(site.kerb_m) - Section.PARKING_M * 0.5)
+			_check(ParkedCars.in_zones([zone], bay), "the bay in front of a platform is kept clear")
+			_check(not ParkedCars.in_zones([zone], StopSites.at(site, 80.0, float(site.kerb_m) - Section.PARKING_M * 0.5)), "bays further along stay")
+	_check(zones.size() == expected, "every site on a street with parking clears its kerb (%d)" % zones.size())
+
+	# A stop clicked at a junction slides along its street to where it fits.
+	var street_graph: Dictionary = TransitNetwork.Streets.graph(region, city_id, TransitNetwork.Streets.MAIN)
+	var tried := 0
+	for node_id in range(street_graph.points.size()):
+		if street_graph.adjacency[node_id].size() < 3 or tried >= 5:
+			continue
+		var snapped: Dictionary = TransitNetwork.snap_stop(region, street_graph.points[node_id] + Vector2(0.004, 0.004), city_id, TransitNetwork.BUS)
+		if snapped.is_empty() or TransitTool.platform_fit(region, TransitNetwork.BUS, snapped).is_empty():
+			continue
+		tried += 1
+		var fitted: Dictionary = TransitTool.fit_stop(region, TransitNetwork.BUS, snapped)
+		if fitted.is_empty():
+			continue
+		_check(TransitTool.platform_fit(region, TransitNetwork.BUS, fitted).is_empty(), "a slid stop has room for its platform")
+		_check(fitted.point.distance_to(snapped.point) <= TransitTool.SLIDE_M * 0.001 + 0.004, "it slides no further than it may")
+		_check(TransitNetwork.travel_vector(fitted).dot(TransitNetwork.travel_vector(snapped)) > 0.0, "it keeps to the side clicked")
+	_check(tried > 0, "stops clicked at junctions are moved off them")
+	if failures == 0:
+		print("Stop sites smoke checks passed.")
+	quit(1 if failures > 0 else 0)
+
+
+static func _distance(points: PackedVector2Array, at: Vector2) -> float:
+	var best := INF
+	for index in range(1, points.size()):
+		best = minf(best, at.distance_to(Geometry2D.get_closest_point_to_segment(at, points[index - 1], points[index])))
+	return best
+
+
+func _check(condition: bool, description: String) -> void:
+	if not condition:
+		failures += 1
+		push_error(description)

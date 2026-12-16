@@ -19,6 +19,7 @@ const GameHUD = preload("res://scripts/ui/game_hud.gd")
 const TransitNetwork = preload("res://scripts/simulation/transit_network.gd")
 const TripChoices = preload("res://scripts/simulation/trip_choices.gd")
 const FlowTrace = preload("res://scripts/game/flow_trace.gd")
+const StopSites = preload("res://scripts/simulation/stop_sites.gd")
 
 const STOPS = "stops"
 const LINE = "line"
@@ -26,6 +27,9 @@ const PICK_PIXELS = 16.0
 ## Drawing a line, stops are picked (and the marker snaps to them) from this
 ## much further away.
 const LINE_PICK_SCALE = 1.6
+## A stop clicked too near a junction for its platform slides along the
+## street up to this far (m) to where it fits.
+const SLIDE_M = 40.0
 
 ## main.gd: provides region, flow_profile, map_view, undo, _current_day_key(),
 ## transit_pick_km() and edit gating.
@@ -287,7 +291,56 @@ func _click_stops(world: Vector2) -> void:
 		plan_error = "Too close to %s." % TransitNetwork.find_stop(host.region, close).name
 		_refresh_controls()
 		return
-	place_stop(snapped)
+	var fitted: Dictionary = fit_stop(host.region, mode, snapped)
+	if fitted.is_empty():
+		plan_error = platform_fit(host.region, mode, snapped)
+		_refresh_controls()
+		return
+	if fitted.point != snapped.point:
+		close = TransitNetwork.stop_near(host.region, fitted.point, TransitNetwork.MODES[mode].min_gap_km * 0.5, mode, 0.0, side[1])
+		if close >= 0:
+			plan_error = "Too close to %s." % TransitNetwork.find_stop(host.region, close).name
+			_refresh_controls()
+			return
+	place_stop(fitted)
+
+
+## Why a bus or tram platform does not fit where a stop was snapped (its
+## bulb or island and their tapers run into a junction), or "".
+static func platform_fit(region, stop_mode: String, snapped: Dictionary) -> String:
+	if not StopSites.PLATFORM_M.has(stop_mode):
+		return ""
+	var road_class: String = String(snapped.get("road_class", "Local"))
+	var lanes: int = StopSites.lanes_at(region, snapped.point, road_class)
+	var needed: float = StopSites.room_needed_km(stop_mode, road_class, lanes)
+	if StopSites.junction_room_km(region, snapped) >= needed:
+		return ""
+	return "No room for the %s here: it needs %d m of street clear of junctions either side." % [_kind_word(StopSites.kind_for(stop_mode, road_class, lanes)), roundi(needed * 1000.0)]
+
+
+## A snapped stop moved along its street, as little as it takes, to where
+## its platform fits clear of junctions (platform_fit), on the same side; {}
+## if there is no such place within SLIDE_M.
+static func fit_stop(region, stop_mode: String, snapped: Dictionary) -> Dictionary:
+	if platform_fit(region, stop_mode, snapped).is_empty():
+		return snapped
+	var heading := Vector2.from_angle(float(snapped.get("heading", 0.0)))
+	var side := Vector2(-heading.y, heading.x) * float(snapped.get("side", 1))
+	var step := 2.0
+	while step <= SLIDE_M:
+		for sign in [1.0, -1.0]:
+			var moved: Dictionary = TransitNetwork.snap_stop(region, snapped.point + (heading * sign * step + side * 4.0) * 0.001, int(snapped.city_id), stop_mode)
+			if not moved.is_empty() and TransitNetwork.travel_vector(moved).dot(TransitNetwork.travel_vector(snapped)) > 0.0 and String(moved.road_class) == String(snapped.road_class) and moved.point.distance_to(snapped.point) < (step + 3.0) * 0.001 and platform_fit(region, stop_mode, moved).is_empty():
+				return moved
+		step += 2.0
+	return {}
+
+
+static func _kind_word(kind: String) -> String:
+	match kind:
+		StopSites.BULB: return "platform bulb"
+		StopSites.ISLAND: return "island platform"
+	return "stop"
 
 
 ## Place a stop now (with undo).
@@ -552,7 +605,11 @@ func _refresh_stop_box() -> void:
 	var names: Array = []
 	for line in serving:
 		names.append(line.name)
-	stop_label.text = "%s (%s)\n%s" % [stop.name, stop.mode.to_lower(), "Served by " + ", ".join(names) if not names.is_empty() else "No line stops here yet"]
+	var built: String = stop.mode.to_lower()
+	if StopSites.PLATFORM_M.has(String(stop.mode)):
+		var road_class: String = String(stop.get("road_class", "Local"))
+		built += ", " + _kind_word(StopSites.kind_for(stop.mode, road_class, StopSites.lanes_at(host.region, stop.point, road_class))).replace("stop", "kerbside stop")
+	stop_label.text = "%s (%s)\n%s" % [stop.name, built, "Served by " + ", ".join(names) if not names.is_empty() else "No line stops here yet"]
 	remove_stop_button.disabled = not serving.is_empty()
 	remove_stop_button.tooltip_text = "Remove the lines that stop here first" if not serving.is_empty() else "Remove this stop"
 
