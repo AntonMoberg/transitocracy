@@ -143,6 +143,7 @@ const STOP_GREY = Color("8a979c")
 const LANE_OFFSET_M = 1.75 # centre of the right-hand lane
 const BUS_BAY = Color("e7d27a")
 const PLATFORM_COLOR = Color("c9ccc6")
+const DIMMED_LINE = Color("d5dadc")
 const TACTILE_COLOR = Color("e8d36a")
 const TRACK_BED = Color("8f979e")
 const RAIL_COLOR = Color("4a5055")
@@ -501,7 +502,7 @@ func _process(delta: float) -> void:
 		check_timer = 0.5
 		_refresh_content(false)
 	var step: int = roundi(log(distance / 2000.0) / log(2.0))
-	var key: int = hash([host.region.transit_revision, host.region.transit_lines.size(), host.region.road_geometry_revision, city_id, step])
+	var key: int = hash([host.region.transit_revision, host.region.transit_lines.size(), host.region.road_geometry_revision, city_id, step, map != null and map.transit_drawing and map.transit_task == "line"])
 	if key != transit_key:
 		line_scale_step = step
 		transit_key = key
@@ -933,6 +934,7 @@ func _build_main_roads(region) -> Node3D:
 func _build_transit(region) -> Node3D:
 	var node := Node3D.new()
 	node.name = "Transit"
+	var drafting: bool = map != null and map.transit_drawing and map.transit_task == "line"
 	var colors: Dictionary = {}
 	var headings: Dictionary = {}
 	for line in region.transit_lines:
@@ -947,7 +949,11 @@ func _build_transit(region) -> Node3D:
 					headings[stop_id] = (other - stop_points[index]).angle()
 		if not TransitNetwork.line_cities(line).has(city_id):
 			continue
-		_add_line(node, line, Color(String(line.color)), 1.2)
+		# Drawing a new line, the others step back.
+		var color := Color(String(line.color))
+		if drafting:
+			color = color.lerp(DIMMED_LINE, 0.45)
+		_add_line(node, line, color, 1.2, drafting)
 		if line.mode == TransitNetwork.TRAM:
 			_add_rails(node, line)
 	var stops := Batch.new()
@@ -962,7 +968,9 @@ func _build_transit(region) -> Node3D:
 	return node
 
 
-func _add_line(node: Node3D, line: Dictionary, color: Color, lift: float) -> void:
+## `ticks_close`: up close too, bar its stops (they are street furniture
+## there otherwise), as while a line is being drawn.
+func _add_line(node: Node3D, line: Dictionary, color: Color, lift: float, ticks_close: bool = false) -> void:
 	var ribbon := Batch.new()
 	var path: PackedVector2Array = line.path_points
 	var mode: String = String(line.get("mode", TransitNetwork.BUS))
@@ -992,11 +1000,35 @@ func _add_line(node: Node3D, line: Dictionary, color: Color, lift: float) -> voi
 		var lane: PackedVector2Array = TransitNetwork.lane_path(line, points, offset_m / 1000.0) if loop else _offset_path(points, offset_m)
 		_ribbon(ribbon, lane, width_m, height, color)
 		_lane_arrows(ribbon, lane, (40.0 if close else 70.0 * scale), width_m * (1.0 if close else 0.8), height + 0.03 * (1.0 if close else scale), Color.WHITE)
+	if not close:
+		_stop_ticks(ribbon, line, color, loop, offset_m, width_m, height)
+	elif ticks_close:
+		_stop_ticks(ribbon, line, color, loop, offset_m, maxf(width_m, 4.0 * _metres_per_pixel()), height + 0.3)
 	if not close and line.get("stop_ids", []).is_empty():
 		for stop in line.stop_points:
 			_disc(ribbon, stop, 9.0 * scale, (lift + 0.3) * scale, Color.WHITE)
 			_disc(ribbon, stop, 6.0 * scale, (lift + 0.4) * scale, color)
 	_add_mesh(node, ribbon, "transit")
+
+
+## Where a line stops, a bar across its strokes, white in a casing of the
+## line's colour, as on a transit map: across both directions for a line
+## that runs back and forth, out to its own side for a loop.
+func _stop_ticks(batch: Batch, line: Dictionary, color: Color, loop: bool, offset_m: float, width_m: float, height: float) -> void:
+	if host == null or host.region == null:
+		return
+	for stop_id in line.get("stop_ids", []):
+		var stop: Dictionary = TransitNetwork.find_stop(host.region, int(stop_id))
+		if stop.is_empty() or not stop.has("side"):
+			continue
+		var travel: Vector2 = TransitNetwork.travel_vector(stop)
+		var right := Vector2(-travel.y, travel.x)
+		var reach: float = offset_m + width_m * 0.9
+		var from: Vector2 = stop.point - right * (width_m * 0.6 if loop else reach) / 1000.0
+		var to: Vector2 = stop.point + right * reach / 1000.0
+		_ribbon(batch, PackedVector2Array([from, to]), width_m * 1.9, height + 0.04, color.darkened(0.15), PackedFloat32Array(), true)
+		var inset: Vector2 = (to - from).normalized() * width_m * 0.3 / 1000.0
+		_ribbon(batch, PackedVector2Array([from + inset, to - inset]), width_m * 1.1, height + 0.06, Color.WHITE, PackedFloat32Array(), false)
 
 
 ## Flat chevrons every spacing_m metres along a path, pointing along it.
@@ -1614,7 +1646,7 @@ func _sync_draft() -> void:
 	if map == null:
 		return
 	var hover: Vector2 = map.transit_hover_point
-	var key: int = hash([map.transit_drawing, map.transit_draft_points, map.transit_draft_line.get("length_km", 0.0), map.transit_draft_line.get("segments", []), map.transit_draft_line.get("mode", ""), map.transit_draft_line.get("path_points", PackedVector2Array()).size(), hover, map.transit_selected_stop, map.transit_mode, map.transit_hover_stop, line_scale_step, top_down, host.region.transit_revision if host != null and host.region != null else 0])
+	var key: int = hash([map.transit_drawing, map.transit_draft_points, map.transit_draft_line.get("length_km", 0.0), map.transit_draft_line.get("segments", []), map.transit_draft_line.get("mode", ""), map.transit_draft_line.get("path_points", PackedVector2Array()).size(), hover, map.transit_selected_stop, map.transit_mode, map.transit_hover_stop, map.transit_ghost_path, line_scale_step, top_down, host.region.transit_revision if host != null and host.region != null else 0])
 	if key == draft_key:
 		return
 	draft_key = key
@@ -1622,7 +1654,15 @@ func _sync_draft() -> void:
 	node.name = "Draft"
 	if map.transit_drawing:
 		if not map.transit_draft_line.is_empty():
-			_add_line(node, map.transit_draft_line, Color("26363c"), 1.6)
+			_add_line(node, map.transit_draft_line, Color("26363c"), 1.6, true)
+		if map.transit_ghost_path.size() >= 2:
+			# The way on to the pointer, dashed.
+			var ghost := Batch.new()
+			var ghost_m: float = maxf(3.0, 5.0 * _metres_per_pixel())
+			var lift: float = 1.7 * maxf(1.0, _line_scale())
+			_dashes(ghost, map.transit_ghost_path, ghost_m + 2.0 * _metres_per_pixel(), lift, Color.WHITE, ghost_m * 3.5)
+			_dashes(ghost, map.transit_ghost_path, ghost_m, lift + 0.05, Color("26363c"), ghost_m * 3.5)
+			_add_mesh(node, ghost, "transit")
 		# Markers only when tilted: the top view has the map's own above it.
 		var marks := Batch.new()
 		var scale: float = _line_scale()
@@ -1742,6 +1782,11 @@ func _dashes(batch: Batch, path: PackedVector2Array, width_m: float, height: flo
 			_ribbon(batch, PackedVector2Array([a.lerp(b, offset / length_m), a.lerp(b, dash_end / length_m)]), width_m, height, color, PackedFloat32Array(), false)
 			offset += spacing_m
 		travelled += length_m
+
+
+## Ground metres a screen pixel spans at the view's centre.
+func _metres_per_pixel() -> float:
+	return view_width_km() * 1000.0 / maxf(1.0, size.x)
 
 
 ## 1 up close; doubles with each doubling of camera distance past 2 km.

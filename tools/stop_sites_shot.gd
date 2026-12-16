@@ -3,6 +3,7 @@ extends SceneTree
 ## (StopSites): bulbs across the parking lane on one-lane streets, and a
 ## tram's island platform on a street widened to two lanes each way (when
 ## the town's tram street has a second link to widen).
+## Then the lines further out, and a line being drawn.
 ## Run with a graphical renderer; saves user://stop_site_*.png.
 
 const UiFixture = preload("res://tests/ui_fixture.gd")
@@ -52,7 +53,35 @@ func _run() -> void:
 		await RenderingServer.frame_post_draw
 		root.get_texture().get_image().save_png("user://stop_site_%s.png" % shot[0])
 		print("saved stop_site_%s (%s, %s)" % [shot[0], stop.mode, stop.road_class])
+	# Further out: the lines with a bar across them at each stop.
+	var bus_stop: Dictionary = TransitNetwork.find_stop(region, int(buses[2]))
+	view.show_city(city_id, bus_stop.point, 2.4)
+	view.yaw = 0.0
+	await _shot("lines")
+	# Drawing a new line: the others step back, and the way to the pointer shows.
+	main.hud.select_section("Transit")
+	await _settle(10)
+	var tool = main.transit_tool
+	tool.start()
+	var first: Dictionary = TransitNetwork.find_stop(region, int(buses[1]))
+	view.point_clicked.emit(first.point, false)
+	# The pointer a block or two across from the next stop of the bus line.
+	var next_stop: Dictionary = TransitNetwork.find_stop(region, int(buses[2]))
+	var across: Vector2 = (next_stop.point - first.point).orthogonal().normalized()
+	var pointer: Vector2 = next_stop.point + across * 0.18
+	view.point_hovered.emit(pointer, Vector2(800, 500))
+	view.show_city(city_id, first.point.lerp(pointer, 0.5), first.point.distance_to(pointer) * 1.6)
+	print("draft: %d stops, way to the pointer %d points, hover %s" % [tool.stop_ids.size(), main.map_view.transit_ghost_path.size(), main.map_view.transit_hover_point])
+	await _shot("line_draft")
 	quit(0)
+
+
+func _shot(name: String) -> void:
+	for frame in range(120):
+		await process_frame
+	await RenderingServer.frame_post_draw
+	root.get_texture().get_image().save_png("user://stop_site_%s.png" % name)
+	print("saved stop_site_%s" % name)
 
 
 func _add(region, mode: String, points: Array, city: int) -> Array:

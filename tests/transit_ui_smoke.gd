@@ -98,6 +98,16 @@ func _run() -> void:
 	tool.start()
 	main.map_view.transit_point_added.emit(points[0])
 	_check(tool.stop_ids.size() == 1, "a stop is picked")
+	# Away from every stop a click on a street places a new one and takes it;
+	# the way there shows first.
+	var between: Vector2 = points[0].lerp(points[1], 0.5)
+	var stops_before: int = region.transit_stops.size()
+	main.map_view.transit_hovered.emit(between)
+	_check(main.map_view.transit_ghost_path.size() >= 2 and main.map_view.transit_hover_stop < 0 and not is_nan(main.map_view.transit_hover_point.x), "the way from the last stop to a street under the pointer shows while drawing")
+	main.map_view.transit_point_added.emit(between)
+	_check(region.transit_stops.size() == stops_before + 1 and tool.stop_ids.size() == 2, "clicking a street with no stop places one and takes it (%s)" % tool.plan_error)
+	_check(main.map_view.transit_ghost_path.is_empty(), "the way to the pointer starts again from the new stop")
+	_press_key(KEY_BACKSPACE)
 	_press_key(KEY_BACKSPACE)
 	_check(tool.points.is_empty() and levels.level() == "City", "Backspace takes back a stop instead of leaving the city")
 	_press_key(KEY_ESCAPE)

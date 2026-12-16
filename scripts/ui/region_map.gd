@@ -156,6 +156,8 @@ var transit_selected_stop := -1
 ## hover point would serve (ZERO when none).
 var transit_draft_stop_ids: Array = []
 var transit_hover_travel := Vector2.ZERO
+## Drawing a line: the way it would take from its last stop to the pointer (km).
+var transit_ghost_path := PackedVector2Array()
 const TRANSIT_ARROW_SPACING = 70.0
 ## Info view colouring from InfoViews.build: {fills, rings, legend} or {}.
 var info_overlay: Dictionary = {}
@@ -2450,7 +2452,12 @@ func _draw_transit(pen) -> void:
 			var travel: Vector2 = transit_hover_travel.rotated(map_rotation).normalized()
 			hover_at += Vector2(-travel.y, travel.x) * (ribbon + 6.0)
 			_draw_transit_arrow(pen, hover_at + travel * 14.0, travel, 6.0, Color("287b88"))
-		if not transit_draft_points.is_empty():
+		if transit_ghost_path.size() >= 2:
+			if not world_hidden:
+				# (Over the 3D view it draws the way itself.)
+				for index in range(transit_ghost_path.size() - 1):
+					pen.draw_dashed_line(_world_to_screen(transit_ghost_path[index]), _world_to_screen(transit_ghost_path[index + 1]), Color("26363c", 0.6), ribbon, 8.0, true)
+		elif not transit_draft_points.is_empty():
 			pen.draw_dashed_line(_world_to_screen(transit_draft_points[transit_draft_points.size() - 1]), hover_at, Color("26363c", 0.45), 2.0, 6.0, true)
 		pen.draw_circle(hover_at, 6.0, Color(1, 1, 1, 0.6))
 		pen.draw_arc(hover_at, 6.0, 0.0, TAU, 20, Color("287b88"), 2.0, true)

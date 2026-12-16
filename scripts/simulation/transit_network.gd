@@ -174,6 +174,26 @@ static func plan_line(region, mode: String, points: Array, loop: bool = false, h
 	return {"ok": true, "line": line}
 
 
+## The way a line of `mode` would take from one point to another (the leg
+## a draft line would add up to the pointer), with its corners rounded;
+## empty where no street of the mode connects them. Metro runs straight.
+static func ghost_leg(region, mode: String, from_point: Vector2, to_point: Vector2) -> PackedVector2Array:
+	if mode == METRO:
+		return PackedVector2Array([from_point, to_point])
+	var city_id: int = Streets.city_at(region, from_point)
+	if city_id < 0:
+		return PackedVector2Array()
+	var street_graph: Dictionary = Streets.graph(region, city_id, _street_kind(mode))
+	var from_stop: Dictionary = Streets.snap(street_graph, from_point)
+	var to_stop: Dictionary = Streets.snap(street_graph, to_point)
+	if from_stop.is_empty() or to_stop.is_empty():
+		return PackedVector2Array()
+	var piece: Dictionary = Streets.route(street_graph, from_stop, to_stop, true)
+	if piece.is_empty():
+		return PackedVector2Array()
+	return rounded_path(piece.points, mode)
+
+
 static func _street_kind(mode: String) -> String:
 	return Streets.MAIN if mode == TRAM else Streets.ALL
 
