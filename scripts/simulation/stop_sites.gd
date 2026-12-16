@@ -264,6 +264,21 @@ static func onto(snapped: Dictionary, stop: Dictionary) -> Dictionary:
 	return moved
 
 
+## How far along the street a stop's platform reaches either side of it (m),
+## its sloped or pointed ends included: two on the same side must keep this
+## far apart between them.
+static func reach_m(mode: String, road_class: String, lanes: int) -> float:
+	if not PLATFORM_M.has(mode):
+		return 0.0
+	var half: float = float(PLATFORM_M[mode]) * 0.5
+	match kind_for(mode, road_class, lanes):
+		BULB:
+			half += BULB_TAPER_M
+		ISLAND:
+			half += NOSE_M
+	return half
+
+
 ## How much of a street a stop of `mode` needs either side of it before a
 ## junction (km): its platform and the tapers.
 static func room_needed_km(mode: String, road_class: String, lanes: int) -> float:

@@ -43,6 +43,8 @@ const LINE_PICK_SCALE = 1.6
 ## A stop clicked too near a junction for its platform slides along the
 ## street up to this far (m) to where it fits.
 const SLIDE_M = 40.0
+## A metro station's length: stations are at least this far apart (m).
+const METRO_STATION_M = 120.0
 ## The way to the pointer is routed again when it moves this far (km).
 const GHOST_STEP_KM = 0.005
 
@@ -344,29 +346,38 @@ func _placeable(side: Array) -> Dictionary:
 		return {}
 	var close: Dictionary = crowding(host.region, mode, fitted)
 	if not close.is_empty():
-		plan_error = "Too close to %s, %d m along the street (stops of a line are at least %d m apart)." % [close.name, roundi(close.point.distance_to(fitted.point) * 1000.0), roundi(TransitNetwork.MODES[mode].min_gap_km * 500.0)]
+		plan_error = "No room: %s %s is there, %d m along." % [close.name, "takes the platform" if mode != TransitNetwork.METRO else "station", roundi(close.point.distance_to(fitted.point) * 1000.0)]
 		return {}
 	return fitted
 
 
-## The stop of `stop_mode` a new one at `fitted` would crowd: the nearest on
-## the same street served the same way, closer than half the mode's stop
-## spacing; {} if none. Stops across the street (the other way), round the
-## corner or on the next street over don't count.
+## The stop of `stop_mode` a new one at `fitted` would run into, or {}: on
+## the same street served the same way, where the two platforms (with their
+## ends, StopSites.reach_m) would overlap; for metro, a station within a
+## station's length. Stops may otherwise go as close as you like: across the
+## street, round the corner or on the next street over they never clash.
 static func crowding(region, stop_mode: String, fitted: Dictionary) -> Dictionary:
 	var travel: Vector2 = TransitNetwork.travel_vector(fitted)
-	var reach: float = float(TransitNetwork.MODES[stop_mode].min_gap_km) * 0.5
+	var mine: float = 0.0
+	if stop_mode != TransitNetwork.METRO:
+		var road_class: String = String(fitted.get("road_class", "Local"))
+		mine = StopSites.reach_m(stop_mode, road_class, StopSites.lanes_at(region, fitted.point, road_class))
 	var best: Dictionary = {}
 	for stop in region.transit_stops:
 		if String(stop.mode) != stop_mode:
 			continue
 		var away: Vector2 = stop.point - fitted.point
-		if away.length() >= reach:
-			continue
-		if stop_mode != TransitNetwork.METRO:
+		if stop_mode == TransitNetwork.METRO:
+			if away.length() * 1000.0 >= METRO_STATION_M:
+				continue
+		else:
 			# Same way along the same street: its travel lines up, and it
 			# lies on the street's line, not off to the side.
 			if TransitNetwork.travel_vector(stop).dot(travel) < 0.8 or absf(away.cross(travel)) > 0.012:
+				continue
+			var road_class: String = String(stop.get("road_class", "Local"))
+			var theirs: float = StopSites.reach_m(stop_mode, road_class, StopSites.lanes_at(region, stop.point, road_class))
+			if absf(away.dot(travel)) * 1000.0 >= mine + theirs:
 				continue
 		if best.is_empty() or away.length() < (best.point - fitted.point).length():
 			best = stop
