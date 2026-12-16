@@ -73,6 +73,9 @@ const TURN_M := 5.0
 const YARD_TURN_M := 3.0
 ## A car backing off a house's drive swings this far (m) up the lane.
 const DRIVE_SWING_M := 4.5
+## Nobody backs out of a drive this near (m) a junction's stop line: the
+## queue there would wait on it.
+const DRIVE_JUNCTION_M := 12.0
 ## The lane is held this far (m) behind where its rear swings to.
 const HOLD_REAR_M := 3.5
 ## In a lot, cars keep this far (m) right of the driveway's and aisles' middle.
@@ -736,8 +739,8 @@ func _pull_out_at(track, spot: Dictionary) -> bool:
 		# Backing out of a stall, out by the lot's mouth; it joins the lane
 		# there when there is a gap.
 		var drive: bool = parking.is_drive(spot.route)
-		if drive and (spot.s < DRIVE_SWING_M or not _gap_at(track, spot.s - DRIVE_SWING_M)):
-			return false # a car is coming: it waits on the drive
+		if drive and (spot.s < DRIVE_SWING_M + HOLD_REAR_M or spot.s + TURN_M + DRIVE_JUNCTION_M > track.length - lanes.way_stop[track.way] or not _gap_at(track, spot.s - DRIVE_SWING_M)):
+			return false # a car is coming, or the junction is near: it waits
 		var colour: Color = parking.take(spot)
 		var path: PackedVector2Array = parking.path_in(spot.route, int(spot.mouth), spot.at)
 		path.reverse()

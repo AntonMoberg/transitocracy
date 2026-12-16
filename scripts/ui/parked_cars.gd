@@ -65,6 +65,8 @@ const SPOT_CELL_M := 25.0
 ## may come out of or go into each.
 enum {BAY, STALL, DOOR}
 const REACH_M := [4.6, 60.0, 30.0]
+## Drives this near (m) the end of a lane take no cars in or out there.
+const DRIVE_JUNCTION_M := 20.0
 ## A lot's way in is at most this far from the lane (m).
 const MOUTH_REACH_M := 16.0
 ## Kerb bays left out before a lot's entrance: this far to either side of
@@ -480,6 +482,8 @@ func find_near(track, from_s: float, to_s: float, free: bool, rng: RandomNumberG
 				var mouth: Vector3 = mouth_on(track, spot.route)
 				if mouth.x < from_s or mouth.x > to_s or mouth.y > MOUTH_REACH_M:
 					continue
+				if is_drive(spot.route) and mouth.x > track.length - DRIVE_JUNCTION_M:
+					continue # cars slowing for it, or backing out, would hold up the junction's queue
 				spot["mouth"] = int(mouth.z)
 				spot.s = mouth.x
 			found.append(spot)

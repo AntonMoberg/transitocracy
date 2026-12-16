@@ -259,7 +259,7 @@ static func generate(n,terrain=null,masks:Array=[],shares:Dictionary={},densitie
 						nearest=distance
 						# Built when both its block and the street it faces are open.
 						phase=maxi(int(block.phase),edge.phase)
-			result.append({"id":identity,"block_id":block_id,"parcel":parcel.polygon,"apron":parcel.get("apron",[]),"footprints":pieces,"parking":parcel.get("parking",[]),"lot_back":parcel.get("back",Vector2.ZERO),"parking_axis":parcel.get("parking_axis",Vector2.RIGHT),"type":parcel_spec.type,"zone":zone,"level":parcel_spec.level,"built_day":-1,"floors":parcel_spec.floors,"housing":homes,"jobs":jobs,"occupied_homes":0,"occupied_jobs":0,"phase":phase,"days":parcel_spec.days,"state":"Planned","completion_day":-1})
+			result.append({"id":identity,"block_id":block_id,"parcel":parcel.polygon,"apron":parcel.get("apron",[]),"footprints":pieces,"parking":parcel.get("parking",[]),"lot_back":parcel.get("back",Vector2.ZERO),"drive_side":parcel.get("drive_side",Vector2.ZERO),"parking_axis":parcel.get("parking_axis",Vector2.RIGHT),"type":parcel_spec.type,"zone":zone,"level":parcel_spec.level,"built_day":-1,"floors":parcel_spec.floors,"housing":homes,"jobs":jobs,"occupied_homes":0,"occupied_jobs":0,"phase":phase,"days":parcel_spec.days,"state":"Planned","completion_day":-1})
 			frontage_us+=Time.get_ticks_usec()-part_started
 	timings["parcels"]=parcels_us
 	timings["clearance"]=clearance_us

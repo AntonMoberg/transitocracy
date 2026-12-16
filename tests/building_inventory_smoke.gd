@@ -37,7 +37,7 @@ func _initialize() -> void:
 			# Depth runs away from the lot's street: across the block for the
 			# long rows, along it for end lots facing the cross street.
 			var depth:float=maxf(box.size.x,box.size.y)
-			_check(depth<=.0201 and depth>=.0149,"row-house depth is 15–20 m")
+			_check(depth<=.0131 and depth>=.0099,"row-house depth is 10–13 m")
 	# No lone house at a block end: every end is built as rows, apartments
 	# or left to the long rows, across many blocks.
 	var Parcels=load("res://scripts/simulation/parcel_geometry.gd")

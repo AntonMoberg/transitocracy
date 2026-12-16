@@ -11,6 +11,9 @@ const Massing = preload("res://scripts/ui/building_massing.gd")
 ## A one-car drive and garage (m wide); two cars' where the side yard has
 ## room for this.
 const SINGLE_M := 3.2
+## A row house's drive (m wide), and how far it keeps from its party wall.
+const ROW_M := 2.8
+const ROW_INSET_M := 0.15
 const DOUBLE_M := 5.8
 ## A garage's depth (m), how far its front stands behind the house's, and
 ## the room kept from the lot's edge (m).
@@ -19,9 +22,10 @@ const GARAGE_STEP_M := 0.8
 const LOT_EDGE_M := 0.4
 ## A car on the drive: its length and the room before the garage door (m).
 const CAR_M := 5.5
-const DOOR_GAP_M := 0.4
-## Kerb bays are left out this far (m) beyond either side of a drive.
-const KERB_CLEAR_M := 3.4
+const DOOR_GAP_M := 0.15
+## A kerb bay is left out when its middle is nearer a drive's edge than
+## this (m): half a parked car, which may stand right up to the drive.
+const KERB_CLEAR_M := 2.75
 ## A drive's mouth is at most this far (m) from its block's edge (the
 ## street's middle: an arterial's is further off).
 const STREET_REACH_M := 25.0
@@ -37,7 +41,7 @@ static var _laid_out: Dictionary = {} # signature -> drives
 static func for_neighborhood(neighborhood) -> Array:
 	var signature: Array = [neighborhood.id]
 	for record in neighborhood.buildings:
-		if record.get("type", "") == "Detached house" and record.state == "Complete":
+		if _has_drive(record):
 			signature.append([record.id, record.footprints])
 	var key: int = hash(signature)
 	if _laid_out.has(key):
@@ -47,7 +51,7 @@ static func for_neighborhood(neighborhood) -> Array:
 	var result: Array = []
 	var layout = neighborhood.street_layout
 	for record in neighborhood.buildings:
-		if record.get("type", "") != "Detached house" or record.state != "Complete" or record.footprints.size() != 1:
+		if not _has_drive(record):
 			continue
 		var block_id: int = int(record.get("block_id", -1))
 		var outline: PackedVector2Array = layout.blocks[block_id].polygon if layout != null and block_id >= 0 and block_id < layout.blocks.size() else PackedVector2Array()
@@ -56,6 +60,17 @@ static func for_neighborhood(neighborhood) -> Array:
 			result.append(drive)
 	_laid_out[key] = result
 	return result
+
+
+## Detached houses, and row houses built with garages (ParcelGeometry's
+## drive_side).
+static func _has_drive(record: Dictionary) -> bool:
+	if record.state != "Complete" or record.footprints.size() != 1:
+		return false
+	match String(record.get("type", "")):
+		"Detached house": return true
+		"Row house": return Vector2(record.get("drive_side", Vector2.ZERO)) != Vector2.ZERO
+	return false
 
 
 ## A house's drive and garage, or {} if its lot has no room for one.
@@ -96,6 +111,11 @@ static func _drive(record: Dictionary, outline: PackedVector2Array) -> Dictionar
 	var right: float = room.call(house.end.x, 1.0)
 	var way: float = -1.0 if left > right or left == right and rng.randf() < 0.5 else 1.0
 	var yard: float = maxf(left, right) - LOT_EDGE_M
+	var row: bool = record.get("type", "") == "Row house"
+	if row:
+		# In the end of the house its neighbour's drive is by.
+		way = signf(Vector2(record.drive_side).dot(side))
+		yard = 0.0
 	var width: float
 	var x0: float # the drive's side by the house
 	var garage := PackedVector2Array()
@@ -112,10 +132,11 @@ static func _drive(record: Dictionary, outline: PackedVector2Array) -> Dictionar
 		door_y = garage_front
 	else:
 		# The house's end is its garage.
-		width = SINGLE_M
-		if house.size.x < width + 4.0:
+		width = ROW_M if row else SINGLE_M
+		if house.size.x < width + (2.5 if row else 4.0):
 			return {}
-		x0 = house.end.x - 0.3 if way > 0.0 else house.position.x + 0.3
+		var inset: float = ROW_INSET_M if row else 0.3
+		x0 = house.end.x - inset if way > 0.0 else house.position.x + inset
 		way = -way
 		door_y = house.position.y
 	var middle_x: float = x0 + way * width * 0.5
@@ -123,6 +144,8 @@ static func _drive(record: Dictionary, outline: PackedVector2Array) -> Dictionar
 	var front: float = door_y
 	while front > door_y - 60.0 and inside.call(middle_x, front - 0.25):
 		front -= 0.25
+	while front > door_y - 60.0 and inside.call(middle_x, front - 0.05):
+		front -= 0.05
 	var length: float = door_y - front
 	if length < 1.0:
 		return {}
@@ -132,7 +155,7 @@ static func _drive(record: Dictionary, outline: PackedVector2Array) -> Dictionar
 	var door := [to_world.call(a + 0.35, door_y), to_world.call(b - 0.35, door_y)]
 	# Cars nose in, one a lane, against the garage door.
 	var spots: Array = []
-	if length >= CAR_M + DOOR_GAP_M + 0.3:
+	if length >= CAR_M + DOOR_GAP_M - 0.06:
 		var lanes: int = 2 if width >= DOUBLE_M else 1
 		for lane in range(lanes):
 			var x: float = a + width * (lane + 0.5) / lanes
