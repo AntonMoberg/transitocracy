@@ -18,6 +18,7 @@ extends SubViewportContainer
 
 const Roads = preload("res://scripts/simulation/road_link_data.gd")
 const Section = preload("res://scripts/simulation/street_cross_section.gd")
+const ParcelGeometry = preload("res://scripts/simulation/parcel_geometry.gd")
 const MapStyle = preload("res://scripts/ui/map_style.gd")
 const MapGeometry = preload("res://scripts/ui/map_geometry.gd")
 const StreetDetail = preload("res://scripts/ui/street_detail_geometry.gd")
@@ -30,6 +31,9 @@ const PeopleLayer = preload("res://scripts/ui/people_layer.gd")
 const Footways = preload("res://scripts/ui/footways.gd")
 const FootTraffic = preload("res://scripts/simulation/foot_traffic.gd")
 const PEOPLE_CELL_M := 40.0
+const Massing = preload("res://scripts/ui/building_massing.gd")
+const ParkingLots = preload("res://scripts/ui/parking_lots.gd")
+const Driveways = preload("res://scripts/ui/driveways.gd")
 const JunctionSigns = preload("res://scripts/ui/junction_signs.gd")
 const Junctions = preload("res://scripts/simulation/junction_types.gd")
 const TRAFFIC_SHADER = """
@@ -52,10 +56,6 @@ const FOV = 40.0
 const MIN_DISTANCE = 120.0 # metres from the camera to the point it looks at
 const FLOOR_HEIGHT = 3.3
 const BUILD_BUDGET_MSEC = 8
-const ZONE_COLORS = {
-	"Residential": Color("efe0c8"), "Commercial": Color("cfe0f0"), "Office": Color("bccbe0"),
-	"Mixed": Color("e8d5e4"), "Industry": Color("d9d3c3"),
-}
 const ROAD_COLORS = {
 	Roads.LOCAL: Color("d0d7de"), Roads.COLLECTOR: Color("bfc9d3"),
 	Roads.ARTERIAL: Color("aab7c5"), Roads.HIGHWAY: Color("93a5b8"),
@@ -119,6 +119,8 @@ var foot_traffic := FootTraffic.new()
 var parked_node # ParkedCars: cars in the kerbside bays
 var red_kerbs_node: Node3D # in parked_node: no parking where buses and trams turn
 var red_kerbs_key := 0
+var street_zones: Array = [] # lots' entrances: no parking marks there (ParkedCars.in_zones)
+var street_zones_key := 0
 var signs_node # JunctionSigns: signs, traffic lights and stop lines
 var street_key := ""
 var street_node: Node3D
@@ -592,6 +594,10 @@ func _build_neighborhood(neighborhood_id: int) -> void:
 				continue
 			var polygon: PackedVector2Array = block["polygon"]
 			_flat_polygon(ground, polygon, 0.05, MapStyle.block_color(block))
+			# The sidewalks behind the verges, along the lots.
+			if not block.get("park", false):
+				for walk in ParcelGeometry.walk_polygons(block):
+					_flat_polygon(ground, walk, 0.06, SIDEWALK_COLOR)
 		_add_mesh(node, ground, "static")
 		var streets := Batch.new()
 		var layout = neighborhood.street_layout
@@ -605,22 +611,38 @@ func _build_neighborhood(neighborhood_id: int) -> void:
 			else:
 				var edge: Vector2 = layout.edges[edge_id]
 				path = PackedVector2Array([layout.nodes[int(edge.x)], layout.nodes[int(edge.y)]])
-			_ribbon(streets, path, Section.carriageway(Roads.LOCAL) + 2.0 * Section.sidewalk(Roads.LOCAL), ROAD_LIFT[Roads.LOCAL], ROAD_COLORS[Roads.LOCAL])
+			_ribbon(streets, path, Section.carriageway(Roads.LOCAL) + 2.0 * Section.KERB_M, ROAD_LIFT[Roads.LOCAL], ROAD_COLORS[Roads.LOCAL])
 		_add_mesh(node, streets, "roads")
 		var buildings := Batch.new()
 		for record in neighborhood.buildings:
 			var full: bool = record.state == "Complete"
 			if not full and record.state != "Constructing":
 				continue
-			var color: Color = ZONE_COLORS.get(record.zone, ZONE_COLORS.Residential)
-			var height: float = maxf(4.0, float(record.floors) * FLOOR_HEIGHT)
+			# Facades in ordinary building colours: what a building is used
+			# for is the Land use view's to show.
+			var color: Color = _facade(record)
 			if not full:
+				# Going up: a pale stump.
 				color = color.lerp(Color("f6f4ee"), 0.6)
-				height *= 0.35
-			# Small per-building variation keeps blocks from looking stamped.
-			var shade: float = 0.94 + 0.06 * float(posmod(hash(record.id), 100)) / 100.0
-			for footprint in record.footprints:
-				_prism(buildings, footprint, height, Color(color.r * shade, color.g * shade, color.b * shade))
+				var stump: float = maxf(4.0, float(record.floors) * FLOOR_HEIGHT) * 0.35
+				for footprint in record.footprints:
+					_prism(buildings, footprint, stump, color)
+				count += 1
+				continue
+			# A shade per building keeps blocks from looking stamped.
+			var variant: int = posmod(hash(record.id), 10000)
+			var shade: float = 0.93 + 0.07 * float(variant % 100) / 100.0
+			color = Color(color.r * shade, color.g * shade, color.b * shade)
+			for mass in Massing.masses(record, FLOOR_HEIGHT):
+				var tint: Color = color
+				match String(mass.part):
+					"top": tint = color.lightened(0.05)
+					"deck": tint = GARAGE_COLOR
+					"gap": tint = GARAGE_OPEN_COLOR
+					"gable":
+						_gable(buildings, mass.polygon, float(mass.bottom), float(mass.top), ROOF_COLORS[(variant / 7) % ROOF_COLORS.size()], color)
+						continue
+				_prism(buildings, mass.polygon, float(mass.top), tint, float(mass.bottom))
 			count += 1
 		_add_mesh(node, buildings, "buildings", true)
 		# Yards and trees follow in a later frame, so one district's rebuild
@@ -667,7 +689,7 @@ func _build_streets() -> void:
 		ids.append_array(MapGeometry.query(source, reach, layer))
 	street_thread = Thread.new()
 	street_thread_key = key
-	street_thread.start(_street_batches.bind(source, ids), Thread.PRIORITY_LOW)
+	street_thread.start(_street_batches.bind(source, ids, street_zones), Thread.PRIORITY_LOW)
 
 
 ## The street worker calls back into this view: let it finish before the
@@ -693,13 +715,36 @@ func _finish_street_thread(discard: bool) -> void:
 
 
 ## Worker: geometry for the given features, in batches of a few thousand.
-func _street_batches(source: Dictionary, ids: Array) -> Array:
+func _street_batches(source: Dictionary, ids: Array, zones: Array = []) -> Array:
 	var started: int = Time.get_ticks_msec()
 	var batches: Array = []
 	var batch := Batch.new()
 	var count := 0
+	var zone_cells: Dictionary = {} # cell -> the zones near it
+	for zone in zones:
+		var cell := Vector2i((Vector2(zone[0]) / ParkedCars.ZONE_CELL_KM).floor())
+		for dx in range(-1, 2):
+			for dy in range(-1, 2):
+				zone_cells.get_or_add(cell + Vector2i(dx, dy), []).append(zone)
 	for id in ids:
-		_street_feature(batch, source.features[id])
+		var feature: Dictionary = source.features[id]
+		var points: PackedVector2Array = feature.get("points", PackedVector2Array())
+		var near: Array = zone_cells.get(Vector2i((points[0] / ParkedCars.ZONE_CELL_KM).floor()), []) if not points.is_empty() else []
+		if not near.is_empty() and feature.layer == "street_details" and ":stall" in String(feature.get("identity", "")):
+			var middle := Vector2.ZERO
+			for point in points:
+				middle += point
+			if ":stall:" in String(feature.identity) and points.size() == 9:
+				# A T between two bays: gone where both are, an L where one
+				# is, by a lot's entrance or a house's drive.
+				var mark: Variant = _entrance_mark(near, points)
+				if mark == null:
+					continue
+				feature = feature.duplicate()
+				feature.points = mark
+			elif ParkedCars.in_zones(near, middle / maxf(1.0, points.size())):
+				continue # a lot's entrance crosses the kerb here
+		_street_feature(batch, feature)
 		count += 1
 		if count % 4000 == 0:
 			batches.append(batch)
@@ -708,6 +753,25 @@ func _street_batches(source: Dictionary, ids: Array) -> Array:
 	timings["street_worker"] = Time.get_ticks_msec() - started
 	timings["street_features"] = ids.size()
 	return batches
+
+
+## A stall's T mark (StreetDetail._t_mark's points) near lots' entrances
+## and houses' drives (ParkedCars zones): null where the bays on both its
+## sides are left out, an L toward the bay kept where one is, else the T.
+static func _entrance_mark(zones: Array, points: PackedVector2Array) -> Variant:
+	var centre: Vector2 = points[0]
+	var along: Vector2 = (points[1] - points[8]).normalized()
+	var half_bay: float = StreetDetail.STALL_M * 0.0005
+	var ahead_gone: bool = ParkedCars.in_zones(zones, centre + along * half_bay)
+	var behind_gone: bool = ParkedCars.in_zones(zones, centre - along * half_bay)
+	if ahead_gone and behind_gone:
+		return null
+	var paint: float = StreetDetail.PAINT_M * 0.0005
+	if ahead_gone:
+		return PackedVector2Array([centre + along * paint, points[4], points[5], points[6], points[7], points[8]])
+	if behind_gone:
+		return PackedVector2Array([centre - along * paint, points[1], points[2], points[3], points[4], points[5]])
+	return points
 
 
 const SIDEWALK_COLOR = MapStyle.SIDEWALK
@@ -723,6 +787,8 @@ func _street_feature(street_batch: Batch, feature: Dictionary) -> void:
 		return
 	match feature.layer:
 		"sidewalks":
+			if feature.kind != "line":
+				return # the walks along the lots: drawn with the blocks
 			_ribbon(street_batch, points, float(feature.get("meters", 4.0)), 0.06, SIDEWALK_COLOR, PackedFloat32Array(), true, feature.get("end_normals", []), feature.get("breaks", {}))
 		"roads":
 			if feature.kind != "line":
@@ -735,7 +801,7 @@ func _street_feature(street_batch: Batch, feature: Dictionary) -> void:
 			# As on the map up close: a curb-coloured edge around the carriageway.
 			var cuts: Array = feature.get("end_normals", [])
 			var breaks: Dictionary = feature.get("breaks", {})
-			_ribbon(street_batch, points, (half + (2.0 if highway else 0.8)) * 2.0, 0.09, base.lerp(CASING_TINT, 0.28), PackedFloat32Array(), true, cuts, breaks)
+			_ribbon(street_batch, points, (half + (2.0 if highway else Section.KERB_M)) * 2.0, 0.09, base.lerp(CASING_TINT, 0.28), PackedFloat32Array(), true, cuts, breaks)
 			_ribbon(street_batch, points, half * 2.0, 0.11, ROAD_TINT if style <= MapStyle.RoadStyle.COLLECTOR else base, PackedFloat32Array(), true, cuts, breaks)
 		"junctions":
 			if feature.kind == "block":
@@ -853,7 +919,7 @@ func _build_main_roads(region) -> Node3D:
 	for link in region.road_links:
 		if link.points.size() < 2 or not reach.intersects(_bounds(link.points)):
 			continue
-		var width: float = Section.carriageway(link.road_class, link.lanes_per_direction) + 2.0 * Section.sidewalk(link.road_class)
+		var width: float = Section.carriageway(link.road_class, link.lanes_per_direction) + 2.0 * (0.0 if link.road_class == "Highway" else Section.KERB_M)
 		_ribbon(batch, link.points, width, ROAD_LIFT.get(link.road_class, 0.12), ROAD_COLORS.get(link.road_class, ROAD_COLORS[Roads.COLLECTOR]))
 	_add_mesh(node, batch, "roads")
 	return node
@@ -1039,7 +1105,7 @@ func _add_stop(batch: Batch, stop: Dictionary, color: Color, heading: float, sid
 	# Towards the curb the stop stands on.
 	var side := Vector2(-along.y, along.x) * float(side_sign)
 	var curb_m: float = Section.carriageway(road_class) * 0.5
-	var walk_m: float = curb_m + Section.sidewalk(road_class) * 0.5
+	var walk_m: float = curb_m + Section.walk_middle(road_class)
 	match String(stop.mode):
 		TransitNetwork.BUS:
 			_box(batch, at + side * (curb_m - 1.6) / 1000.0, along, 13.0, 3.0, 0.155, 0.165, BUS_BAY)
@@ -1209,6 +1275,12 @@ func _sync_cars(delta: float) -> void:
 		signs_node.show_lights(cars_node.now, distance)
 	_sync_people(source)
 	cars_node.fleet.sync(region, city_id, origin_km, fposmod(host.calendar_clock.unix_seconds / 3600.0, 24.0))
+	# Trips start and end in parked cars' places while those are shown.
+	cars_node.parking = parked_node if parked_node != null and parked_node.visible and not parked_node.pool_data.is_empty() else null
+	cars_node.view_camera = camera
+	if parked_node != null:
+		parked_node.view_camera = camera
+		parked_node.traffic_on = cars_node.parking != null and cars_node.fresh
 	cars_node.advance(delta if host.playing else 0.0)
 
 
@@ -1262,6 +1334,12 @@ func _sync_parked_cars() -> void:
 		world.add_child(parked_node)
 	parked_node.visible = true
 	parked_node.sync(host.region, city_id, source, origin_km, cars_node.fleet.paths() if cars_node != null and cars_node.lanes != null else [])
+	var zones_hash: int = hash(parked_node.entrance_zones)
+	if zones_hash != street_zones_key:
+		# The street markings leave out the bays at lots' entrances.
+		street_zones_key = zones_hash
+		street_zones = parked_node.entrance_zones.duplicate()
+		street_key = ""
 	var key: int = hash(parked_node.no_parking)
 	if key != red_kerbs_key:
 		red_kerbs_key = key
@@ -1675,7 +1753,7 @@ func _flat_polygon(batch: Batch, polygon: PackedVector2Array, height: float, col
 		var all: PackedInt32Array = Geometry2D.triangulate_delaunay(polygon)
 		for index in range(0, all.size(), 3):
 			var middle: Vector2 = (polygon[all[index]] + polygon[all[index + 1]] + polygon[all[index + 2]]) / 3.0
-			if Geometry2D.is_point_in_polygon(middle, polygon):
+			if _contains(polygon, middle):
 				indices.append_array([all[index], all[index + 1], all[index + 2]])
 	for index in range(0, indices.size(), 3):
 		batch.triangle(_v3(polygon[indices[index]], height), _v3(polygon[indices[index + 1]], height), _v3(polygon[indices[index + 2]], height), Vector3.UP, color)
@@ -1690,8 +1768,63 @@ func _fan(batch: Batch, polygon: PackedVector2Array, height: float, color: Color
 		batch.triangle(first, _v3(polygon[index], height), _v3(polygon[index + 1], height), Vector3.UP, color)
 
 
-## A building: walls around the footprint and a flat roof.
-func _prism(batch: Batch, footprint: PackedVector2Array, height: float, color: Color) -> void:
+## Facade colours: houses and low buildings in render, brick and stone;
+## towers in concrete and glass; works and big stores in cladding.
+const LOW_FACADES = [Color("ece4d6"), Color("e3d5c0"), Color("d8c4a8"), Color("cfae96"), Color("c49a86"), Color("dcd3c4"), Color("e8dccb"), Color("d2c7b8"), Color("bfa38e"), Color("e6e0d6")]
+const TALL_FACADES = [Color("d4d8dc"), Color("c3cbd2"), Color("b7c1ca"), Color("dedbd4"), Color("cdd3cf"), Color("aab6c1"), Color("e2ddd3")]
+const CLAD_FACADES = [Color("d9dcdc"), Color("c9cdcf"), Color("dcd8cf"), Color("bcc3c6")]
+
+
+## A building's facade colour, drawn from its height's and kind's palette.
+static func _facade(record) -> Color:
+	var pick: int = posmod(hash([record.id, "facade"]), 1000)
+	if record.zone == "Industry" or record.get("type", "") in ["Big-box store", Massing.GARAGE]:
+		return CLAD_FACADES[pick % CLAD_FACADES.size()]
+	if int(record.floors) >= 7 or record.zone == "Office":
+		return TALL_FACADES[pick % TALL_FACADES.size()]
+	return LOW_FACADES[pick % LOW_FACADES.size()]
+
+
+## The concrete and gravel round works.
+const WORKS_GROUND_COLOR = Color("c9c8c0")
+## House roofs.
+const ROOF_COLORS = [Color("9a7b6a"), Color("7d7f86"), Color("a5654f"), Color("6f6a64"), Color("8c8f78")]
+
+
+## A pitched roof over a rectangle from `bottom` to its ridge at `top`,
+## the ridge along its longer side; the gable ends in the walls' colour.
+func _gable(batch: Batch, rectangle: PackedVector2Array, bottom: float, top: float, roof: Color, wall: Color) -> void:
+	var p: PackedVector2Array = rectangle
+	if p[0].distance_to(p[1]) < p[1].distance_to(p[2]):
+		p = PackedVector2Array([p[1], p[2], p[3], p[0]])
+	var r0: Vector2 = (p[0] + p[3]) * 0.5
+	var r1: Vector2 = (p[1] + p[2]) * 0.5
+	var corners: Array = [_v3(p[0], bottom), _v3(p[1], bottom), _v3(p[2], bottom), _v3(p[3], bottom)]
+	var ridge: Array = [_v3(r0, top), _v3(r1, top)]
+	var center: Vector3 = (corners[0] + corners[2]) * 0.5
+	_roof_face(batch, [corners[0], corners[1], ridge[1], ridge[0]], roof, center)
+	_roof_face(batch, [corners[2], corners[3], ridge[0], ridge[1]], roof.darkened(0.08), center)
+	_roof_face(batch, [corners[3], corners[0], ridge[0]], wall.darkened(0.06), center)
+	_roof_face(batch, [corners[1], corners[2], ridge[1]], wall.darkened(0.06), center)
+
+
+## A face of a roof, lit from outside (away from `center`).
+func _roof_face(batch: Batch, points: Array, color: Color, center: Vector3) -> void:
+	var normal: Vector3 = (points[1] - points[0]).cross(points[2] - points[0]).normalized()
+	var middle := Vector3.ZERO
+	for point in points:
+		middle += point / float(points.size())
+	if normal.dot(middle - center) < 0.0:
+		normal = -normal
+	if points.size() == 4:
+		batch.quad(points[0], points[1], points[2], points[3], normal, color)
+	else:
+		batch.triangle(points[0], points[1], points[2], normal, color)
+
+
+## A building (or one part of it, from `bottom` up): walls around the
+## footprint and a flat roof.
+func _prism(batch: Batch, footprint: PackedVector2Array, height: float, color: Color, bottom: float = 0.0) -> void:
 	footprint = _clean(footprint)
 	var count: int = footprint.size()
 	if count < 3:
@@ -1704,7 +1837,7 @@ func _prism(batch: Batch, footprint: PackedVector2Array, height: float, color: C
 		var along: Vector2 = (b - a).normalized()
 		var outward := Vector2(along.y, -along.x) if not clockwise else Vector2(-along.y, along.x)
 		var normal := Vector3(outward.x, 0.0, outward.y)
-		batch.quad(_v3(a, 0.0), _v3(b, 0.0), _v3(b, height), _v3(a, height), normal, wall)
+		batch.quad(_v3(a, bottom), _v3(b, bottom), _v3(b, height), _v3(a, height), normal, wall)
 	_flat_polygon(batch, footprint, height, color.lightened(0.08))
 
 
@@ -1730,7 +1863,33 @@ func _build_details(neighborhood_id: int, deadline: int) -> bool:
 		for block in neighborhood.street_layout.blocks:
 			if block.get("park", false) and String(block.get("fill", "")) not in ["Plaza", "Parking"] and int(block.get("phase", 1)) <= open_step and not block.get("demolished", false):
 				_park_trees(trees, new_index, new_streets, block["polygon"], int(block.get("seed", 0)))
-		detail_jobs[neighborhood_id] = {"cursor": 0, "index": new_index, "streets": new_streets, "fenced": {}}
+		var drives: Dictionary = {} # cell (FRONT_YARD_CELL_KM) -> drives and garages there
+		var records_by_id: Dictionary = {}
+		for record in neighborhood.buildings:
+			records_by_id[record.id] = record
+		for drive in Driveways.for_neighborhood(neighborhood):
+			_driveway(yards, trees, drive, records_by_id[drive.record])
+			for covered in [drive.polygon] + ([drive.garage] if not drive.garage.is_empty() else []):
+				var cell := Vector2i((Vector2(covered[0]) / FRONT_YARD_CELL_KM).floor())
+				drives.get_or_add(cell, []).append(covered)
+		detail_jobs[neighborhood_id] = {"cursor": 0, "index": new_index, "streets": new_streets, "fenced": {}, "front_yards": _front_yards(neighborhood), "drives": drives}
+		# Parking lots, a block at a time (ParkedCars parks cars in them).
+		for parking in ParkingLots.for_neighborhood(neighborhood):
+			if parking.entrances.is_empty():
+				# No car can get in (a courtyard closed by buildings): a
+				# garden instead.
+				if _convex(parking.polygon):
+					_fan(yards, parking.polygon, 0.08, YARD_COLOR)
+				else:
+					_flat_polygon(yards, parking.polygon, 0.08, YARD_COLOR)
+				_yard_trees(trees, new_index, new_streets, parking.polygon, [], hash(parking.polygon))
+				continue
+			_parking_lot(yards, parking)
+			# Its planted spare ground.
+			var rng := RandomNumberGenerator.new()
+			rng.seed = hash(parking.polygon)
+			for tree_at in parking.get("trees", []):
+				_try_tree(trees, new_index, new_streets, tree_at, _tree_size(rng, 0.6, 1.1), rng)
 	var job: Dictionary = detail_jobs[neighborhood_id]
 	var index: TreeIndex = job["index"]
 	var streets: StreetIndex = job["streets"]
@@ -1748,20 +1907,43 @@ func _build_details(neighborhood_id: int, deadline: int) -> bool:
 		var lot: PackedVector2Array = record.get("parcel", PackedVector2Array())
 		if lot.size() < 3:
 			continue
-		if _convex(lot):
-			_fan(yards, lot, 0.07, YARD_COLOR)
-		else:
-			_flat_polygon(yards, lot, 0.07, YARD_COLOR)
-		# The front kept for widening the street: paved like the sidewalk.
-		for apron in record.get("apron", []):
-			if _convex(apron):
-				_fan(yards, apron, 0.075, SIDEWALK_COLOR)
+		# Lawn round homes; offices and shops stand on paving.
+		var ground: Color = WORKS_GROUND_COLOR if record.zone == "Industry" else (PAVED_LOT_COLOR if record.zone in ["Office", "Commercial"] or record.get("type", "") == Massing.GARAGE else YARD_COLOR)
+		# The lot's parking cut out: drawn over it, the asphalt would fight
+		# the ground for depth from far off.
+		for piece in _without(lot, record.get("parking", []) if full else []):
+			if _convex(piece):
+				_fan(yards, piece, 0.07, ground)
 			else:
-				_flat_polygon(yards, apron, 0.075, SIDEWALK_COLOR)
-		if full:
-			_lot_fence(fences, streets, job["fenced"], lot, record.get("apron", []))
-		if full and record.zone in ["Residential", "Mixed"]:
-			_yard_trees(trees, index, streets, lot, record.footprints, hash(record.id))
+				_flat_polygon(yards, piece, 0.07, ground)
+		# A row house's front is paved, like the sidewalk before it.
+		var row_front: Array = _row_front(record) if full else []
+		for piece in row_front:
+			_flat_polygon(yards, piece, 0.074, SIDEWALK_COLOR)
+		# Fences round houses' lots only: flats, shops and offices share
+		# their ground with the street.
+		var house: bool = record.get("type", "") in Massing.HOUSES
+		if full and house:
+			_lot_fence(fences, streets, job["fenced"], lot, record.get("apron", []), record.footprints, record.get("lot_back", Vector2.ZERO), job["front_yards"])
+		if full and record.zone in ["Residential", "Mixed"] and record.get("parking", []).is_empty():
+			# No tree on a drive, the lot's or a neighbour's.
+			var keep_off: Array = []
+			var cell := Vector2i((lot[0] / FRONT_YARD_CELL_KM).floor())
+			for dx in range(-1, 2):
+				for dy in range(-1, 2):
+					keep_off.append_array(job["drives"].get(cell + Vector2i(dx, dy), []))
+			_yard_trees(trees, index, streets, lot, record.footprints, hash(record.id), keep_off)
+			# Now and then a small tree in the paved front.
+			if not row_front.is_empty() and float(posmod(hash([record.id, "front tree"]), 1000)) / 1000.0 < ROW_FRONT_TREES:
+				var back: Vector2 = record.get("lot_back", Vector2.ZERO)
+				var along := Vector2(-back.y, back.x)
+				var rng := RandomNumberGenerator.new()
+				rng.seed = hash([record.id, "front tree"])
+				var line: Vector2 = _row_front_line(record)
+				for share in ([0.25, 0.75] if rng.randf() < 0.5 else [0.75, 0.25]):
+					var at: Vector2 = line + along * (share - 0.5) * _row_front_width(record, along) - back * 0.0042
+					if _contains(lot, at) and _try_tree(trees, index, streets, at, _tree_size(rng, 0.45, 0.7), rng, record.footprints + keep_off):
+						break
 	job["cursor"] = cursor
 	_add_mesh(chunk.node, yards, "static")
 	_add_mesh(chunk.node, fences, "buildings")
@@ -1774,6 +1956,26 @@ func _build_details(neighborhood_id: int, deadline: int) -> bool:
 
 ## Lawn of the lots around houses.
 const YARD_COLOR = Color("dbe7cc")
+## Ground of offices' and shops' lots, and parking lots with their stalls.
+const PAVED_LOT_COLOR = Color("e2e0d9")
+const PARKING_COLOR = Color("aab3ba")
+const STALL_LINE_COLOR = Color("eef0ee")
+## A lot's entrance: half its width, and how far its paving reaches past
+## the block's edge, across the sidewalk to the kerb (km).
+const ENTRANCE_HALF_KM := 0.0034
+const ENTRANCE_REACH_KM := 0.004
+
+
+## A painted arrow on a lot's lane at `at` (km), pointing `along`.
+func _arrow(batch: Batch, at: Vector2, along: Vector2) -> void:
+	var side := Vector2(-along.y, along.x)
+	_ribbon(batch, PackedVector2Array([at - along * 0.0012, at + along * 0.0006]), 0.25, 0.09, STALL_LINE_COLOR, PackedFloat32Array(), false)
+	var tip: Vector2 = _to_metres(at + along * 0.0014)
+	var left: Vector2 = _to_metres(at + along * 0.0004 + side * 0.0006)
+	var right: Vector2 = _to_metres(at + along * 0.0004 - side * 0.0006)
+	batch.triangle(Vector3(tip.x, 0.09, tip.y), Vector3(left.x, 0.09, left.y), Vector3(right.x, 0.09, right.y), Vector3.UP, STALL_LINE_COLOR)
+const GARAGE_COLOR = Color("c8c9c4")
+const GARAGE_OPEN_COLOR = Color("5d646a")
 const TREE_COLORS = [Color("7fa06a"), Color("6d9460"), Color("8aab6f"), Color("6f8f5a"), Color("5f8452"), Color("93b277")]
 const CONIFER_COLORS = [Color("4f7552"), Color("5a7f5a"), Color("466a4b")]
 const TRUNK_COLOR = Color("8a7560")
@@ -1790,6 +1992,7 @@ const TREE_CELL_KM = 0.012
 const FENCE_HEIGHT_M = 1.2
 const FENCE_HALF_KM = 0.00015
 const FENCE_STEP_KM = 0.002
+const FENCE_MIN_STEPS = 2
 const FENCE_COLOR = Color("b9ad98")
 
 
@@ -1845,14 +2048,14 @@ func _street_index(neighborhood) -> StreetIndex:
 			continue
 		var edge: Vector2 = layout.edges[edge_id]
 		var path: PackedVector2Array = layout.edge_paths.get(edge_id, PackedVector2Array([layout.nodes[int(edge.x)], layout.nodes[int(edge.y)]]))
-		var half: float = (Section.carriageway(layout.classes[edge_id], 1) * 0.5 + Section.sidewalk(layout.classes[edge_id])) * 0.001
+		var half: float = (Section.carriageway(layout.classes[edge_id], 1) * 0.5 + Section.roadside(layout.classes[edge_id])) * 0.001
 		for point in range(1, path.size()):
 			index.add(path[point - 1], path[point], half)
 	var box: Rect2 = layout.bounds.grow(0.05)
 	for link in host.region.road_links:
 		if not MapGeometry.bounds(link.points).intersects(box):
 			continue
-		var half: float = (Section.carriageway(link.road_class, link.lanes_per_direction) * 0.5 + Section.sidewalk(link.road_class)) * 0.001
+		var half: float = (Section.carriageway(link.road_class, link.lanes_per_direction) * 0.5 + Section.roadside(link.road_class)) * 0.001
 		for point in range(1, link.points.size()):
 			if Rect2(link.points[point - 1], Vector2.ZERO).expand(link.points[point]).grow(0.01).intersects(box):
 				index.add(link.points[point - 1], link.points[point], half)
@@ -1870,7 +2073,7 @@ func _try_tree(batch: Batch, index: TreeIndex, streets: StreetIndex, at: Vector2
 		return false
 	for footprint in footprints:
 		for offset in [Vector2.ZERO, Vector2(radius, 0.0), Vector2(-radius, 0.0), Vector2(0.0, radius), Vector2(0.0, -radius)]:
-			if Geometry2D.is_point_in_polygon(at + offset, footprint):
+			if _contains(footprint, at + offset):
 				return false
 	index.add(at, radius)
 	if rng.randf() < 0.22:
@@ -1881,12 +2084,34 @@ func _try_tree(batch: Batch, index: TreeIndex, streets: StreetIndex, at: Vector2
 
 
 ## Lot lines as low fences: thin lines seen from above, fences in 3D. Each
-## line is drawn once for the two lots it divides, and not where it runs
-## out over a street or its sidewalk (lots reach the street's centre line).
-func _lot_fence(batch: Batch, streets: StreetIndex, fenced: Dictionary, lot: PackedVector2Array, apron: Array = []) -> void:
+## line is drawn once for the two lots it divides. Lines between lots are
+## fenced behind the houses' fronts; along a street (a corner lot's side
+## street, a row's end) only the back yard, from the house's back wall, at
+## the back of the paved front. Front yards stay open, and no stub shorter
+## than FENCE_MIN_STEPS is left.
+func _lot_fence(batch: Batch, streets: StreetIndex, fenced: Dictionary, lot: PackedVector2Array, apron: Array = [], footprints: Array = [], lot_back: Vector2 = Vector2.ZERO, front_yards: Dictionary = {}) -> void:
 	var lot_center := Vector2.ZERO
 	for point in lot:
 		lot_center += point / float(lot.size())
+	var house := Vector2.ZERO
+	var corners := 0
+	for footprint in footprints:
+		for point in footprint:
+			house += point
+			corners += 1
+	house = house / float(corners) if corners > 0 else lot_center
+	# Away from the street the house fronts: as the lot was laid out, or
+	# (older saves) from the house to the lot's middle.
+	var back: Vector2 = lot_back.normalized() if lot_back != Vector2.ZERO else ((lot_center - house).normalized() if lot_center.distance_to(house) > 0.0015 else Vector2.ZERO)
+	# The house's front wall, along `back` from its middle: no fences
+	# before it (front yards stay open).
+	var front_line := INF
+	var back_line := -INF
+	for footprint in footprints:
+		for point in footprint:
+			front_line = minf(front_line, (point - house).dot(back))
+			back_line = maxf(back_line, (point - house).dot(back))
+	var paved := func(point: Vector2) -> bool: return apron.any(func(band: PackedVector2Array) -> bool: return _contains(band, point))
 	for corner in range(lot.size()):
 		var a: Vector2 = lot[corner]
 		var b: Vector2 = lot[(corner + 1) % lot.size()]
@@ -1899,20 +2124,272 @@ func _lot_fence(batch: Batch, streets: StreetIndex, fenced: Dictionary, lot: Pac
 		if fenced.has(key):
 			continue
 		fenced[key] = true
-		# Keep the stretches more than half a metre back from the kerb.
+		var along: Vector2 = (b - a) / length
+		var inward: Vector2 = along.orthogonal()
+		if inward.dot(lot_center - a) < 0.0:
+			inward = -inward
 		var steps: int = ceili(length / FENCE_STEP_KM)
-		var start := -1
-		for step in range(steps + 1):
+		# Each step: 0 no fence, 1 a lot line, 2 along the street.
+		var kinds := PackedInt32Array()
+		for step in range(steps):
 			var middle: Vector2 = a.lerp(b, (float(step) + 0.5) / float(steps))
-			# Not across the paved front kept for widening the street (tested
-			# just inside the lot: its sides are the front's edges too).
-			var probe: Vector2 = middle + (lot_center - middle).normalized() * 0.0005
-			var inside: bool = step < steps and streets.clearance(middle) > 0.0005 and not apron.any(func(paved: PackedVector2Array) -> bool: return Geometry2D.is_point_in_polygon(probe, paved))
-			if inside and start < 0:
-				start = step
-			elif not inside and start >= 0:
-				_fence(batch, a.lerp(b, float(start) / float(steps)), a.lerp(b, float(step) / float(steps)))
-				start = -1
+			var probe: Vector2 = middle + inward * 0.0005
+			var street: bool = paved.call(probe) or streets.clearance(middle) <= 0.0005
+			var ahead: bool = back != Vector2.ZERO and (middle - house).dot(back) < front_line - 0.0003
+			if ahead:
+				kinds.append(0)
+			elif not street:
+				# Not beside anyone's front yard (a corner house's lot line
+				# runs along its neighbour's).
+				var beside: bool = _in_front_yard(front_yards, middle + inward * 0.0005) or _in_front_yard(front_yards, middle - inward * 0.0005)
+				kinds.append(0 if beside else 1)
+			elif back != Vector2.ZERO and (middle - house).dot(back) > back_line + 0.0003:
+				kinds.append(2)
+			else:
+				kinds.append(0)
+		# Stubs left between front yards and streets go.
+		var run := 0
+		while run < steps:
+			var end: int = run
+			while end < steps and kinds[end] == kinds[run]:
+				end += 1
+			if kinds[run] > 0 and end - run < FENCE_MIN_STEPS:
+				for step in range(run, end):
+					kinds[step] = 0
+			run = end
+		var start := 0
+		while start < steps:
+			var stop: int = start
+			while stop < steps and kinds[stop] == kinds[start]:
+				stop += 1
+			if kinds[start] > 0:
+				var from: Vector2 = a.lerp(b, float(start) / float(steps))
+				var to: Vector2 = a.lerp(b, float(stop) / float(steps))
+				var shift := Vector2.ZERO
+				if kinds[start] == 2:
+					# Behind the paved front, half a metre into the yard.
+					var middle: Vector2 = (from + to) * 0.5
+					var depth := 0.0005
+					while depth < 0.008 and paved.call(middle + inward * depth):
+						depth += 0.0005
+					shift = inward * depth
+				_fence(batch, from + shift, to + shift)
+			start = stop
+
+
+## Houses' front yards (their lots before the front wall), by grid cell.
+const FRONT_YARD_CELL_KM = 0.04
+
+
+func _front_yards(neighborhood) -> Dictionary:
+	var cells: Dictionary = {}
+	for record in neighborhood.buildings:
+		if record.get("type", "") not in Massing.HOUSES or record.footprints.is_empty():
+			continue
+		var back: Vector2 = record.get("lot_back", Vector2.ZERO)
+		var lot: PackedVector2Array = record.get("parcel", PackedVector2Array())
+		if back == Vector2.ZERO or lot.size() < 3:
+			continue
+		back = back.normalized()
+		var front := INF
+		var middle := Vector2.ZERO
+		var count := 0
+		for footprint in record.footprints:
+			for point in footprint:
+				front = minf(front, point.dot(back))
+				middle += point
+				count += 1
+		middle /= float(count)
+		# The lot's part before the front wall: cut by a wide box.
+		var side: Vector2 = back.orthogonal() * 0.2
+		var line: Vector2 = middle + back * (front - middle.dot(back))
+		var box := PackedVector2Array([line - side, line + side, line + side - back * 0.2, line - side - back * 0.2])
+		for yard in Geometry2D.intersect_polygons(lot, box):
+			var bounds: Rect2 = MapGeometry.bounds(yard)
+			for y in range(floori(bounds.position.y / FRONT_YARD_CELL_KM), floori(bounds.end.y / FRONT_YARD_CELL_KM) + 1):
+				for x in range(floori(bounds.position.x / FRONT_YARD_CELL_KM), floori(bounds.end.x / FRONT_YARD_CELL_KM) + 1):
+					cells.get_or_add(Vector2i(x, y), []).append(yard)
+	return cells
+
+
+static func _in_front_yard(front_yards: Dictionary, point: Vector2) -> bool:
+	for yard in front_yards.get(Vector2i(floori(point.x / FRONT_YARD_CELL_KM), floori(point.y / FRONT_YARD_CELL_KM)), []):
+		if _contains(yard, point):
+			return true
+	return false
+
+
+## Whether `point` (km) is inside `polygon`: tested near its first corner,
+## in metres (the world's coordinates are too large for Geometry2D's test).
+static func _contains(polygon: PackedVector2Array, point: Vector2) -> bool:
+	if polygon.size() < 3:
+		return false
+	var origin: Vector2 = polygon[0]
+	var local := PackedVector2Array()
+	local.resize(polygon.size())
+	for index in range(polygon.size()):
+		local[index] = (polygon[index] - origin) * 1000.0
+	return Geometry2D.is_point_in_polygon((point - origin) * 1000.0, local)
+
+
+## Whether `point` is within `reach` (km) of the polygon or inside it.
+static func _near_polygon(point: Vector2, polygon: PackedVector2Array, reach: float) -> bool:
+	if _contains(polygon, point):
+		return true
+	for index in range(polygon.size()):
+		if point.distance_to(Geometry2D.get_closest_point_to_segment(point, polygon[index], polygon[(index + 1) % polygon.size()])) < reach:
+			return true
+	return false
+
+
+## `polygon` with `holes` cut out, worked near its first corner for
+## precision; its pieces (whole, without holes).
+static func _without(polygon: PackedVector2Array, holes: Array) -> Array:
+	if holes.is_empty():
+		return [polygon]
+	var anchor: Vector2 = polygon[0]
+	var to_local := func(points: PackedVector2Array) -> PackedVector2Array:
+		var local := PackedVector2Array()
+		for point in points:
+			local.append((point - anchor) * 1000.0)
+		return local
+	var pieces: Array = [to_local.call(polygon)]
+	for hole in holes:
+		var local_hole: PackedVector2Array = to_local.call(hole)
+		var next: Array = []
+		for piece in pieces:
+			for part in Geometry2D.clip_polygons(piece, local_hole):
+				if not Geometry2D.is_polygon_clockwise(part):
+					next.append(part)
+		pieces = next
+	var result: Array = []
+	for piece in pieces:
+		var world := PackedVector2Array()
+		for point in piece:
+			world.append(anchor + point / 1000.0)
+		result.append(world)
+	return result
+
+
+## A parking lot (ParkingLots): asphalt and its stalls' lines.
+func _parking_lot(ground: Batch, parking: Dictionary) -> void:
+	var polygon: PackedVector2Array = parking.polygon
+	if _convex(polygon):
+		_fan(ground, polygon, 0.08, PARKING_COLOR)
+	else:
+		_flat_polygon(ground, polygon, 0.08, PARKING_COLOR)
+	for line in parking.lines:
+		_ribbon(ground, PackedVector2Array(line), 0.14, 0.09, STALL_LINE_COLOR, PackedFloat32Array(), false)
+	for green in parking.get("greens", []):
+		_fan(ground, green, 0.088, YARD_COLOR)
+	# Each entrance: paved across the verge and sidewalk to the street, an
+	# arrow either side for in and out.
+	for entrance in parking.get("entrances", []):
+		var out: Vector2 = entrance.out
+		var side := Vector2(-out.y, out.x)
+		var at: Vector2 = entrance.at
+		var reach: float = float(entrance.get("reach", 0.0)) * 0.001 + ENTRANCE_REACH_KM
+		var apron := PackedVector2Array([at - side * ENTRANCE_HALF_KM, at - side * ENTRANCE_HALF_KM + out * reach, at + side * ENTRANCE_HALF_KM + out * reach, at + side * ENTRANCE_HALF_KM])
+		_fan(ground, apron, 0.085, PARKING_COLOR)
+		# A zebra across the sidewalk where the drive crosses it: out to the
+		# street, whose road covers the rest.
+		var stripe := -ENTRANCE_HALF_KM + 0.0012
+		while stripe <= ENTRANCE_HALF_KM - 0.0012 + 0.00001:
+			_ribbon(ground, PackedVector2Array([at + side * stripe + out * 0.0003, at + side * stripe + out * minf(reach, Section.sidewalk(Roads.LOCAL) * 0.001 - 0.0003)]), 0.3, 0.095, STALL_LINE_COLOR, PackedFloat32Array(), false)
+			stripe += 0.0007
+		for lane in [-1.0, 1.0]:
+			# In on the right of the way in, out on the right of the way out.
+			var middle: Vector2 = at + side * lane * 0.0016 - out * 0.004
+			var point: Vector2 = out * lane
+			_arrow(ground, middle, point)
+
+
+## Share of row houses with a small tree in their paved front.
+const ROW_FRONT_TREES := 0.35
+
+
+## A row house's paved front: its lot before the house (in pieces), or none.
+func _row_front(record) -> Array:
+	if record.get("type", "") != "Row house" or record.footprints.is_empty():
+		return []
+	var back: Vector2 = record.get("lot_back", Vector2.ZERO)
+	if back == Vector2.ZERO:
+		return []
+	var lot: PackedVector2Array = record.parcel
+	var anchor: Vector2 = lot[0]
+	var along := Vector2(-back.y, back.x)
+	var base: Vector2 = _row_front_line(record) - anchor
+	var reach := 0.2
+	var local_lot := PackedVector2Array()
+	for point in lot:
+		local_lot.append(point - anchor)
+	var half_plane := PackedVector2Array([base + along * reach, base - along * reach, base - along * reach - back * reach, base + along * reach - back * reach])
+	var result: Array = []
+	for piece in Geometry2D.intersect_polygons(local_lot, half_plane):
+		if piece.size() < 3:
+			continue
+		var world := PackedVector2Array()
+		for point in piece:
+			world.append(point + anchor)
+		result.append(world)
+	return result
+
+
+## The middle of a row house's front wall (km).
+func _row_front_line(record) -> Vector2:
+	var back: Vector2 = record.get("lot_back", Vector2.ZERO)
+	var anchor: Vector2 = record.parcel[0]
+	var front := INF
+	var middle := Vector2.ZERO
+	var count := 0
+	for footprint in record.footprints:
+		for point in footprint:
+			front = minf(front, (point - anchor).dot(back))
+			middle += point - anchor
+			count += 1
+	middle /= float(maxi(count, 1))
+	return anchor + middle + back * (front - middle.dot(back))
+
+
+## How wide a row house is along its street (km).
+func _row_front_width(record, along: Vector2) -> float:
+	var anchor: Vector2 = record.parcel[0]
+	var low := INF
+	var high := -INF
+	for footprint in record.footprints:
+		for point in footprint:
+			low = minf(low, (point - anchor).dot(along))
+			high = maxf(high, (point - anchor).dot(along))
+	return high - low
+
+
+## A house's drive: paved from its garage door across the sidewalk to the
+## street; the garage beside the house in its walls and roof, its door.
+func _driveway(ground: Batch, buildings: Batch, drive: Dictionary, record) -> void:
+	_fan(ground, drive.polygon, 0.078, DRIVE_COLOR)
+	var entrance: Dictionary = drive.entrance
+	var out: Vector2 = entrance.out
+	var half: Vector2 = Vector2(-out.y, out.x) * float(drive.width) * 0.0005
+	var reach: float = float(entrance.reach) * 0.001 + ENTRANCE_REACH_KM
+	var at: Vector2 = entrance.at
+	_fan(ground, PackedVector2Array([at - half, at - half + out * reach, at + half + out * reach, at + half]), 0.083, DRIVE_COLOR)
+	var variant: int = posmod(hash(record.id), 10000)
+	if not drive.garage.is_empty():
+		var shade: float = 0.93 + 0.07 * float(variant % 100) / 100.0
+		var wall: Color = _facade(record)
+		wall = Color(wall.r * shade, wall.g * shade, wall.b * shade)
+		_prism(buildings, drive.garage, GARAGE_WALL_M, wall)
+		_gable(buildings, drive.garage, GARAGE_WALL_M, GARAGE_WALL_M + 1.1, ROOF_COLORS[(variant / 7) % ROOF_COLORS.size()], wall)
+	# The door, just proud of the wall.
+	var a: Vector2 = drive.door[0] + out * 0.00004
+	var b: Vector2 = drive.door[1] + out * 0.00004
+	buildings.quad(_v3(a, 0.05), _v3(b, 0.05), _v3(b, GARAGE_DOOR_M), _v3(a, GARAGE_DOOR_M), Vector3(out.x, 0.0, out.y), GARAGE_DOOR_COLOR)
+
+
+const DRIVE_COLOR = Color("cdcbc4")
+const GARAGE_DOOR_COLOR = Color("eceae4")
+const GARAGE_WALL_M := 2.8
+const GARAGE_DOOR_M := 2.2
 
 
 func _fence(batch: Batch, from_km: Vector2, to_km: Vector2) -> void:
@@ -1942,7 +2419,7 @@ static func _tree_size(rng: RandomNumberGenerator, low: float, high: float) -> f
 
 ## Trees in a lot's yards, more on wider lots: mostly behind the house, now
 ## and then one in front.
-func _yard_trees(batch: Batch, index: TreeIndex, streets: StreetIndex, lot: PackedVector2Array, footprints: Array, seed_value: int) -> void:
+func _yard_trees(batch: Batch, index: TreeIndex, streets: StreetIndex, lot: PackedVector2Array, footprints: Array, seed_value: int, keep_off: Array = []) -> void:
 	var box: Rect2 = MapGeometry.bounds(lot)
 	var lot_center: Vector2 = box.get_center()
 	var house := Vector2.ZERO
@@ -1967,12 +2444,12 @@ func _yard_trees(batch: Batch, index: TreeIndex, streets: StreetIndex, lot: Pack
 		if placed >= wanted:
 			break
 		var at := Vector2(rng.randf_range(box.position.x, box.end.x), rng.randf_range(box.position.y, box.end.y))
-		if not Geometry2D.is_point_in_polygon(at, lot):
+		if not _contains(lot, at):
 			continue
 		# Front yards get a tree now and then; back yards most of them.
 		if (at - house).dot(back) < 0.0 and rng.randf() < 0.75:
 			continue
-		if _try_tree(batch, index, streets, at, _tree_size(rng, 0.6, 1.3), rng, footprints):
+		if _try_tree(batch, index, streets, at, _tree_size(rng, 0.6, 1.3), rng, footprints + keep_off):
 			placed += 1
 
 

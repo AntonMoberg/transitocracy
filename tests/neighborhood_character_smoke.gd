@@ -19,14 +19,25 @@ func _run() -> void:
 	var courtyard: Array[Dictionary] = ParcelGeometry.parcels(block, "Residential", 1, Character.COURTYARD)
 	var garden: Array[Dictionary] = ParcelGeometry.parcels(block, "Residential", 1, Character.GARDEN)
 	var large: Array[Dictionary] = ParcelGeometry.parcels(block, "Residential", 1, Character.LARGE_PLOT)
-	_check(fine.size() > garden.size() and garden.size() > courtyard.size() and courtyard.size() > large.size(), "character profiles must produce distinct parcel frontage")
+	_check(fine.size() > garden.size() and fine.size() > courtyard.size() and courtyard.size() > large.size() and garden.size() > large.size(), "character profiles must produce distinct parcel frontage")
 	var fine_coverage := _coverage(fine)
 	var garden_coverage := _coverage(garden)
 	_check(garden_coverage < fine_coverage, "garden plots must leave more open land than fine-grain plots")
-	var courtyard_buildings := 0
-	for parcel in courtyard:
-		courtyard_buildings += parcel["buildings"].size()
-	_check(courtyard_buildings > courtyard.size(), "courtyard parcels must form several wings around open space")
+	# Courtyard blocks are perimeter blocks: wall to wall along every street
+	# (the ends too), open in the middle.
+	var middle := Vector2(0.08, 0.055)
+	var kerb: PackedVector2Array = ParcelGeometry.kerb_polygon(block)
+	var inner: PackedVector2Array = Geometry2D.offset_polygon(kerb, -0.004)[0]
+	var covered := 0
+	var samples := 0
+	for index in range(inner.size()):
+		for step in range(10):
+			var point: Vector2 = inner[index].lerp(inner[(index + 1) % inner.size()], float(step) / 10.0)
+			samples += 1
+			if courtyard.any(func(parcel: Dictionary) -> bool: return parcel["buildings"].any(func(footprint: PackedVector2Array) -> bool: return Geometry2D.is_point_in_polygon(point, footprint))):
+				covered += 1
+	_check(float(covered) / float(samples) > 0.9, "courtyard blocks must be built wall to wall along their streets (%d of %d)" % [covered, samples])
+	_check(not courtyard.any(func(parcel: Dictionary) -> bool: return parcel["buildings"].any(func(footprint: PackedVector2Array) -> bool: return Geometry2D.is_point_in_polygon(middle, footprint))), "courtyard blocks must keep their middle open")
 	_check(ParcelGeometry.parcels(block, "Residential", 1, Character.COURTYARD) == courtyard, "parcel geometry must be deterministic")
 	if errors.is_empty():
 		print("Neighborhood character and parcel smoke checks passed.")

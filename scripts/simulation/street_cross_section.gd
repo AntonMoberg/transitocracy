@@ -1,7 +1,7 @@
 extends RefCounted
 ## World-space dimensions shared by buildings and cartography, in metres.
 ## A street from its centre out: travel lanes, a parking lane (not on
-## highways), then the sidewalk. Local streets and collectors widen into
+## highways), the kerb and a grass verge, then the sidewalk. Local streets and collectors widen into
 ## their parking lanes (two lanes each way, no parking); arterials keep land
 ## behind their sidewalks to widen to three lanes each way.
 
@@ -41,23 +41,33 @@ static func widening(road_class:String, lanes:int=1) -> float:
 	if road_class!="Arterial": return 0.0
 	return maxf(0.0,float(max_lanes(road_class)-lanes))*LANE_M
 
+## The paved walk, behind the verge.
 static func sidewalk(road_class:String) -> float:
-	return 0.0 if road_class=="Highway" else 2.0
+	return 0.0 if road_class=="Highway" else 1.5
 
 
-## The paved front of the lots along a street, each side, in metres: behind
-## the sidewalk and its verge, in front of the houses. Along an arterial it is
-## the land kept for widening (at least FRONT_M), elsewhere FRONT_M.
-const FRONT_M := 2.5
-
+## The land in front of the lots along a street kept for its widening, each
+## side, in metres (lawn; the houses stand behind it).
 static func front(road_class:String, lanes:int=1) -> float:
 	if road_class=="Highway": return 0.0
-	return maxf(FRONT_M,widening(road_class,lanes))
+	return widening(road_class,lanes)
 
 
-## A strip of grass between the sidewalk and the lots behind it.
+## From the carriageway's edge to the sidewalk: the kerb (KERB_M) and a strip
+## of grass.
+const KERB_M := 0.15
 static func verge(road_class:String) -> float:
-	return 0.0 if road_class=="Highway" else 0.8
+	return 0.0 if road_class=="Highway" else KERB_M+0.8
+
+
+## From the carriageway's edge to the lots: verge and sidewalk.
+static func roadside(road_class:String) -> float:
+	return verge(road_class)+sidewalk(road_class)
+
+
+## From the carriageway's edge to the middle of the sidewalk.
+static func walk_middle(road_class:String) -> float:
+	return verge(road_class)+sidewalk(road_class)*0.5
 
 static func exclusion(points:PackedVector2Array,road_class:String,lanes:int=1) -> Array[PackedVector2Array]:
-	return Geometry2D.offset_polyline(points,(carriageway(road_class,lanes)*.5+sidewalk(road_class)+.5)*.001,Geometry2D.JOIN_ROUND,Geometry2D.END_ROUND)
+	return Geometry2D.offset_polyline(points,(carriageway(road_class,lanes)*.5+roadside(road_class)+.5)*.001,Geometry2D.JOIN_ROUND,Geometry2D.END_ROUND)

@@ -24,11 +24,13 @@ const ROWS := "Row houses"
 const SUBURBAN := "Suburban"
 const SHOPS := "Shops"
 const INDUSTRY := "Industry"
+const OFFICE_PARK := "Office park"
+const BIG_BOX := "Big box"
 
 ## Densest first: the order the intensity bands and densification step
 ## through (shops and industry stand apart).
 const LADDER := [SUBURBAN, ROWS, APARTMENTS, CORE, DOWNTOWN]
-const ORDER := [DOWNTOWN, CORE, MAIN_STREET, APARTMENTS, ROWS, SUBURBAN, SHOPS, INDUSTRY]
+const ORDER := [DOWNTOWN, CORE, MAIN_STREET, APARTMENTS, ROWS, SUBURBAN, SHOPS, BIG_BOX, OFFICE_PARK, INDUSTRY]
 
 ## zones: [zone, share %] drawn per block from its seed; level: the level new
 ## lots start at per zone; max: the highest level densification reaches when
@@ -49,6 +51,10 @@ const FABRICS := {
 		"blurb": "Detached houses with gardens"},
 	SHOPS: {"zones": [["Commercial", 100]], "level": {"Commercial": 1}, "max": 2, "density": 1, "character": Character.FINE_GRAIN,
 		"blurb": "Shop rows"},
+	OFFICE_PARK: {"zones": [["Office", 80], ["Commercial", 20]], "level": {"Office": 1, "Commercial": 1}, "max": 1, "density": 1, "character": Character.LARGE_PLOT,
+		"blurb": "Low offices in a sea of parking"},
+	BIG_BOX: {"zones": [["Commercial", 100]], "level": {"Commercial": 1}, "max": 1, "density": 1, "character": Character.LARGE_PLOT,
+		"blurb": "A grocery or big-box store filling the block, parking in front"},
 	INDUSTRY: {"zones": [["Industry", 100]], "level": {"Industry": 0}, "max": 1, "density": 0, "character": Character.LARGE_PLOT,
 		"blurb": "Works and warehouses"},
 }
@@ -70,6 +76,20 @@ const FRONTAGE_KM := 0.05
 ## ... and within this share of the town's radius of its centre.
 const MAIN_STREET_REACH := 0.55
 const MAIN_STREET_BAND := Vector2(0.50, 0.87)
+## Office parks: at the very edge of town (past this share of its radius),
+## within this reach of an arterial, in a sector this wide (radians) a
+## quarter turn from the industrial one.
+const OFFICE_PARK_REACH_KM := 0.15
+const OFFICE_PARK_FROM := 0.75
+const OFFICE_PARK_SECTOR := 1.6
+## Big-box stores: one site per cell this wide, a store on the block
+## nearest it within BIG_BOX_SITE_KM, where an arterial runs within reach;
+## and RETAIL_SHARE of office park blocks (retail parks).
+const BIG_BOX_CELL_KM := 0.7
+const BIG_BOX_SITE_KM := 0.1
+const BIG_BOX_REACH_KM := 0.06
+const BIG_BOX_FROM := 0.3
+const RETAIL_SHARE := 30
 ## Noise: the cell size of the smooth field and its strength.
 const NOISE_KM := 0.55
 const NOISE := 0.09
@@ -135,6 +155,9 @@ static func block_plan(block: Dictionary) -> Dictionary:
 
 ## The level a block's buildings may densify to: a chosen fabric caps it.
 static func level_cap(block: Dictionary) -> int:
+	# Office parks stay low: their parking is their front yard.
+	if block.get("fabric", "") in [OFFICE_PARK, BIG_BOX]:
+		return int(spec(block.fabric).max)
 	if block.get("fabric_auto", true) or not block.has("fabric"):
 		return 99
 	return int(spec(block.fabric).max)
@@ -157,6 +180,9 @@ static func town_radius(region, city_id: int) -> float:
 ## fabric, nearby arterial segments and industry bearing. Built once per
 ## layout; read-only on the region, so worker threads may build it.
 static func context(region, city_id: int, box: Rect2) -> Dictionary:
+	# (Empty if the city is gone: a worker can outlive the region it read.)
+	if city_id < 0 or city_id >= region.cities.size():
+		return {}
 	var city: Dictionary = region.cities[city_id]
 	var radius: float = town_radius(region, city_id)
 	var top: String = top_fabric(region, city_id, radius)
@@ -290,9 +316,31 @@ static func auto_fabric(ctx: Dictionary, point: Vector2) -> String:
 			fabric = band[1]
 			break
 	fabric = _capped(fabric, ctx.top)
+	if fabric in [SUBURBAN, ROWS] and ctx.top != MAIN_STREET and distance >= OFFICE_PARK_FROM and offset.length() > 0.01 and absf(angle_difference(offset.angle(), office_park_bearing(ctx))) < OFFICE_PARK_SECTOR * 0.5 and arterial_distance(ctx, point) <= OFFICE_PARK_REACH_KM:
+		# Some office park blocks hold big stores: a retail park.
+		if posmod(hash(Vector2i(roundi(point.x * 100.0), roundi(point.y * 100.0))), 100) < RETAIL_SHARE:
+			return BIG_BOX
+		return OFFICE_PARK
+	# A grocery store on an arterial now and then, among the suburbs.
+	if fabric in [SUBURBAN, ROWS, APARTMENTS] and distance >= BIG_BOX_FROM and arterial_distance(ctx, point) <= BIG_BOX_REACH_KM and point.distance_to(big_box_site(point, int(ctx.seed))) <= BIG_BOX_SITE_KM:
+		return BIG_BOX
 	if value >= MAIN_STREET_BAND.x and value < MAIN_STREET_BAND.y and distance < MAIN_STREET_REACH and fabric != DOWNTOWN and fabric != CORE and arterial_distance(ctx, point) <= FRONTAGE_KM:
 		return MAIN_STREET
 	return fabric
+
+
+## The bearing of the town's office park sector: a quarter turn from its
+## industry, to one side or the other by the town's seed.
+static func office_park_bearing(ctx: Dictionary) -> float:
+	return float(ctx.industry) + PI * (0.5 if posmod(int(ctx.seed), 2) == 0 else -0.5)
+
+
+## The spot a big-box store is drawn to in the cell around `point`.
+static func big_box_site(point: Vector2, seed_value: int) -> Vector2:
+	var cell := Vector2i(floori(point.x / BIG_BOX_CELL_KM), floori(point.y / BIG_BOX_CELL_KM))
+	var value: int = hash([seed_value, cell.x, cell.y, "big box"])
+	var offset := Vector2(float(posmod(value, 1000)) / 1000.0, float(posmod(value / 1000, 1000)) / 1000.0)
+	return (Vector2(cell) + offset) * BIG_BOX_CELL_KM
 
 
 ## A fabric no denser than the town's top.
@@ -324,7 +372,7 @@ static func _lattice(cell: Vector2i, seed_value: int) -> float:
 ## Map colours for the district tool, one per fabric.
 const COLORS := {
 	DOWNTOWN: Color("4a5f8c"), CORE: Color("8a6bb0"), MAIN_STREET: Color("d4894a"), APARTMENTS: Color("c86f78"),
-	ROWS: Color("d9b46c"), SUBURBAN: Color("8cbf7c"), SHOPS: Color("e3b23c"), INDUSTRY: Color("8d8f9e"),
+	ROWS: Color("d9b46c"), SUBURBAN: Color("8cbf7c"), SHOPS: Color("e3b23c"), BIG_BOX: Color("c9853a"), OFFICE_PARK: Color("6f73a8"), INDUSTRY: Color("8d8f9e"),
 }
 
 
@@ -347,6 +395,8 @@ static func assign(region, city_id: int, layout, chosen: Dictionary = {}, shown:
 	if not missing and chosen.is_empty():
 		return false
 	var ctx: Dictionary = context(region, city_id, layout.bounds)
+	if ctx.is_empty():
+		return false
 	var changed := false
 	for index in range(layout.blocks.size()):
 		var block: Dictionary = layout.blocks[index]
@@ -374,6 +424,8 @@ static func assign(region, city_id: int, layout, chosen: Dictionary = {}, shown:
 static func preview(region, city_id: int, layout) -> Dictionary:
 	var ctx: Dictionary = context(region, city_id, layout.bounds)
 	var result: Dictionary = {}
+	if ctx.is_empty():
+		return result
 	for index in range(layout.blocks.size()):
 		if not layout.blocks[index].park:
 			result[index] = auto_fabric(ctx, block_center(layout.blocks[index]))

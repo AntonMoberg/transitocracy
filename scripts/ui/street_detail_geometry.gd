@@ -376,7 +376,7 @@ static func prepare(source:Dictionary) -> void:
 			node.urban=node.urban or f.get("local",false) or f.get("urban",false)
 			node.half=maxf(node.half,half)
 		if f.get("urban",false) or f.get("local",false):
-			additions.append({"identity":f.identity+":walk","kind":"line","layer":"sidewalks","points":f.points,"meters":half*2000.0+4.0,"slot":-8,"min_ppk":500.0,"end_normals":f.get("end_normals",[]),"breaks":f.get("breaks",{})})
+			additions.append({"identity":f.identity+":walk","kind":"line","layer":"sidewalks","points":f.points,"meters":half*2000.0+Section.KERB_M*2.0,"slot":-8,"min_ppk":500.0,"end_normals":f.get("end_normals",[]),"breaks":f.get("breaks",{})})
 		var name:String=f.get("street_name","")
 		if name.is_empty(): continue
 		for segment in range(1,f.points.size()):
@@ -556,7 +556,7 @@ static func prepare(source:Dictionary) -> void:
 						var path:=Topology.slice(points,run.x,run.y)
 						var identity:String=f.identity+":%s" % run.x
 						_markings(additions,f,path,identity,[piece_back if run.x<=piece_low+.0005 else -1.0,piece_kerb if run.y>=piece_stop-.0005 else -1.0],entry[1],bays)
-						additions.append({"identity":identity+":walk","kind":"line","layer":"sidewalks","points":path,"meters":Section.carriageway(_road_class(f),f.get("lanes",1))+4.0,"slot":-8,"min_ppk":500.0})
+						additions.append({"identity":identity+":walk","kind":"line","layer":"sidewalks","points":path,"meters":Section.carriageway(_road_class(f),f.get("lanes",1))+Section.KERB_M*2.0,"slot":-8,"min_ppk":500.0})
 			low=maxf(low,gap.y)
 			low_back=gap_nodes.get(gap,-1.0)
 	for key in nodes:

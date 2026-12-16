@@ -25,8 +25,11 @@ const MAX_SLOPE := 0.17
 ## The lattice square: 8 cells (320 m), which blocks of 2, 4 and 8 cells
 ## divide.
 const MODULE_CELLS := 8
-## Downtown: the four squares at the cross, in small blocks.
-const DOWNTOWN_BLOCK := [2, 2]
+## Downtown: the four squares at the cross, in small blocks: square 80 m
+## blocks (Portland, Salt Lake's halves) or 120 × 80 m ones (San Francisco,
+## Chicago's Loop), as many town centres have. A square is not a whole
+## number of the long blocks: its last one is short.
+const DOWNTOWN_BLOCKS := [[2, 2], [3, 2]]
 ## The districts around downtown: [shape, footprint in squares, weight].
 const KINDS := [["rect", [2, 1], 5], ["rect", [2, 2], 3], ["l", [2, 2], 2], ["rect", [1, 1], 2]]
 ## Their block sizes, [cells, weight]; industrial lots only away from the
@@ -45,6 +48,8 @@ const REACH_FACTOR := 1.6
 ## Land a town founds per founding district it is given (the founding
 ## district count sets the town's size; districts are smaller than that).
 const KM2_PER_DISTRICT := 1.1
+## The player's town founds this much more land than others of its count.
+const START_TOWN_SCALE := 1.25
 ## Blocks in the town's first and second park.
 const PARK_BLOCKS := [2, 3]
 
@@ -55,7 +60,7 @@ static func found(region, city_id: int) -> Array:
 	var count: int = int(city.get("initial_neighborhood_count", 1))
 	if count <= 0:
 		return []
-	var target_km2: float = float(count) * KM2_PER_DISTRICT
+	var target_km2: float = float(count) * KM2_PER_DISTRICT * (START_TOWN_SCALE if city_id == region.start_city_id else 1.0)
 	var frame: Dictionary = _choose_frame(region, city_id, target_km2)
 	if frame.is_empty():
 		region.generation_errors.append("No dry land to found %s on." % city.name)
@@ -141,15 +146,23 @@ static func _district_on(region, city_id: int, axis: Vector2, square: Vector2i, 
 	var center: Vector2 = region.cities[city_id].center_km
 	var downtown: bool = square.x in [-1, 0] and square.y in [-1, 0]
 	var kinds: Array = [["rect", [1, 1], 1]] if downtown else _shuffled(KINDS, rng)
-	var block: Array = DOWNTOWN_BLOCK
+	# The town's downtown block, and which way its long side runs: the same
+	# in all four squares.
+	var town_pick: int = posmod(hash("%d:downtown-block:%d" % [region.generation_seed, city_id]), 1000)
+	var block: Array = DOWNTOWN_BLOCKS[town_pick % DOWNTOWN_BLOCKS.size()]
 	if not downtown:
 		block = _ring_block(region.cities[city_id], _square_center(center, axis, square), rng)
 	var outs: Array[Vector2] = _outs(axis)
 	var turn0: int = rng.randi_range(0, 3)
+	if downtown and int(block[0]) != int(block[1]):
+		turn0 = ((town_pick / 10) % 2) + 2 * (turn0 % 2)
 	for kind in kinds:
 		var footprint: Array = kind[1]
 		for turn_index in range(4):
 			var turn: int = (turn0 + turn_index) % 4
+			# Long downtown blocks keep the town's direction.
+			if downtown and int(block[0]) != int(block[1]) and turn % 2 != turn0 % 2:
+				continue
 			var placement_axis: Vector2 = outs[turn]
 			# Along the placement axis the footprint spans fw squares on even
 			# turns, fh on odd ones.
@@ -161,6 +174,8 @@ static func _district_on(region, city_id: int, axis: Vector2, square: Vector2i, 
 				lattice_w = footprint[1]
 				lattice_h = footprint[0]
 			var size_blocks: Array = [along * MODULE_CELLS / int(block[0]), across * MODULE_CELLS / int(block[1])]
+			if downtown:
+				size_blocks = [ceili(float(along * MODULE_CELLS) / float(block[0])), ceili(float(across * MODULE_CELLS) / float(block[1]))]
 			# An L of three squares: legs one square thick, which one arm
 			# size gives only with square blocks.
 			if kind[0] == "l":
@@ -172,6 +187,10 @@ static func _district_on(region, city_id: int, axis: Vector2, square: Vector2i, 
 				for dx in range(lattice_w):
 					var low := Vector2i(square.x - dx, square.y - dy)
 					var placement: Dictionary = _placement_over(center, axis, low, Vector2i(lattice_w, lattice_h), template_id, placement_axis)
+					# Downtown blocks that do not divide the square: the
+					# template is cut to it, its last blocks short.
+					if downtown and (MODULE_CELLS % int(block[0]) != 0 or MODULE_CELLS % int(block[1]) != 0):
+						placement["legs"] = Vector2(float(along), float(across)) * float(MODULE_CELLS) * Templates.CELL_KM
 					var covered: Array[Vector2i] = _covered(center, axis, low, Vector2i(lattice_w, lattice_h), placement)
 					if not covered.has(square) or covered.any(func(other: Vector2i) -> bool: return taken.has(other)):
 						continue

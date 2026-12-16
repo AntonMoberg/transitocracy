@@ -46,6 +46,10 @@ static func frontage_km(profile: String, density: int = 1, zone: String = "Resid
 			return 0.036
 		LARGE_PLOT:
 			return 0.075
+	# Offices out of the centre, and stores in garden suburbs, stand on
+	# wide lots with parking in front.
+	if zone == "Office" or zone == "Commercial" and profile == GARDEN:
+		return 0.036
 	if zone != "Residential":
 		return 0.009 if profile != GARDEN else 0.016
 	if density >= 2:
@@ -83,7 +87,8 @@ static func margins_km(profile: String, density: int, zone: String = "Residentia
 	# Front, side and rear distances in kilometres.
 	match profile:
 		COURTYARD:
-			return Vector3(0.003, 0.0, 0.006)
+			# Town centres: wall to wall at the back of the sidewalk.
+			return Vector3(0.0015, 0.0, 0.006)
 		LARGE_PLOT:
 			return Vector3(0.006, 0.006, 0.010)
 	if detached(profile, density, zone):

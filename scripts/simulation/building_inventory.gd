@@ -145,8 +145,14 @@ static func start_level(zone:String,density:int,character:String) -> int:
 		"Industry": return 1 if density==2 else 0
 	return density
 
+## A multi-storey car park on a lot of a block built to `spec`: three to
+## six decks, a few attendants' jobs.
+static func garage_spec(spec:Dictionary,seed_value:int) -> Dictionary:
+	return {"type":"Parking garage","floors":3+posmod(seed_value,4),"days":21,"level":spec.level}
+
 ## Homes and jobs of a building of a template on a footprint area (m²).
 static func capacity_for(zone:String,spec:Dictionary,area:float) -> Vector2i:
+	if spec.type=="Parking garage": return Vector2i(0,maxi(2,floori(area/2500.0)))
 	var residential_floors:int=spec.floors-(1 if zone=="Mixed" else 0)
 	var homes:=0
 	if zone in ["Residential","Mixed"]: homes=1 if spec.type in ["Row house","Detached house"] else maxi(2,floori(area*residential_floors*.8/80.0))
@@ -236,6 +242,8 @@ static func generate(n,terrain=null,masks:Array=[],shares:Dictionary={},densitie
 			# A parcel may build a level up from its block (a row-house
 			# block's apartment building at its end).
 			var parcel_spec:=spec if int(parcel.get("level_up",0))==0 else template(zone,level+int(parcel.level_up),character)
+			if parcel.get("garage",false): parcel_spec=garage_spec(spec,hash(parcel.polygon))
+			elif parcel.get("big_box",false): parcel_spec={"type":"Big-box store","floors":2,"days":30,"level":spec.level}
 			var capacity:=capacity_for(zone,parcel_spec,area)
 			var homes:int=capacity.x
 			var jobs:int=capacity.y
@@ -251,7 +259,7 @@ static func generate(n,terrain=null,masks:Array=[],shares:Dictionary={},densitie
 						nearest=distance
 						# Built when both its block and the street it faces are open.
 						phase=maxi(int(block.phase),edge.phase)
-			result.append({"id":identity,"block_id":block_id,"parcel":parcel.polygon,"apron":parcel.get("apron",[]),"footprints":pieces,"type":parcel_spec.type,"zone":zone,"level":parcel_spec.level,"built_day":-1,"floors":parcel_spec.floors,"housing":homes,"jobs":jobs,"occupied_homes":0,"occupied_jobs":0,"phase":phase,"days":parcel_spec.days,"state":"Planned","completion_day":-1})
+			result.append({"id":identity,"block_id":block_id,"parcel":parcel.polygon,"apron":parcel.get("apron",[]),"footprints":pieces,"parking":parcel.get("parking",[]),"lot_back":parcel.get("back",Vector2.ZERO),"drive_side":parcel.get("drive_side",Vector2.ZERO),"parking_axis":parcel.get("parking_axis",Vector2.RIGHT),"type":parcel_spec.type,"zone":zone,"level":parcel_spec.level,"built_day":-1,"floors":parcel_spec.floors,"housing":homes,"jobs":jobs,"occupied_homes":0,"occupied_jobs":0,"phase":phase,"days":parcel_spec.days,"state":"Planned","completion_day":-1})
 			frontage_us+=Time.get_ticks_usec()-part_started
 	timings["parcels"]=parcels_us
 	timings["clearance"]=clearance_us
@@ -620,6 +628,8 @@ static func _upgraded_footprints(b:Dictionary,spec:Dictionary) -> Array:
 static func _finish_upgrade(n,b:Dictionary) -> void:
 	var upgrade:Dictionary=b.upgrade
 	b.zone=upgrade.zone; b.level=upgrade.level; b.type=upgrade.type; b.floors=upgrade.floors
+	# A building grown over its lot paves no parking any more.
+	if upgrade.footprints!=b.footprints: b.erase("parking")
 	b.footprints=upgrade.footprints; b.housing=upgrade.housing; b.jobs=upgrade.jobs
 	b.built_day=int(b.upgrade_day)
 	b.erase("upgrade"); b.erase("upgrade_day")

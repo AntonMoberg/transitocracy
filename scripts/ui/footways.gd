@@ -6,7 +6,6 @@ extends RefCounted
 const Section = preload("res://scripts/simulation/street_cross_section.gd")
 const Roads = preload("res://scripts/simulation/road_link_data.gd")
 
-const WALK_IN_M := 1.0 # the middle of the sidewalk, from the kerb
 
 
 ## A stretch people walk along, between two corners.
@@ -46,7 +45,7 @@ static func build(lanes, built: Dictionary, cell_m: float, districts: PackedInt3
 			continue
 		var tracks: Array = lanes.way_tracks[way]
 		var lane_m: float = 0.35 + Section.LANE_M * (tracks.size() - 0.5)
-		var out: float = Section.carriageway(lanes.way_class[way], tracks.size()) * 0.5 + WALK_IN_M - lane_m
+		var out: float = Section.carriageway(lanes.way_class[way], tracks.size()) * 0.5 + Section.walk_middle(lanes.way_class[way]) - lane_m
 		paths[way] = lanes._offset(tracks[-1].points, out)
 		ends[way] = [-1, -1]
 	for node in range(lanes.node_points.size()):

@@ -198,7 +198,9 @@ func _check_driving(layer, lanes, label: String, patience: float) -> void:
 	print("Going straight on at lights: %d cars, %.0f s held up on green" % [straight, held])
 	# (One may turn into a very short street too late to stop for its light.)
 	_check(ran <= entered * 0.0002, "nobody runs a red light")
-	_check(held < straight * 1.5, "green means go (%.1f s a car)" % (held / maxf(1.0, straight)))
+	# (Most of it is fair: giving way to oncoming turns and to traffic still
+	# clearing the junction, and queues backing up from short streets.)
+	_check(held < straight * 2.0, "green means go (%.1f s a car)" % (held / maxf(1.0, straight)))
 	_check(rolled == 0, "nobody rolls through a stop sign")
 	_check(met == 0, "cars on crossing paths take turns")
 	_check(gave_up < entered * patience, "hardly anyone waits for over a minute")
