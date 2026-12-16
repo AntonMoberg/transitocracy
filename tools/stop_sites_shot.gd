@@ -33,6 +33,14 @@ func _run() -> void:
 			under[index].lanes_per_direction = 2
 			island = index
 			break
+	# A collector widened to two lanes each way keeps no parking lane: its
+	# trams run in the kerb lane and stop at the kerb.
+	var kerb_lane = null
+	for link in region.road_links:
+		if link.road_class == "Collector" and not under.has(link) and link.points.size() >= 2 and link.points[0].distance_to(link.points[-1]) > 0.3 and link.points[0].distance_to(region.cities[city_id].center_km) < 1.2:
+			kerb_lane = link
+			link.lanes_per_direction = 2
+			break
 	region.road_geometry_revision += 1
 	main._navigate_to(region.city_jurisdiction_ids[city_id])
 	await _settle(40)
@@ -41,9 +49,15 @@ func _run() -> void:
 	# Clicked a few metres off each tram stop, they go onto its platform.
 	var sharing: Array = _add(region, TransitNetwork.BUS, tram_points.map(func(point: Vector2) -> Vector2: return point + Vector2(0.008, 0.003)), city_id)
 	print("bus stops on tram platforms: %d of %d" % [sharing.filter(func(id: int) -> bool: return trams.any(func(tram: int) -> bool: return TransitNetwork.find_stop(region, tram).point.distance_to(TransitNetwork.find_stop(region, id).point) < 0.0005)).size(), sharing.size()])
+	var kerb_trams: Array = []
+	if kerb_lane != null:
+		kerb_trams = _add(region, TransitNetwork.TRAM, [kerb_lane.points[0].lerp(kerb_lane.points[-1], 0.3), kerb_lane.points[0].lerp(kerb_lane.points[-1], 0.75)], city_id)
+		print("kerb-lane trams on collector %d: %s" % [kerb_lane.id, kerb_trams])
 	main.set_3d_view(true)
 	var view = main.city_view
 	var shots: Array = [["bus_bulb", buses[1]], ["tram_bulb", trams[0]]]
+	if not kerb_trams.is_empty():
+		shots.append(["tram_kerb", kerb_trams[0]])
 	if island >= 0 and island < trams.size():
 		shots.append(["tram_island", trams[island]])
 	for shot in shots:

@@ -56,7 +56,10 @@ const INNER_EDGE_M := 0.35 + Section.LANE_M
 
 ## The kind of site a stop of `mode` gets on a street of this class and lanes.
 static func kind_for(mode: String, road_class: String, lanes: int) -> String:
-	if mode == "Tram" and lanes >= 2:
+	# An island only where the lanes outside it swing into the parking lane:
+	# a stop never widens the street. Without parking, trams run in the
+	# kerb lane there (TransitNetwork.tram_kerb_lane) and stop at the kerb.
+	if mode == "Tram" and lanes >= 2 and Section.parking(road_class, lanes) > 0.0:
 		return ISLAND
 	return BULB if Section.parking(road_class, lanes) > 0.0 else KERB
 
@@ -114,7 +117,7 @@ static func _share(sites: Array) -> void:
 		for tram in sites:
 			if String(tram.mode) == "Tram" and tram.along.dot(bus.along) > 0.7 and tram.point.distance_to(bus.point) * 1000.0 < SHARE_M:
 				bus.shared = int(tram.stop_id)
-				for field in ["kind", "edge_m", "widen_m", "lanes", "road_class"]:
+				for field in ["kind", "edge_m", "lanes", "road_class"]:
 					bus[field] = tram[field]
 				break
 
@@ -145,7 +148,6 @@ static func site(stop: Dictionary, lanes: int, sign: int) -> Dictionary:
 		"edge_m": edge_m, "kerb_m": Section.carriageway(road_class, lanes) * 0.5,
 		"parking_m": parking,
 		# An island on a street with no parking lane widens it this much.
-		"widen_m": ISLAND_M if kind == ISLAND and parking <= 0.0 else 0.0,
 	}
 
 
@@ -170,18 +172,6 @@ static func platform(site: Dictionary) -> PackedVector2Array:
 			var middle: float = (inner + outer) * 0.5
 			return PackedVector2Array([at(site, -half - NOSE_M, middle), at(site, -half, inner), at(site, half, inner), at(site, half + NOSE_M, middle), at(site, half, outer), at(site, -half, outer)])
 	return PackedVector2Array()
-
-
-## Where the street widens for an island (no parking lane to swing into):
-## asphalt beyond the kerb, tapering at the ends; empty when it does not.
-static func widening(site: Dictionary) -> PackedVector2Array:
-	var widen: float = site.widen_m
-	if widen <= 0.0:
-		return PackedVector2Array()
-	var kerb: float = site.kerb_m
-	var full: float = site.half_m + NOSE_M
-	var reach: float = full + LANE_TAPER_M
-	return PackedVector2Array([at(site, -reach, kerb), at(site, -full, kerb + widen), at(site, full, kerb + widen), at(site, reach, kerb), at(site, reach, kerb - 0.5), at(site, -reach, kerb - 0.5)])
 
 
 ## The stretch of kerb (and parking lane) the site takes over, as a zone for

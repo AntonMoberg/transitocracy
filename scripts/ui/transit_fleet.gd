@@ -81,6 +81,7 @@ var rides: Dictionary = {} # number -> Ride
 var next_number := 0
 var sync_key := 0
 var known_paths: Array = []
+var region_ref = null # the region of the last sync: where trams' tracks move to the kerb lane
 var islands: Array = [] # [point (m around the origin), travel unit]: where buses halt at a tram's island
 var buses := MultiMeshInstance3D.new()
 var trams := MultiMeshInstance3D.new()
@@ -112,6 +113,7 @@ func sync(region, city_id: int, origin_km: Vector2, hour: float) -> void:
 	if key == sync_key:
 		return
 	sync_key = key
+	region_ref = region
 	islands = StopSites.shared_islands(region, city_id).map(func(entry: Array) -> Array: return [(entry[0] - origin_km) * 1000.0, entry[1]])
 	var kept: Dictionary = {}
 	for entry in running:
@@ -219,7 +221,13 @@ func make_plan(line: Dictionary, origin_km: Vector2) -> Plan:
 			var part: Dictionary = parts[index]
 			var step := Step.new()
 			var tracks: Array = lanes.way_tracks[part.way]
-			step.track = tracks[0] if plan.tram or _halts_at_island(run, part, index == parts.size() - 1, parts[0].from) else tracks[-1]
+			# Trams keep to the inner lane but where their street has no
+			# parking lane (in the kerb lane there); buses keep to the kerb
+			# but where they halt at a tram's island.
+			if plan.tram:
+				step.track = tracks[-1] if TransitNetwork.tram_kerb_lane(String(lanes.way_class[part.way]), tracks.size()) else tracks[0]
+			else:
+				step.track = tracks[0] if _halts_at_island(run, part, index == parts.size() - 1, parts[0].from) else tracks[-1]
 			step.run = run_id
 			step.a = part.from
 			step.b = part.to
@@ -450,7 +458,7 @@ func _rails(line: Dictionary, origin_km: Vector2, runs: Array) -> Array:
 		if back:
 			path.reverse()
 		var points := PackedVector2Array()
-		for point in TransitNetwork.lane_path(line, path, RAIL_OFFSET_KM):
+		for point in TransitNetwork.lane_path(line, path, RAIL_OFFSET_KM, region_ref):
 			var at: Vector2 = (point - origin_km) * 1000.0
 			if points.is_empty() or points[-1].distance_to(at) > 0.01:
 				points.append(at)

@@ -28,12 +28,33 @@ func _run() -> void:
 	_check(StopSites.kind_for("Bus", "Local", 1) == StopSites.BULB, "a bus stop on a street with parking is a bulb")
 	_check(StopSites.kind_for("Tram", "Arterial", 1) == StopSites.BULB, "a tram stop on a one-lane street is a bulb")
 	_check(StopSites.kind_for("Tram", "Arterial", 2) == StopSites.ISLAND, "a tram stop on a two-lane street is an island")
-	_check(StopSites.kind_for("Tram", "Collector", 2) == StopSites.ISLAND, "and on a two-lane collector without parking too")
+	_check(StopSites.kind_for("Tram", "Collector", 2) == StopSites.KERB, "on a two-lane collector without parking it stops at the kerb: a stop never widens the street")
+	_check(TransitNetwork.tram_kerb_lane("Collector", 2) and not TransitNetwork.tram_kerb_lane("Arterial", 2) and not TransitNetwork.tram_kerb_lane("Collector", 1), "trams run in the kerb lane only where two lanes each way leave no parking")
 	_check(StopSites.kind_for("Bus", "Collector", 2) == StopSites.KERB, "a bus on a street without parking stops at the kerb")
 
 	var built: Dictionary = TestWorld.build(1729)
 	var region = built.region
 	var city_id: int = region.start_city_id
+	# Along a collector widened to two lanes, a tram's track moves out to
+	# the kerb lane, and back in on the streets either side.
+	var collector = null
+	for link in region.road_links:
+		if link.road_class == "Collector" and link.points.size() >= 2 and _length_km(link.points) > 0.15:
+			collector = link
+			break
+	if collector != null:
+		var before_lanes: int = collector.lanes_per_direction
+		collector.lanes_per_direction = 2
+		var run: PackedVector2Array = collector.points
+		var dir: Vector2 = (run[1] - run[0]).normalized()
+		var approach := PackedVector2Array([run[0] - dir.orthogonal() * 0.1, run[0]])
+		approach.append_array(run.slice(1))
+		var dense: PackedVector2Array = TransitNetwork.tram_lane_points(region, approach)
+		var spread: PackedFloat32Array = TransitNetwork.tram_spread(region, dense)
+		var outer: float = (TransitNetwork.TRAM_TRACK_KM + Section.LANE_M * 0.001) / TransitNetwork.TRAM_TRACK_KM
+		_check(absf(spread[dense.size() / 2 + 1] - outer) < 0.01 or absf(spread[-2] - outer) < 0.01, "along the widened collector the track lies in the kerb lane")
+		_check(absf(spread[0] - 1.0) < 0.001, "on the street before it, in the inner lane")
+		collector.lanes_per_direction = before_lanes
 	var points: Array = LineSmoke.stop_points_across(region, city_id, 5, TransitNetwork.TRAM)
 	_check(points.size() >= 3, "tram stops fit along the town's main streets (%d)" % points.size())
 	var ids: Array = []
@@ -253,6 +274,13 @@ static func _near_place(points: PackedVector2Array, s: float, at: Vector2) -> bo
 			return points[index - 1].lerp(points[index], clampf((s - along) / maxf(step, 0.001), 0.0, 1.0)).distance_to(at) < 25.0
 		along += step
 	return false
+
+
+static func _length_km(points: PackedVector2Array) -> float:
+	var total := 0.0
+	for index in range(1, points.size()):
+		total += points[index - 1].distance_to(points[index])
+	return total
 
 
 ## The node of the city's full street graph at a point (a junction).

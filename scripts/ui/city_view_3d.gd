@@ -1080,7 +1080,15 @@ func _add_line(node: Node3D, line: Dictionary, color: Color, lift: float, ticks_
 		if direction < 0:
 			points.reverse()
 		# A loop laid out at its termini: one track past the platform.
-		var lane: PackedVector2Array = TransitNetwork.lane_path(line, points, offset_m / 1000.0) if loop else _offset_path(points, offset_m)
+		var lane: PackedVector2Array
+		if loop:
+			lane = TransitNetwork.lane_path(line, points, offset_m / 1000.0, host.region if close and host != null else null)
+		elif close and mode == TransitNetwork.TRAM and host != null:
+			# Up close a tram's stripe follows its track into the kerb lane.
+			var tram_points: PackedVector2Array = TransitNetwork.tram_lane_points(host.region, points)
+			lane = _spread_path(tram_points, offset_m, TransitNetwork.tram_spread(host.region, tram_points), 0.0)
+		else:
+			lane = _offset_path(points, offset_m)
 		_ribbon(ribbon, lane, width_m, height, color)
 		_lane_arrows(ribbon, lane, (40.0 if close else 70.0 * scale), width_m * (1.0 if close else 0.8), height + 0.03 * (1.0 if close else scale), Color.WHITE)
 	if not close:
@@ -1148,15 +1156,19 @@ func _add_rails(node: Node3D, line: Dictionary) -> void:
 		path = path.duplicate()
 		path.append(path[0])
 	var batch := Batch.new()
+	var region = host.region if host != null else null
+	path = TransitNetwork.tram_lane_points(region, path)
 	var layout: Dictionary = TransitNetwork.lane_layout(line, path)
 	var points: PackedVector2Array = layout.points
+	# Out in the kerb lane where the street has no parking lane.
+	var spread: PackedFloat32Array = TransitNetwork.tram_spread(region, points)
 	var near: PackedByteArray = layout.near
 	var tips: PackedInt32Array = TransitNetwork.reversals(points)
 	# Each point's track centre: `place` is by travel_normal (at a reversal,
 	# the way in), so the tip lies on the same track from either side.
 	var centres := PackedVector2Array()
 	for index in range(points.size()):
-		centres.append(points[index] + TransitNetwork.travel_normal(points, index) * 1.75 * float(layout.place[index]) / 1000.0)
+		centres.append(points[index] + TransitNetwork.travel_normal(points, index) * 1.75 * float(layout.place[index]) * spread[index] / 1000.0)
 	# Runs between reversals; each split into the double track and, by a
 	# terminus, the tram's own track only.
 	var start := 0
@@ -1171,10 +1183,11 @@ func _add_rails(node: Node3D, line: Dictionary) -> void:
 				break
 			var piece: PackedVector2Array = points.slice(first, index + 1)
 			if not terminus:
-				_ribbon(batch, piece, 6.4, 0.125, TRACK_BED)
+				var piece_spread: PackedFloat32Array = spread.slice(first, index + 1)
 				for track in [-1.75, 1.75]:
+					_ribbon(batch, _spread_path(piece, track, piece_spread, 0.0), 3.5, 0.125, TRACK_BED, PackedFloat32Array(), false)
 					for rail in [-0.72, 0.72]:
-						_ribbon(batch, _offset_path(piece, track + rail), 0.16, 0.135, RAIL_COLOR, PackedFloat32Array(), false)
+						_ribbon(batch, _spread_path(piece, track, piece_spread, rail), 0.16, 0.135, RAIL_COLOR, PackedFloat32Array(), false)
 				continue
 			# The bed follows the track, through the crossover too: from either
 			# way the two make the parallel tracks and the S between them.
@@ -1192,6 +1205,15 @@ func _add_rails(node: Node3D, line: Dictionary) -> void:
 
 
 ## A polyline moved sideways by offset_m (positive = right of travel).
+## `path` moved `track_m` times each point's spread (TransitNetwork.tram_spread)
+## right of travel, then `extra_m` more: a tram track or one of its rails.
+func _spread_path(path: PackedVector2Array, track_m: float, spread: PackedFloat32Array, extra_m: float) -> PackedVector2Array:
+	var result := PackedVector2Array()
+	for index in range(path.size()):
+		result.append(path[index] + TransitNetwork.travel_normal(path, index) * (track_m * spread[index] + extra_m) / 1000.0)
+	return result
+
+
 func _offset_path(path: PackedVector2Array, offset_m: float) -> PackedVector2Array:
 	var result := PackedVector2Array()
 	var count: int = path.size()
@@ -1228,22 +1250,6 @@ func _add_site(batch: Batch, site: Dictionary, color: Color) -> void:
 			_ribbon(batch, PackedVector2Array([StopSites.at(site, -half, site.edge_m + 0.35), StopSites.at(site, half, site.edge_m + 0.35)]), 0.5, top + 0.01, TACTILE_COLOR, PackedFloat32Array(), false)
 			_shelter(batch, StopSites.at(site, 0.0, site.kerb_m - 0.3), along, right, color, top)
 		StopSites.ISLAND:
-			var widening: PackedVector2Array = StopSites.widening(site)
-			if not widening.is_empty():
-				_flat_polygon(batch, widening, 0.112, ROAD_TINT)
-				var edge: float = site.kerb_m + site.widen_m
-				var full: float = half + StopSites.NOSE_M
-				var reach: float = full + StopSites.LANE_TAPER_M
-				_ribbon(batch, PackedVector2Array([StopSites.at(site, -reach, site.kerb_m + Section.KERB_M), StopSites.at(site, -full, edge + Section.KERB_M), StopSites.at(site, full, edge + Section.KERB_M), StopSites.at(site, reach, site.kerb_m + Section.KERB_M)]), 0.3, 0.115, ROAD_TINT.lerp(CASING_TINT, 0.6), PackedFloat32Array(), false)
-				# The sidewalk steps back with the kerb (the widened asphalt
-				# covers it where it was), paved across the verge.
-				var back: float = Section.roadside(String(site.road_class))
-				var walk := PackedVector2Array()
-				for step in [[-reach, site.kerb_m], [-full, edge], [full, edge], [reach, site.kerb_m]]:
-					walk.append(StopSites.at(site, step[0], step[1] + Section.KERB_M))
-				for step in [[reach, site.kerb_m], [full, edge], [-full, edge], [-reach, site.kerb_m]]:
-					walk.append(StopSites.at(site, step[0], step[1] + back))
-				_flat_polygon(batch, walk, 0.113, SIDEWALK_COLOR)
 			var inner: float = site.edge_m
 			var outer: float = inner + StopSites.ISLAND_M
 			_prism(batch, StopSites.platform(site), 0.3, PLATFORM_COLOR, 0.08)
@@ -1252,7 +1258,7 @@ func _add_site(batch: Batch, site: Dictionary, color: Color) -> void:
 			_box(batch, StopSites.at(site, 2.0, outer - 0.15), along, half * 2.0 - 4.0, 0.08, 0.3, 1.2, Color("6d7478"))
 			_shelter(batch, StopSites.at(site, 0.0, (inner + outer) * 0.5 - 0.2), along, right, color, 0.3)
 			# A zebra from the island's tail across the outer lanes to the kerb.
-			var kerb: float = site.kerb_m + site.widen_m
+			var kerb: float = site.kerb_m
 			var stripe: float = outer + 0.4
 			while stripe < kerb - 0.3:
 				_ribbon(batch, PackedVector2Array([StopSites.at(site, -half + 0.5, stripe), StopSites.at(site, -half + 3.5, stripe)]), 0.5, 0.145, StreetDetail.PAINT_COLOR, PackedFloat32Array(), false)

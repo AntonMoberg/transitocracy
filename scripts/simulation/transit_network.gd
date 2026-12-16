@@ -26,6 +26,7 @@ extends RefCounted
 
 const Streets = preload("res://scripts/simulation/transit_streets.gd")
 const Times = preload("res://scripts/simulation/transit_times.gd")
+const Section = preload("res://scripts/simulation/street_cross_section.gd")
 
 const BUS = "Bus"
 const TRAM = "Tram"
@@ -367,12 +368,90 @@ static func _terminus_reach(side: int) -> float:
 
 ## The lane a line drives in: `path` moved `offset_km` right of travel, laid
 ## out at its termini as lane_layout says.
-static func lane_path(line: Dictionary, path: PackedVector2Array, offset_km: float) -> PackedVector2Array:
+## With `region`, a tram's lane moves out to the kerb lane where its street
+## has no parking lane (tram_spread).
+static func lane_path(line: Dictionary, path: PackedVector2Array, offset_km: float, region = null) -> PackedVector2Array:
+	var tram: bool = region != null and String(line.get("mode", "")) == TRAM
+	if tram:
+		path = tram_lane_points(region, path)
 	var layout: Dictionary = lane_layout(line, path)
 	var points: PackedVector2Array = layout.points
+	var spread: PackedFloat32Array = tram_spread(region, points) if tram else PackedFloat32Array()
 	var result := PackedVector2Array()
 	for index in range(points.size()):
-		result.append(points[index] + travel_normal(points, index) * offset_km * float(layout.place[index]))
+		var out: float = spread[index] if tram else 1.0
+		result.append(points[index] + travel_normal(points, index) * offset_km * float(layout.place[index]) * out)
+	return result
+
+
+## Trams run in the outer lane of a street with two or more lanes each way
+## and no parking lane (a smaller street widened): there is no room for an
+## island, and a stop never widens the street, so they stop at the kerb.
+## Elsewhere they keep to the inner lane.
+static func tram_kerb_lane(road_class: String, lanes: int) -> bool:
+	return road_class != "Highway" and lanes >= 2 and Section.parking(road_class, lanes) <= 0.0
+
+
+## Over this much of a street a tram's track moves between lanes (km).
+const LANE_CHANGE_KM = 0.012
+## The inner lane's track, from the centre line (km).
+const TRAM_TRACK_KM = 0.00175
+
+
+## The streets where trams run in the outer lane: [points, lanes] per road.
+static func _kerb_lane_roads(region) -> Array:
+	var result: Array = []
+	for link in region.road_links:
+		if link.points.size() >= 2 and tram_kerb_lane(String(link.road_class), int(link.lanes_per_direction)):
+			result.append([link.points, int(link.lanes_per_direction)])
+	return result
+
+
+## A tram's path with points LANE_CHANGE_KM in from both ends of each long
+## stretch, so its track can move between lanes over that much where its
+## street changes (tram_spread). Unchanged where no street needs it.
+static func tram_lane_points(region, path: PackedVector2Array) -> PackedVector2Array:
+	if region == null or _kerb_lane_roads(region).is_empty() or path.size() < 2:
+		return path
+	var result := PackedVector2Array([path[0]])
+	for index in range(1, path.size()):
+		var a: Vector2 = path[index - 1]
+		var b: Vector2 = path[index]
+		var length: float = a.distance_to(b)
+		if length > LANE_CHANGE_KM * 3.0:
+			result.append(a.move_toward(b, LANE_CHANGE_KM))
+			result.append(b.move_toward(a, LANE_CHANGE_KM))
+		result.append(b)
+	return result
+
+
+## How far out each point's track lies, as a multiple of the inner lane's
+## offset: 1, or out in the kerb lane along a street where trams run there
+## (tram_kerb_lane). Points are tested along the way they travel.
+static func tram_spread(region, points: PackedVector2Array) -> PackedFloat32Array:
+	var result := PackedFloat32Array()
+	result.resize(points.size())
+	result.fill(1.0)
+	if region == null:
+		return result
+	var roads: Array = _kerb_lane_roads(region)
+	if roads.is_empty():
+		return result
+	for index in range(points.size()):
+		var along: Vector2 = (points[mini(points.size() - 1, index + 1)] - points[maxi(0, index - 1)]).normalized()
+		for road in roads:
+			var road_points: PackedVector2Array = road[0]
+			var found := false
+			for k in range(1, road_points.size()):
+				var segment: Vector2 = road_points[k] - road_points[k - 1]
+				if segment.length() <= 0.0 or absf(segment.normalized().dot(along)) < 0.95:
+					continue
+				if points[index].distance_to(Geometry2D.get_closest_point_to_segment(points[index], road_points[k - 1], road_points[k])) < 0.003:
+					found = true
+					break
+			if found:
+				result[index] = (TRAM_TRACK_KM + Section.LANE_M * 0.001 * float(int(road[1]) - 1)) / TRAM_TRACK_KM
+				break
 	return result
 
 
