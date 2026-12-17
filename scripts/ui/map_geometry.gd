@@ -234,7 +234,7 @@ static func build(source: Dictionary, key: Vector3i, layer: String) -> Dictionar
 					append_line(buffer, chunks, points, rect, Color(lanes * lane_m + median_m + 3.0, 4.5, -2.0, 0.0))
 				var local: bool = feature.get("local", false)
 				var body_min: float = 0.5 if local else (1.55 if highway else (0.7 if int(buffer.style) == Style.RoadStyle.COLLECTOR else 1.0))
-				var road_half_m: float = preload("res://scripts/simulation/street_cross_section.gd").carriageway("Highway" if highway else String(feature.get("road_class","Local")),lanes)*.5
+				var road_half_m: float = preload("res://scripts/simulation/street_cross_section.gd").carriageway(String(feature.section) if feature.has("section") else "Highway" if highway else String(feature.get("road_class","Local")),lanes)*.5
 				# A continuous road bed remains visible at every scale. Individual
 				# lanes only appear when their physical widths are resolvable.
 				var cuts: Array = feature.get("end_normals", [])
@@ -592,7 +592,7 @@ static func _prepare_end_cuts(source: Dictionary) -> void:
 		if arms[key].any(func(arm: Dictionary) -> bool: return Vector2(arm.direction).dot(direction) > 0.995):
 			return
 		var highway: bool = feature.get("highway", false)
-		var half_m: float = CrossSection.carriageway("Highway" if highway else String(feature.get("road_class", "Local")), feature.get("lanes", 1)) * 0.5
+		var half_m: float = CrossSection.carriageway(String(feature.section) if feature.has("section") else "Highway" if highway else String(feature.get("road_class", "Local")), feature.get("lanes", 1)) * 0.5
 		var style: int = int(feature.get("style", Style.RoadStyle.HIGHWAY if highway else Style.RoadStyle.ARTERIAL))
 		arms[key].append({"direction": direction, "half": half_m * 0.001, "casing": (half_m + (2.0 if highway else 0.8)) * 0.001, "style": style})
 	var roads: Array = []

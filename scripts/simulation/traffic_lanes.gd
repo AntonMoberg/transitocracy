@@ -23,6 +23,7 @@ const CELL_M := 60.0
 const STOP_BACK_M := 7.5 # a waiting car's centre is this far before its lane's end: clear of the crosswalk
 const CAR_FRONT_M := 2.8 # from a waiting car's centre to the stop line
 const CLEARANCE_M := 2.3 # paths closer than this cross
+const TRANSIT_LANE := 100 # Track.lane of a way's first transit lane (way_transit)
 
 ## What a way meets at its far end.
 enum {FREE, GIVE_WAY, HALT, HALT_ALL, LIGHT}
@@ -46,6 +47,10 @@ class Track:
 	## Curves only: the lane they lead to, the speed the turn allows (m/s), and
 	## whether cars fade through (highway ramps are not part of the network).
 	var target: Track = null
+	## From the street's centre line to the lane's middle (m), and what drives
+	## in it: StreetCrossSection.CAR, or BUS or TRAM in a transit lane.
+	var offset := 0.0
+	var kind := "car"
 	var turn_speed := INF
 	var bend := 0.0 # radians, right turns positive
 	var ramp := false
@@ -88,9 +93,16 @@ var node_in: Array = []
 var way_from := PackedInt32Array()
 var way_to := PackedInt32Array()
 var way_class := PackedStringArray()
+var way_section := PackedStringArray() # its street's section id (StreetCrossSection)
 var way_speed := PackedFloat32Array() # free speed, m/s
 var way_length := PackedFloat32Array()
-var way_tracks: Array = [] # way -> [Track], from the centre line out
+var way_tracks: Array = [] # way -> [Track], its car lanes from the centre line out
+## way -> its bus lanes and tram tracks ([Track], from the centre out): lanes of
+## their own that carry no cars (TransitFleet drives in them).
+var way_transit: Array = []
+## 1 for a way with no car lanes (a transit-only street): its one track is
+## its transit lane, and cars do not route through it.
+var way_no_cars := PackedByteArray()
 ## way -> its lanes' swings around tram islands (StopSites.lane_jog):
 ## [station (m along the way), half length, shift, taper], lanes 1 and up.
 var way_jogs: Array = []
@@ -128,7 +140,7 @@ static func collect(region, city_id: int, reach: Rect2) -> Array:
 		var stations := PackedFloat32Array()
 		for junction in link.junctions:
 			stations.append(float(junction["station_km"]) * 1000.0)
-		result.append({"key": "r%d" % link.id, "path": link.points, "class": link.road_class, "section": Section.link_section(link), "lanes": Section.car_lanes(Section.link_section(link)), "speed": RoadGraph.link_speed_kmh(region, link) / 3.6, "source": [0, index, link.id], "stations": stations, "separated": link.road_class == Roads.HIGHWAY, "jogs": _jogs_on(link.points, jogs) if link.lanes_per_direction >= 2 else []})
+		result.append({"key": "r%d" % link.id, "path": link.points, "class": link.road_class, "section": Section.link_section(link), "lanes": Section.car_lanes(Section.link_section(link)), "speed": RoadGraph.link_speed_kmh(region, link) / 3.6, "source": [0, index, link.id], "stations": stations, "separated": link.road_class == Roads.HIGHWAY, "jogs": _jogs_on(link.points, jogs) if link.lanes_per_direction >= 2 or Section.count(Section.link_section(link), Section.TRAM) > 0 else []})
 	for neighborhood_id in region.cities[city_id]["neighborhood_ids"]:
 		var neighborhood = region.neighborhoods[neighborhood_id]
 		var layout = neighborhood.street_layout
@@ -241,7 +253,7 @@ func apply_choices(choices: Array, origin_km: Vector2) -> void:
 ## junctions and who goes first there: no lanes to drive in.
 func controlled(choices: Array, origin_km: Vector2):
 	var result = get_script().new()
-	for field in ["node_points", "node_out", "node_in", "way_from", "way_to", "way_class", "way_length", "way_speed", "way_tracks", "way_jogs", "way_source", "sources", "node_automatic", "node_arms", "node_control", "node_main", "node_chosen", "node_offset", "way_control", "way_phase"]:
+	for field in ["node_points", "node_out", "node_in", "way_from", "way_to", "way_class", "way_section", "way_length", "way_speed", "way_tracks", "way_transit", "way_no_cars", "way_jogs", "way_source", "sources", "node_automatic", "node_arms", "node_control", "node_main", "node_chosen", "node_offset", "way_control", "way_phase"]:
 		result.set(field, get(field))
 	result.apply_choices(choices, origin_km)
 	return result
@@ -520,6 +532,7 @@ func _add_street(street: Dictionary, line: PackedVector2Array, part: int, lookup
 		way_from.append(a if direction == 0 else b)
 		way_to.append(b if direction == 0 else a)
 		way_class.append(street.class)
+		way_section.append(street.get("section", Section.preset_id(street.class, int(street.lanes))))
 		way_speed.append(street.speed)
 		way_length.append(length)
 		way_source.append(sources.size() - 1)
@@ -536,24 +549,57 @@ func _add_street(street: Dictionary, line: PackedVector2Array, part: int, lookup
 			jogs.append([station if direction == 0 else length - station, jog[2], jog[3], jog[4]])
 		way_jogs.append(jogs)
 		var tracks: Array = []
-		for lane in range(maxi(1, int(street.lanes))):
+		var transit: Array = []
+		for placed in Section.moving(way_section[way]):
 			var track := Track.new()
 			track.points = path
 			track.way = way
-			track.lane = lane
-			track.key = "%s:%d:%d:%d" % [street.key, part, direction, lane]
-			tracks.append(track)
+			track.kind = placed[0]
+			track.offset = float(placed[1])
+			if placed[0] == Section.CAR:
+				track.lane = tracks.size()
+				tracks.append(track)
+			else:
+				track.lane = TRANSIT_LANE + transit.size()
+				transit.append(track)
+			track.key = "%s:%d:%d:%d" % [street.key, part, direction, track.lane]
+		way_no_cars.append(1 if tracks.is_empty() else 0)
+		if tracks.is_empty():
+			# A transit-only street: its innermost transit lane is its lane.
+			var only: Track = transit.pop_front() if not transit.is_empty() else Track.new()
+			if only.points.is_empty():
+				only.points = path
+				only.way = way
+				only.offset = 0.35 + Section.LANE_M * 0.5
+				only.key = "%s:%d:%d:0" % [street.key, part, direction]
+			only.lane = 0
+			tracks.append(only)
 		way_tracks.append(tracks)
+		way_transit.append(transit)
+
+
+## The way's own lane for `kind` (StreetCrossSection.BUS or TRAM), or null.
+func transit_track(way: int, kind: String) -> Track:
+	if way < 0 or way >= way_transit.size():
+		return null
+	for track in way_transit[way]:
+		if track.kind == kind:
+			return track
+	if way_no_cars[way] == 1 and way_tracks[way][0].kind == kind:
+		return way_tracks[way][0]
+	return null
 
 
 func _lay_tracks(way: int) -> void:
 	var start: float = minf(_mouth(way_from[way], way), way_length[way] * 0.4)
 	var finish: float = way_length[way] - minf(_mouth(way_to[way], way), way_length[way] * 0.4)
-	var highway: bool = way_class[way] == Roads.HIGHWAY
-	for track in way_tracks[way]:
-		var offset: float = (1.5 if highway else 0.35) + (Section.HIGHWAY_LANE_M if highway else Section.LANE_M) * (track.lane + 0.5)
+	for track in way_tracks[way] + way_transit[way]:
+		var offset: float = track.offset
 		var line: PackedVector2Array = _cut(track.points, start, finish)
-		if track.lane > 0 and not way_jogs[way].is_empty():
+		# Car lanes outside the tram's swing round its islands: all of them
+		# where the tram has the middle of the street to itself.
+		var outside: bool = track.lane > 0 or (not way_transit[way].is_empty() and way_transit[way][0].kind == Section.TRAM and way_transit[way][0].offset < track.offset)
+		if outside and track.lane < TRANSIT_LANE and not way_jogs[way].is_empty():
 			track.set_points(_jogged(line, offset, way_jogs[way], start))
 		else:
 			track.set_points(_offset(line, offset))
@@ -630,7 +676,7 @@ func _mouth(node: int, way: int) -> float:
 	for other in node_out[node]:
 		arms += 1
 		if other / 2 != way / 2:
-			reach = maxf(reach, Section.carriageway(way_class[other], way_tracks[other].size()) * 0.5 + 3.0)
+			reach = maxf(reach, Section.carriageway(way_section[other]) * 0.5 + 3.0)
 	return reach if arms > 2 else (4.0 if arms == 2 else 1.0)
 
 

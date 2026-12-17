@@ -224,7 +224,10 @@ func make_plan(line: Dictionary, origin_km: Vector2) -> Plan:
 			# Trams keep to the inner lane but where their street has no
 			# parking lane (in the kerb lane there); buses keep to the kerb
 			# but where they halt at a tram's island.
-			if plan.tram:
+			var own = lanes.transit_track(part.way, "tram" if plan.tram else "bus")
+			if own != null:
+				step.track = own # its own lane (StreetCrossSection), clear of cars
+			elif plan.tram:
 				step.track = tracks[-1] if TransitNetwork.tram_kerb_lane(String(lanes.way_class[part.way]), tracks.size()) else tracks[0]
 			else:
 				step.track = tracks[0] if _halts_at_island(run, part, index == parts.size() - 1, parts[0].from) else tracks[-1]

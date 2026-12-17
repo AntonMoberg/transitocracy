@@ -47,7 +47,7 @@ static func parcel_corridor(points: PackedVector2Array, road_class: String, sect
 
 
 static func _width(road_class: String, section: String) -> float:
-	return width_for(road_class) if section == "" else maxf(width_for(section), width_for(road_class))
+	return width_for(road_class) if section == "" else width_for(section)
 
 
 static func _masks_for_paths(paths: Array[PackedVector2Array], road_class: String, kind: int, section: String = "") -> Array[PackedVector2Array]:
@@ -78,7 +78,7 @@ static func reserve_link(region, link) -> void:
 	var surface_paths: Array[PackedVector2Array] = []
 	if region.terrain != null and not link.terrain_spans.is_empty():
 		surface_paths = RoadTerrain.surface_paths(region, link.points, link.road_class)
-	region.road_reservations.append(_reservation(link.points, link.road_class, link.id, -1, surface_paths, Section.link_section(link) if own else ""))
+	region.road_reservations.append(_reservation(link.points, link.road_class if not own else "Arterial", link.id, -1, surface_paths, Section.link_section(link) if own else ""))
 
 
 ## Clear a generated district's blocks from highway land and set its baseline

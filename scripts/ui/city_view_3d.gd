@@ -810,7 +810,7 @@ func _street_feature(street_batch: Batch, feature: Dictionary) -> void:
 			var lanes: int = feature.get("lanes", 1)
 			var style: int = int(feature.get("style", MapStyle.RoadStyle.HIGHWAY if highway else MapStyle.RoadStyle.ARTERIAL))
 			var base: Color = MapStyle.ROAD_COLORS[clampi(style, 0, MapStyle.ROAD_COLORS.size() - 1)]
-			var half: float = Section.carriageway("Highway" if highway else String(feature.get("road_class", "Local")), lanes) * 0.5
+			var half: float = Section.carriageway(String(feature.section) if feature.has("section") else "Highway" if highway else String(feature.get("road_class", "Local")), lanes) * 0.5
 			# As on the map up close: a curb-coloured edge around the carriageway.
 			var cuts: Array = feature.get("end_normals", [])
 			var breaks: Dictionary = feature.get("breaks", {})
@@ -931,7 +931,7 @@ func _build_main_roads(region) -> Node3D:
 	for link in region.road_links:
 		if link.points.size() < 2 or not reach.intersects(_bounds(link.points)):
 			continue
-		var width: float = Section.carriageway(link.road_class, link.lanes_per_direction) + 2.0 * (0.0 if link.road_class == "Highway" else Section.KERB_M)
+		var width: float = Section.carriageway(Section.link_section(link)) + 2.0 * (0.0 if link.road_class == "Highway" else Section.KERB_M)
 		_ribbon(batch, link.points, width, ROAD_LIFT.get(link.road_class, 0.12), ROAD_COLORS.get(link.road_class, ROAD_COLORS[Roads.COLLECTOR]))
 	_add_mesh(node, batch, "roads")
 	return node
@@ -1209,7 +1209,7 @@ func _add_site(batch: Batch, site: Dictionary, color: Color) -> void:
 			var lane_out: float = site.edge_m - 0.3
 			var box := PackedVector2Array([StopSites.at(site, -half, lane_in), StopSites.at(site, half, lane_in), StopSites.at(site, half, lane_out), StopSites.at(site, -half, lane_out), StopSites.at(site, -half, lane_in)])
 			_ribbon(batch, box, 0.2, 0.145, BUS_BAY, PackedFloat32Array(), false)
-			_shelter(batch, StopSites.at(site, 0.0, site.kerb_m + Section.walk_middle(site.road_class)), along, right, color)
+			_shelter(batch, StopSites.at(site, 0.0, site.kerb_m + Section.walk_middle(site.get("section", site.road_class))), along, right, color)
 
 
 ## A metro station: its entrance at the kerb, or an elevated station.

@@ -52,13 +52,23 @@ const KERB_EDGE_M:=0.8
 static func _markings(additions:Array,f:Dictionary,path:PackedVector2Array,identity:String,backs:Array=[-1.0,-1.0],parking:bool=true,bays:Array=[]) -> void:
 	var local:bool=f.get("local",false) or f.get("road_class","")=="Local"
 	var lanes:int=f.get("lanes",1)
-	if not local:
+	var tram_middle:bool=f.has("section") and not Section.moving(f.section).is_empty() and Section.moving(f.section)[0][0]==Section.TRAM
+	if not local and not tram_middle:
 		additions.append({"identity":identity+":center","kind":"line","layer":"street_details","points":path,"meters":PAINT_M,"slot":-6,"min_ppk":2000.0})
 	var length_m:float=Topology.length(path)*1000.0
-	var edge_m:float=Section.travelway("Local",lanes)*.5
-	var parking_m:float=Section.parking(_road_class(f),lanes) if parking else 0.0
+	var edited:bool=f.has("section")
+	var edge_m:float=Section.travelway(f.section if edited else "Local",lanes)*.5
+	var parking_m:float=Section.parking(_street(f),lanes) if parking else 0.0
+	if edited:
+		_strips(additions,f.section,path,identity)
 	for side in [-1.0,1.0]:
-		for lane in range(1,lanes):
+		if edited:
+			# Lines between the lanes, wherever the section puts them.
+			var placed:Array=Section.layout(f.section).filter(func(strip:Array)->bool:return strip[0] in Section.MOVING)
+			for lane in range(1,placed.size()):
+				var lane_path:=offset_path(path,side*float(placed[lane][1])*.001)
+				additions.append({"identity":identity+":lane:%s:%d" % [side,lane],"kind":"line","layer":"street_details","points":lane_path,"meters":PAINT_M*(2.0 if placed[lane][0]!=placed[lane-1][0] else 1.0),"slot":-7,"min_ppk":2000.0})
+		for lane in range(1,lanes if not edited else 0):
 			var lane_path:=offset_path(path,side*(lane*Section.LANE_M+.35)*.001)
 			additions.append({"identity":identity+":lane:%s:%d" % [side,lane],"kind":"line","layer":"street_details","points":lane_path,"meters":PAINT_M,"slot":-7,"min_ppk":2000.0})
 		if parking_m<=0.0: continue
@@ -97,6 +107,37 @@ static func _markings(additions:Array,f:Dictionary,path:PackedVector2Array,ident
 		for stall in range(1,stalls):
 			var at:float=limits[0]+spacing*float(stall)
 			additions.append({"identity":identity+":stall:%s:%d" % [side,stall],"kind":"block","layer":"street_details","points":_t_mark(path,at*.001,side,edge_m),"color":PAINT_COLOR,"min_ppk":2000.0})
+
+
+## Colours of an edited section's own strips, painted on the street.
+const STRIP_COLORS:={"bus":Color(.74,.30,.25),"tram":Color(.55,.50,.44),"bike":Color(.36,.62,.40),"median":Color(.62,.72,.56)}
+const RAIL_COLOR:=Color(.36,.37,.39)
+const RAIL_GAUGE_M:=1.435
+
+
+## An edited section's bus lanes, tram tracks, bike lanes and planted
+## medians as coloured strips along `path`, both sides (one quad a stretch,
+## so each stays convex), with a tram track's rails.
+static func _strips(additions:Array,section:String,path:PackedVector2Array,identity:String) -> void:
+	for placed in Section.layout(section):
+		var kind:String=placed[0]
+		if not STRIP_COLORS.has(kind): continue
+		if kind==Section.MEDIAN and float(placed[2])<1.0: continue # a painted line, not a planted median
+		for side in ([1.0] if kind==Section.MEDIAN else [-1.0,1.0]):
+			var inner:float=(-float(placed[2]) if kind==Section.MEDIAN else side*float(placed[1]))*.001
+			var outer:float=side*float(placed[2])*.001
+			var near:=offset_path(path,inner)
+			var far:=offset_path(path,outer)
+			for i in range(1,path.size()):
+				additions.append({"identity":"%s:strip:%s:%s:%d"%[identity,kind,side,i],"kind":"block","layer":"street_details","points":PackedVector2Array([near[i-1],near[i],far[i],far[i-1]]),"color":STRIP_COLORS[kind],"min_ppk":700.0})
+			if kind==Section.TRAM:
+				var middle:float=(float(placed[1])+float(placed[2]))*.5
+				for rail in [-1.0,1.0]:
+					var at:float=side*(middle+rail*RAIL_GAUGE_M*.5)
+					var a:=offset_path(path,(at-.09)*.001)
+					var b:=offset_path(path,(at+.09)*.001)
+					for i in range(1,path.size()):
+						additions.append({"identity":"%s:rail:%s:%s:%d"%[identity,side,rail,i],"kind":"block","layer":"street_details","points":PackedVector2Array([a[i-1],a[i],b[i],b[i-1]]),"color":RAIL_COLOR,"min_ppk":1500.0})
 
 
 ## The point `station` km along `path` (carried on straight past its ends),
@@ -224,6 +265,12 @@ static func _road_class(f:Dictionary) -> String:
 	return "Local" if f.get("local",false) else String(f.get("road_class","Arterial"))
 
 
+## What the section helpers measure a feature by: its edited section
+## (StreetCrossSection) where it has one, else its class (with its lanes).
+static func _street(f:Dictionary) -> String:
+	return String(f.get("section",_road_class(f)))
+
+
 ## Segments of the streets already marked, by 50 m cell.
 static func _remember(points:PackedVector2Array,marked:Dictionary) -> void:
 	for index in range(1,points.size()):
@@ -339,9 +386,9 @@ static func prepare(source:Dictionary) -> void:
 	for f in source.features:
 		if f.layer!="roads" or f.kind!="line" or f.get("highway",false) or f.get("separated",false): continue
 		roads.append(f)
-		var half:float=Section.carriageway(_road_class(f),f.get("lanes",1))*.0005
+		var half:float=Section.carriageway(_street(f),f.get("lanes",1))*.0005
 		# The travel lanes alone, between the parking lanes (a stop line spans one side's).
-		var inner:float=Section.travelway(_road_class(f),f.get("lanes",1))*.0005 if Section.parking(_road_class(f),f.get("lanes",1))>0.0 else half
+		var inner:float=Section.travelway(_street(f),f.get("lanes",1))*.0005 if Section.parking(_street(f),f.get("lanes",1))>0.0 else half
 		var kerb:Color=MapStyle.kerb_color(f.get("style",MapStyle.RoadStyle.LOCAL if f.get("local",false) else MapStyle.RoadStyle.ARTERIAL))
 		# Managed collector paths can contain through-junction vertices rather
 		# than separate links. Register their arms alongside endpoint arms.
@@ -556,7 +603,7 @@ static func prepare(source:Dictionary) -> void:
 						var path:=Topology.slice(points,run.x,run.y)
 						var identity:String=f.identity+":%s" % run.x
 						_markings(additions,f,path,identity,[piece_back if run.x<=piece_low+.0005 else -1.0,piece_kerb if run.y>=piece_stop-.0005 else -1.0],entry[1],bays)
-						additions.append({"identity":identity+":walk","kind":"line","layer":"sidewalks","points":path,"meters":Section.carriageway(_road_class(f),f.get("lanes",1))+Section.KERB_M*2.0,"slot":-8,"min_ppk":500.0})
+						additions.append({"identity":identity+":walk","kind":"line","layer":"sidewalks","points":path,"meters":Section.carriageway(_street(f),f.get("lanes",1))+Section.KERB_M*2.0,"slot":-8,"min_ppk":500.0})
 			low=maxf(low,gap.y)
 			low_back=gap_nodes.get(gap,-1.0)
 	for key in nodes:

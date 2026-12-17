@@ -46,4 +46,38 @@ func _run() -> void:
 	await RenderingServer.frame_post_draw
 	root.get_texture().get_image().save_png("user://section_tool_built.png")
 	print("saved section_tool_built")
+	# Then a tram pair in the middle and a bus lane at each kerb, on land
+	# the road takes, seen up close in 3D.
+	tool.strips = [[Section.MEDIAN, 0.35], [Section.TRAM, Section.TRAM_M], [Section.CAR, Section.LANE_M], [Section.BUS, Section.LANE_M], [Section.KERB, Section.KERB_M], [Section.VERGE, 0.8], [Section.SIDEWALK, 2.0]]
+	tool.row_m = 28.0
+	tool._refresh()
+	print("tram and bus: %s" % tool.summary.text)
+	tool.apply()
+	await process_frame
+	while main.road_rebuild_thread != null or main._region_snapshot_busy():
+		await process_frame
+	main.set_3d_view(true)
+	var view = main.city_view
+	view.show_city(city_id, middle, 0.09)
+	view.yaw = (collector.points[-1] - collector.points[0]).angle() + PI * 0.5
+	for frame in range(60):
+		await process_frame
+	await UiFixture.settle_map(self, main.map_view, 60000)
+	# The map republishes its street features; the 3D streets follow.
+	var renderer = main.map_view.chunk_renderer
+	var deadline: int = Time.get_ticks_msec() + 60000
+	while (not renderer.is_settled() or renderer.requested_signature != renderer.signature()) and Time.get_ticks_msec() < deadline:
+		await process_frame
+	while (main.city_view.street_thread != null or not main.city_view.street_key.begins_with("%d:" % renderer.source.get("epoch", -1))) and Time.get_ticks_msec() < deadline:
+		await process_frame
+	for frame in range(120):
+		await process_frame
+	await RenderingServer.frame_post_draw
+	root.get_texture().get_image().save_png("user://section_tool_3d.png")
+	print("saved section_tool_3d")
+	main.set_3d_view(false)
+	for frame in range(120):
+		await process_frame
+	await RenderingServer.frame_post_draw
+	root.get_texture().get_image().save_png("user://section_tool_map.png")
 	quit()

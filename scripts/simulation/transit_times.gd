@@ -41,7 +41,9 @@ static func _time(region, line: Dictionary, surveyed: Dictionary) -> Dictionary:
 	var origin: Vector2 = region.cities[int(line.city_id)].center_km if int(line.city_id) >= 0 else line.path_points[0]
 	var known: Array = surveyed.cities.get(int(line.city_id), [])
 	var lanes = known[2] if not known.is_empty() else null
-	var result := {"drive": 0.0, "still": 0.0, "matched": true}
+	var result := {"drive": 0.0, "still": 0.0, "own": 0.0, "matched": true}
+	var own_kind: String = "tram" if line.mode == TransitNetwork.TRAM else "bus"
+	var own := 0.0 # minutes driving in lanes of its own
 	var rows: Array = []
 	var back := false
 	var clock := Vector2.ZERO # driving, standing still
@@ -68,19 +70,27 @@ static func _time(region, line: Dictionary, surveyed: Dictionary) -> Dictionary:
 					row[stop[1]] = clock + Vector2((at - step.from) / pace, 0.0)
 					clock.y += mode.stop_seconds / 60.0
 			clock.x += (step.to - step.from) / pace
+			if step.way >= 0 and lanes.transit_track(step.way, own_kind) != null:
+				own += (step.to - step.from) / pace
 			if step.way >= 0 and (run.closed or step != steps[-1]):
 				clock.y += Delays.usual_seconds(lanes, step.way) / 60.0
 	rows.append(row)
 	result.drive = total.x + clock.x
 	result.still = total.y + clock.y
+	result.own = own
 	result["rows"] = rows
 	return result
 
 
-## How much longer driving takes in today's traffic.
+## How much longer driving takes in today's traffic. Driving in lanes of its
+## own (bus lanes, tram tracks of a section) is not held up.
 static func crowding(region, line: Dictionary) -> float:
 	var mode: Dictionary = TransitNetwork.MODES[line.mode]
-	return 1.0 + mode.congestion * maxf(0.0, TransitNetwork.road_use(region, int(line.city_id)) - TransitNetwork.CONGESTION_FREE_USE)
+	var shared := 1.0
+	var times: Dictionary = of(region, line) if line.mode != TransitNetwork.METRO and line.has("path_points") and line.path_points.size() >= 2 else {}
+	if float(times.get("drive", 0.0)) > 0.0:
+		shared = clampf(1.0 - float(times.get("own", 0.0)) / float(times.drive), 0.0, 1.0)
+	return 1.0 + mode.congestion * shared * maxf(0.0, TransitNetwork.road_use(region, int(line.city_id)) - TransitNetwork.CONGESTION_FREE_USE)
 
 
 ## Minutes for a whole round, layovers included.

@@ -3614,7 +3614,12 @@ func transit_pick_km() -> float:
 ## The Street section tool's Apply: rebuild a street to section `id` on the
 ## worker (SectionEdits); undone with the region.
 func set_street_section(target: Dictionary, id: String) -> void:
-	if region == null or _region_snapshot_busy() or road_rebuild_thread != null:
+	if region == null:
+		return
+	if _region_snapshot_busy():
+		deferred_region_edits.append(func() -> void: set_street_section(target, id))
+		return
+	if road_rebuild_thread != null:
 		road_status_label.text = "Still building the last change…"
 		return
 	_start_region_edit({"kind": "street_section", "target": target.duplicate(), "section": id})

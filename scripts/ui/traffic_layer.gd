@@ -1118,7 +1118,7 @@ func _route_to(target: int) -> PackedInt32Array:
 				step = came[step]
 			return route
 		for before in lanes.node_in[lanes.way_from[way]]:
-			if came.has(before) or before / 2 == way / 2 or lanes.way_tracks[before].is_empty():
+			if came.has(before) or before / 2 == way / 2 or lanes.way_tracks[before].is_empty() or lanes.way_no_cars[before] == 1:
 				continue
 			came[before] = way
 			queue.append(before)

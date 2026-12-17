@@ -237,6 +237,11 @@ static func layout(street: String, lanes: int = 1) -> Array:
 	return result
 
 
+## The lanes vehicles drive in, from the centre out: [[kind, middle m], ...].
+static func moving(street: String, lanes: int = 1) -> Array:
+	return of(street, lanes).moving
+
+
 ## Middle of the first strip of `kind` from the centre, in metres, or -1.
 static func strip_middle(street: String, kind: String, lanes: int = 1) -> float:
 	for placed in layout(street, lanes):
@@ -313,8 +318,11 @@ static func _preset(road_class: String, lanes: int) -> Dictionary:
 		strips.append([RESERVE, widening_m])
 	var travel: float = lanes * 2.0 * lane_m + (3.0 if highway else .7)
 	var row: float = ROW_KM.get(road_class, ROW_KM["Local"])
+	var moving: Array = []
+	for lane in range(lanes):
+		moving.append([CAR, (1.5 if highway else 0.35) + lane_m * (lane + 0.5)])
 	return {
-		"id": preset_id(road_class, lanes), "row_km": row, "row_m": row * 1000.0, "strips": strips, "car_lanes": lanes,
+		"id": preset_id(road_class, lanes), "row_km": row, "row_m": row * 1000.0, "strips": strips, "car_lanes": lanes, "moving": moving,
 		"carriageway": travel + 2.0 * parking_m, "travelway": travel, "parking": parking_m,
 		"verge": verge_m, "sidewalk": walk_m, "roadside": verge_m + walk_m, "walk_middle": verge_m + walk_m * 0.5,
 		"widening": widening_m, "front": 0.0 if highway else widening_m,
@@ -366,9 +374,12 @@ static func _derive(id: String, strips: Array, row: float) -> Dictionary:
 	var cars := 0
 	var used := 0.0
 	var kerbed := false
+	var moving: Array = []
 	for strip in strips:
 		var kind: String = strip[0]
 		var width: float = float(strip[1])
+		if kind in MOVING:
+			moving.append([kind, used + width * 0.5])
 		used += width
 		if kind == CAR:
 			cars += 1
@@ -390,7 +401,7 @@ static func _derive(id: String, strips: Array, row: float) -> Dictionary:
 	# and the walk.
 	var roadside_m: float = verge_m + bike_out + walk_m
 	return {
-		"id": id, "row_km": row * 0.001, "row_m": row, "strips": strips, "car_lanes": cars,
+		"id": id, "row_km": row * 0.001, "row_m": row, "strips": strips, "car_lanes": cars, "moving": moving,
 		"carriageway": carriage * 2.0, "travelway": travel * 2.0, "parking": parking_m,
 		"verge": verge_m, "sidewalk": walk_m, "roadside": roadside_m, "walk_middle": roadside_m - walk_m * 0.5,
 		"widening": widening_m, "front": widening_m + maxf(0.0, row * 0.5 - used),

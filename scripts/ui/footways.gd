@@ -43,9 +43,11 @@ static func build(lanes, built: Dictionary, cell_m: float, districts: PackedInt3
 	for way in range(lanes.way_from.size()):
 		if lanes.way_class[way] == Roads.HIGHWAY:
 			continue
+		var section: String = lanes.way_section[way]
+		if Section.sidewalk(section) <= 0.0:
+			continue # no walk along it (a transit way)
 		var tracks: Array = lanes.way_tracks[way]
-		var lane_m: float = 0.35 + Section.LANE_M * (tracks.size() - 0.5)
-		var out: float = Section.carriageway(lanes.way_class[way], tracks.size()) * 0.5 + Section.walk_middle(lanes.way_class[way]) - lane_m
+		var out: float = Section.carriageway(section) * 0.5 + Section.walk_middle(section) - tracks[-1].offset
 		paths[way] = lanes._offset(tracks[-1].points, out)
 		ends[way] = [-1, -1]
 	for node in range(lanes.node_points.size()):

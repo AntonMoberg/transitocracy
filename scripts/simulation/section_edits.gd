@@ -24,6 +24,10 @@ const TRAM_PER_KM := 2600000.0
 ## (a tram every two minutes).
 const BUS_LANE_RIDERS_HR := 4000.0
 const TRAM_RIDERS_HR := 6000.0
+## A street widened past its right of way takes land by the rules for an
+## arterial (RoadLand): one block depth beside it is rebuilt and the
+## streets crossing it are kept.
+const LAND_CLASS := "Arterial"
 
 
 ## What the editor shows of a target: {ok, name, road_class, section (id),
@@ -124,8 +128,9 @@ static func preview(region, target: Dictionary, after: String) -> Dictionary:
 		if not target.has("link_id"):
 			result.reason = "The district's right of way is %.1f m; zone the district wider to widen its streets past it." % Section.row_m(before)
 			return result
-		var land: Dictionary = RoadLand.preview(region, info.points, info.road_class, [], after)
-		var held: Dictionary = RoadLand.preview(region, info.points, info.road_class, [], before)
+		# Land is taken as for an arterial: streets crossing it are kept.
+		var land: Dictionary = RoadLand.preview(region, info.points, LAND_CLASS, [], after)
+		var held: Dictionary = RoadLand.preview(region, info.points, LAND_CLASS, [], before)
 		land["cost"] = maxi(0, int(land.cost) - int(held.cost))
 		result.land = land
 		result.cost += int(land.cost)
@@ -150,7 +155,7 @@ static func apply(region, target: Dictionary, after: String) -> Dictionary:
 		link.lanes_per_direction = Section.car_lanes(after)
 		if not checked.land.is_empty():
 			RoadLand.release_link(region, link.id)
-			RoadLand.apply(region, link.points, link.road_class, -1, checked.land, after, link.id)
+			RoadLand.apply(region, link.points, LAND_CLASS, -1, checked.land, after, link.id)
 		region.road_geometry_revision += 1
 	else:
 		var neighborhood = region.neighborhoods[int(target.neighborhood_id)]
