@@ -1162,8 +1162,9 @@ func _offset_path(path: PackedVector2Array, offset_m: float) -> PackedVector2Arr
 
 ## A bus or tram stop where it meets the street (StopSites): a sidewalk
 ## bulb across the parking lane, a refuge island beside the tram's lane with
-## a crossing to the kerb (the street widened for it where it has no parking
-## lane), or a painted box at the kerb; each with a shelter in the line colour.
+## a crossing to the kerb, a street stop (where a drive is in the way: the
+## parking lane cleared and painted, a pole at the kerb), or a painted box at
+## the kerb; each with a shelter (or pole) in the line colour.
 func _add_site(batch: Batch, site: Dictionary, color: Color) -> void:
 	var along: Vector2 = site.along
 	var right: Vector2 = site.right
@@ -1190,6 +1191,18 @@ func _add_site(batch: Batch, site: Dictionary, color: Color) -> void:
 			while stripe < kerb - 0.3:
 				_ribbon(batch, PackedVector2Array([StopSites.at(site, -half + 0.5, stripe), StopSites.at(site, -half + 3.5, stripe)]), 0.5, 0.145, StreetDetail.PAINT_COLOR, PackedFloat32Array(), false)
 				stripe += 1.0
+		StopSites.STREET:
+			# A drive is in the way of a bulb: the parking lane is cleared
+			# along the stop, its kerb red and a box painted where riders
+			# step off, with a pole at the kerb in place of a shelter.
+			var kerb: float = site.kerb_m
+			var lane_in: float = kerb - float(site.parking_m) + 0.3
+			var box := PackedVector2Array([StopSites.at(site, -half, lane_in), StopSites.at(site, half, lane_in), StopSites.at(site, half, kerb - 0.2), StopSites.at(site, -half, kerb - 0.2), StopSites.at(site, -half, lane_in)])
+			_ribbon(batch, box, 0.2, 0.145, BUS_BAY, PackedFloat32Array(), false)
+			_ribbon(batch, PackedVector2Array([StopSites.at(site, -half - 1.0, kerb - 0.1), StopSites.at(site, half + 1.0, kerb - 0.1)]), 0.25, 0.15, StreetDetail.NO_PARKING_COLOR, PackedFloat32Array(), false)
+			var pole: Vector2 = StopSites.at(site, half - 0.5, kerb + 0.5)
+			_box(batch, pole, along, 0.12, 0.12, 0.0, 2.9, Color("6d7478"))
+			_box(batch, pole, along, 0.06, 0.7, 2.2, 2.9, color)
 		_:
 			# The bus halts in the kerb lane: a box painted there.
 			var lane_in: float = site.edge_m - Section.LANE_M + 0.3

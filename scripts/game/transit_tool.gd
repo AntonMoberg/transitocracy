@@ -339,7 +339,7 @@ func _placeable(side: Array) -> Dictionary:
 		plan_error = "Place %s on a street in a city." % _stop_word(true)
 		return {}
 	# Shift: exactly where clicked (fit_stop still keeps it off junctions).
-	var fitted: Dictionary = fit_stop(host.region, mode, snapped) if _free() else line_up(host.region, mode, snapped)
+	var fitted: Dictionary = fit_stop(host.region, mode, snapped, false) if _free() else line_up(host.region, mode, snapped)
 	if fitted.is_empty():
 		plan_error = platform_fit(host.region, mode, snapped)
 		return {}
@@ -409,16 +409,31 @@ static func platform_fit(region, stop_mode: String, snapped: Dictionary) -> Stri
 ## A snapped stop moved along its street, as little as it takes, to where
 ## its platform fits clear of junctions (platform_fit), on the same side; {}
 ## if there is no such place within SLIDE_M.
-static func fit_stop(region, stop_mode: String, snapped: Dictionary) -> Dictionary:
+static func fit_stop(region, stop_mode: String, snapped: Dictionary, avoid_drives: bool = true) -> Dictionary:
 	if platform_fit(region, stop_mode, snapped).is_empty():
+		if avoid_drives and StopSites.street_stop(region, stop_mode, snapped):
+			# A bulb would cover a drive: a spot near by where it does not,
+			# else a street stop here.
+			var clear: Dictionary = _slide(region, stop_mode, snapped, true)
+			return clear if not clear.is_empty() else snapped
 		return snapped
+	var fitted: Dictionary = _slide(region, stop_mode, snapped, avoid_drives)
+	if fitted.is_empty() and avoid_drives:
+		fitted = _slide(region, stop_mode, snapped, false)
+	return fitted
+
+
+## The nearest spot along the street (within SLIDE_M) where a stop's platform
+## fits clear of junctions, and with `clear_of_drives` of drives and lots'
+## entrances too; {} if none.
+static func _slide(region, stop_mode: String, snapped: Dictionary, clear_of_drives: bool) -> Dictionary:
 	var heading := Vector2.from_angle(float(snapped.get("heading", 0.0)))
 	var side := Vector2(-heading.y, heading.x) * float(snapped.get("side", 1))
 	var step := 2.0
 	while step <= SLIDE_M:
 		for sign in [1.0, -1.0]:
 			var moved: Dictionary = TransitNetwork.snap_stop(region, snapped.point + (heading * sign * step + side * 4.0) * 0.001, int(snapped.city_id), stop_mode)
-			if not moved.is_empty() and TransitNetwork.travel_vector(moved).dot(TransitNetwork.travel_vector(snapped)) > 0.0 and String(moved.road_class) == String(snapped.road_class) and moved.point.distance_to(snapped.point) < (step + 3.0) * 0.001 and platform_fit(region, stop_mode, moved).is_empty():
+			if not moved.is_empty() and TransitNetwork.travel_vector(moved).dot(TransitNetwork.travel_vector(snapped)) > 0.0 and String(moved.road_class) == String(snapped.road_class) and moved.point.distance_to(snapped.point) < (step + 3.0) * 0.001 and platform_fit(region, stop_mode, moved).is_empty() and not (clear_of_drives and StopSites.street_stop(region, stop_mode, moved)):
 				return moved
 		step += 2.0
 	return {}
@@ -446,6 +461,8 @@ static func _kind_word(kind: String) -> String:
 	match kind:
 		StopSites.BULB: return "platform bulb"
 		StopSites.ISLAND: return "island platform"
+		StopSites.STREET: return "street stop (a drive is in the way of a bulb; parking cleared)"
+		StopSites.KERB: return "kerbside stop"
 	return "stop"
 
 
@@ -1021,7 +1038,7 @@ func _refresh_stop_box() -> void:
 		if site.has("shared"):
 			built += ", on the platform of %s" % TransitNetwork.find_stop(host.region, int(site.shared)).get("name", "a tram stop")
 		elif not site.is_empty():
-			built += ", " + _kind_word(String(site.kind)).replace("stop", "kerbside stop")
+			built += ", " + _kind_word(String(site.kind))
 	stop_label.text = "%s (%s)\n%s" % [stop.name, built, "Served by " + ", ".join(names) if not names.is_empty() else "No line stops here yet"]
 	remove_stop_button.disabled = not serving.is_empty()
 	remove_stop_button.tooltip_text = "Remove the lines that stop here first" if not serving.is_empty() else "Remove this stop"

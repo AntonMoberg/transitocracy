@@ -9,6 +9,7 @@ extends SceneTree
 
 const UiFixture = preload("res://tests/ui_fixture.gd")
 const LineSmoke = preload("res://tests/transit_line_smoke.gd")
+const StopSites = preload("res://scripts/simulation/stop_sites.gd")
 const TransitNetwork = preload("res://scripts/simulation/transit_network.gd")
 const TransitTool = preload("res://scripts/game/transit_tool.gd")
 
@@ -57,6 +58,13 @@ func _run() -> void:
 			local_trams = _add(region, TransitNetwork.TRAM, [edge.path[0].lerp(edge.path[-1], 0.3), edge.path[0].lerp(edge.path[-1], 0.75)], city_id)
 			if local_trams.size() == 2:
 				break
+	# A bus stop in front of a drive (placed with Shift): a street stop.
+	var street_stops: Array = []
+	for entrance in StopSites.entrances(region, city_id):
+		var in_front: Dictionary = TransitNetwork.snap_stop(region, Vector2(entrance[0]) + Vector2(entrance[1]) * 0.004, city_id, TransitNetwork.BUS)
+		if not in_front.is_empty() and TransitTool.platform_fit(region, TransitNetwork.BUS, in_front).is_empty() and StopSites.street_stop(region, TransitNetwork.BUS, in_front) and in_front.point.distance_to(region.cities[city_id].center_km) < 1.2:
+			street_stops.append(int(TransitNetwork.add_stop(region, TransitNetwork.BUS, in_front).id))
+			break
 	var kerb_trams: Array = []
 	if kerb_lane != null:
 		kerb_trams = _add(region, TransitNetwork.TRAM, [kerb_lane.points[0].lerp(kerb_lane.points[-1], 0.3), kerb_lane.points[0].lerp(kerb_lane.points[-1], 0.75)], city_id)
@@ -66,6 +74,8 @@ func _run() -> void:
 	var shots: Array = [["bus_bulb", buses[1]], ["tram_bulb", trams[0]]]
 	if not kerb_trams.is_empty():
 		shots.append(["tram_kerb", kerb_trams[0]])
+	if not street_stops.is_empty():
+		shots.append(["street_stop", street_stops[0]])
 	if not local_trams.is_empty():
 		shots.append(["tram_local", local_trams[0]])
 	if island >= 0 and island < trams.size():

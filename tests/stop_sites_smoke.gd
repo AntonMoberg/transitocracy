@@ -162,6 +162,46 @@ func _run() -> void:
 					_check(not lanes_used.is_empty() and lanes_used.all(func(lane: int) -> bool: return lane == 0), "the bus halts at the island in the tram's lane, both ways (lanes %s)" % [lanes_used])
 					traffic.free()
 
+	# A drive or lot entrance where a bulb would go: placing slides the stop
+	# clear of it where it can, else it is a street stop: nothing built, the
+	# parking cleared along it.
+	var drives: Array = StopSites.entrances(region, city_id)
+	_check(not drives.is_empty(), "the town's drives and lot entrances are known (%d)" % drives.size())
+	var tried_drives := 0
+	var street_seen := false
+	var slid_seen := false
+	for entrance in drives:
+		if tried_drives >= 40:
+			break
+		# Clicked just in front of the drive's mouth, on its side.
+		var click: Vector2 = Vector2(entrance[0]) + Vector2(entrance[1]) * 0.004
+		var in_front: Dictionary = TransitNetwork.snap_stop(region, click, city_id, TransitNetwork.BUS)
+		if in_front.is_empty() or not TransitTool.platform_fit(region, TransitNetwork.BUS, in_front).is_empty():
+			continue
+		if not StopSites.street_stop(region, TransitNetwork.BUS, in_front):
+			continue
+		tried_drives += 1
+		var placed_at: Dictionary = TransitTool.fit_stop(region, TransitNetwork.BUS, in_front)
+		_check(not placed_at.is_empty(), "a stop in front of a drive is placed")
+		if placed_at.is_empty():
+			continue
+		if placed_at.point.distance_to(in_front.point) > 0.0005:
+			slid_seen = true
+			_check(not StopSites.street_stop(region, TransitNetwork.BUS, placed_at) and placed_at.point.distance_to(in_front.point) <= (TransitTool.SLIDE_M + 3.0) * 0.001, "it slides along the street clear of the drive")
+		elif not street_seen:
+			street_seen = true
+			var street_stop: Dictionary = TransitNetwork.add_stop(region, TransitNetwork.BUS, placed_at)
+			var street_site: Dictionary = {}
+			for one in StopSites.for_city(region, city_id):
+				if int(one.stop_id) == int(street_stop.id):
+					street_site = one
+			_check(String(street_site.get("kind", "")) == StopSites.STREET, "with no clear spot near, it is a street stop")
+			_check(StopSites.platform(street_site).is_empty() and not StopSites.kerb_zone(street_site).is_empty(), "a street stop builds nothing and clears the parking along it")
+			TransitNetwork.remove_stop(region, int(street_stop.id))
+		_check(TransitTool.fit_stop(region, TransitNetwork.BUS, in_front, false).point == in_front.point, "Shift keeps it in front of the drive")
+	_check(tried_drives > 0, "some click lands in front of a drive")
+	print("drives tried %d: slid clear %s, street stop %s" % [tried_drives, slid_seen, street_seen])
+
 	# Parking gives way where a bulb or island takes the parking lane.
 	var zones: Array = ParkedCars._stops(region, city_id)
 	var expected := 0
@@ -193,8 +233,9 @@ func _run() -> void:
 		_check(not fitted.is_empty() and fitted.point.distance_to(placed.point) < 0.0001, "a stop placed across from another mirrors it (%.1f m apart)" % (fitted.point.distance_to(placed.point) * 1000.0 if not fitted.is_empty() else -1.0))
 		_check(not fitted.is_empty() and TransitNetwork.travel_vector(fitted).dot(TransitNetwork.travel_vector(placed)) < -0.9, "and serves the other direction")
 		var staggered: Dictionary = TransitNetwork.snap_stop(region, placed.point + heading * 0.015 + across * 0.004, city_id, TransitNetwork.BUS)
-		# (Where it must slide off a junction, both slide to the same spot.)
-		if not staggered.is_empty() and TransitTool.platform_fit(region, TransitNetwork.BUS, staggered).is_empty():
+		# (Where it must slide off a junction or a drive, both slide to the
+		# same spot.)
+		if not staggered.is_empty() and TransitTool.platform_fit(region, TransitNetwork.BUS, staggered).is_empty() and not StopSites.street_stop(region, TransitNetwork.BUS, staggered):
 			var kept: Dictionary = TransitTool.line_up(region, TransitNetwork.BUS, staggered)
 			_check(kept.is_empty() or kept.point.distance_to(placed.point) > 0.001, "15 m along it is not pulled opposite (%.1f m)" % (kept.point.distance_to(placed.point) * 1000.0 if not kept.is_empty() else -1.0))
 		mirrored += 1

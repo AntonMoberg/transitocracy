@@ -30,6 +30,15 @@ const Streets = preload("res://scripts/simulation/transit_streets.gd")
 const BULB := "bulb"
 const ISLAND := "island"
 const KERB := "kerb"
+## Where a bulb would cover a driveway or a lot's entrance: nothing is built;
+## the parking is cleared along the stop and riders board from the kerb
+## across it (a bus or tram halts in its lane beside it).
+const STREET := "street"
+const Driveways = preload("res://scripts/ui/driveways.gd")
+const ParkingLots = preload("res://scripts/ui/parking_lots.gd")
+## A lot's entrance keeps this much kerb clear either side of its middle (m);
+## a drive says its own.
+const LOT_ENTRANCE_CLEAR_M := 4.0
 ## Platform length, by mode: as long as the vehicle (TransitFleet's
 ## TRAM_LENGTH and BUS_LENGTH).
 const PLATFORM_M := {"Bus": 12.0, "Tram": 30.0}
@@ -106,9 +115,68 @@ static func for_city(region, city_id: int) -> Array:
 		var lanes: int = lanes_at(region, stop.point, road_class)
 		var side: int = int(stop.get("side", 1))
 		for sign in ([side, -side] if twice.has(int(stop.id)) else [side]):
-			result.append(site(stop, lanes, sign))
+			var one: Dictionary = site(stop, lanes, sign)
+			if String(one.kind) == BULB and _covers_entrance(one, entrances(region, city_id)):
+				one.kind = STREET
+			result.append(one)
 	_share(result)
 	return result
+
+
+## Where drives and lots' entrances meet the city's streets: [mouth (km, at
+## the block's edge), out (unit, towards the street), clear (m, half the
+## kerb kept clear)] each; read once until the city's buildings change.
+static func entrances(region, city_id: int) -> Array:
+	var key_parts: Array = [region.road_geometry_revision, city_id]
+	for id in region.cities[city_id]["neighborhood_ids"]:
+		var neighborhood = region.neighborhoods[id]
+		key_parts.append([neighborhood.buildings.size(), neighborhood.building_model_version, neighborhood.development_plan.completed_phase if neighborhood.development_plan != null else -1])
+	var key: int = hash(key_parts)
+	var cache: Dictionary = region.get_meta("stop_entrances") if region.has_meta("stop_entrances") else {}
+	if cache.get(city_id, {}).get("key", 0) == key:
+		return cache[city_id].entrances
+	var found: Array = []
+	for id in region.cities[city_id]["neighborhood_ids"]:
+		var neighborhood = region.neighborhoods[id]
+		if neighborhood.street_layout == null:
+			continue
+		for parking in ParkingLots.for_neighborhood(neighborhood):
+			for entrance in parking.entrances:
+				found.append([entrance.at, entrance.out, LOT_ENTRANCE_CLEAR_M])
+		for drive in Driveways.for_neighborhood(neighborhood):
+			found.append([drive.entrance.at, drive.entrance.out, float(drive.entrance.clear)])
+	cache[city_id] = {"key": key, "entrances": found}
+	region.set_meta("stop_entrances", cache)
+	return found
+
+
+## Whether a bulb at `site` would cover one of `entrances` on its side: a
+## mouth just behind its kerb, facing the street, within the bulb's length.
+static func _covers_entrance(site: Dictionary, entrances: Array) -> bool:
+	var reach: float = float(site.half_m) + BULB_TAPER_M
+	for entrance in entrances:
+		var away: Vector2 = (Vector2(entrance[0]) - Vector2(site.point)) * 1000.0
+		var out_m: float = away.dot(site.right)
+		if out_m < float(site.kerb_m) - 1.0 or out_m > float(site.kerb_m) + 12.0:
+			continue
+		if Vector2(entrance[1]).dot(-Vector2(site.right)) < 0.7:
+			continue
+		if absf(away.dot(site.along)) < reach + float(entrance[2]):
+			return true
+	return false
+
+
+## Whether a new stop at `snapped` would be a street stop for a driveway or
+## lot entrance (on its side; a stop served both ways is checked when built).
+static func street_stop(region, mode: String, snapped: Dictionary) -> bool:
+	if not PLATFORM_M.has(mode) or snapped.is_empty():
+		return false
+	var road_class: String = String(snapped.get("road_class", Roads.LOCAL))
+	var probe: Dictionary = snapped.duplicate()
+	probe.id = -1
+	probe.mode = mode
+	var one: Dictionary = site(probe, lanes_at(region, snapped.point, road_class), int(snapped.get("side", 1)))
+	return String(one.kind) == BULB and _covers_entrance(one, entrances(region, int(snapped.city_id)))
 
 
 ## Bus sites beside a tram site on the same side take on its platform.
@@ -188,6 +256,8 @@ static func kerb_zone(site: Dictionary) -> Array:
 			half = site.half_m + BULB_TAPER_M
 		ISLAND:
 			half = site.half_m + NOSE_M + LANE_TAPER_M
+		STREET:
+			half = site.half_m + 1.0
 		_:
 			return []
 	return [at(site, 0.0, site.kerb_m), -Vector2(site.right), half, float(site.parking_m) + 1.0]
