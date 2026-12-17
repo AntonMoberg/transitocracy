@@ -19,7 +19,7 @@ extends RefCounted
 ##
 ## Each mode has its own right of way:
 ## - Bus runs along any street (local ones included) and slows in road congestion.
-## - Tram runs on arterials and collectors, laying tracks where no tram runs yet;
+## - Tram runs on any street (local ones too), laying tracks where no tram runs yet;
 ##   it shares the street with cars, so congestion slows it a little.
 ## - Metro runs straight between stations, in tunnel or on a viaduct per leg; it
 ##   ignores traffic and may continue into neighboring cities.
@@ -79,8 +79,8 @@ const CROSSOVER_STEPS = 8
 const REVERSAL_RAD = deg_to_rad(150.0)
 
 
-## Snap clicked points to the nearest street of one city (local streets included
-## for buses; arterials and collectors for trams) and route the line along
+## Snap clicked points to the nearest street of one city (local streets
+## included) and route the line along
 ## streets between them; metro runs straight between stations and may cross into
 ## neighboring cities. segments gives each metro leg's construction (leg i runs
 ## from stop i to stop i + 1; missing entries are tunnels). Returns
@@ -106,7 +106,7 @@ static func plan_line(region, mode: String, points: Array, loop: bool = false, h
 			return {"ok": false, "reason": "A %s line stays within one city; metro can cross city limits." % mode.to_lower()}
 		var stop: Dictionary = Streets.snap(Streets.graph(region, stop_city, _street_kind(mode)), point)
 		if stop.is_empty():
-			return {"ok": false, "reason": "Tram stops must be on an arterial or collector." if mode == TRAM else "Stops must be on a street in a city."}
+			return {"ok": false, "reason": "Stops must be on a street in a city."}
 		if not stop_ids.is_empty():
 			# Placed stops: two across the street from each other share a
 			# point, so only the same stop twice is refused.
@@ -138,7 +138,7 @@ static func plan_line(region, mode: String, points: Array, loop: bool = false, h
 		else:
 			piece = Streets.route(street_graph, stops[leg], stops[to_index], true)
 		if piece.is_empty():
-			return {"ok": false, "reason": "No %s connects stops %d and %d." % ["arterial or collector" if mode == TRAM else "street", leg + 1, to_index + 1]}
+			return {"ok": false, "reason": "No street connects stops %d and %d." % [leg + 1, to_index + 1]}
 		for index in range(1, piece.points.size()):
 			path_points.append(piece.points[index])
 		turnbacks.append_array(piece.get("turnbacks", []))
@@ -195,8 +195,8 @@ static func ghost_leg(region, mode: String, from_point: Vector2, to_point: Vecto
 	return rounded_path(piece.points, mode)
 
 
-static func _street_kind(mode: String) -> String:
-	return Streets.MAIN if mode == TRAM else Streets.ALL
+static func _street_kind(_mode: String) -> String:
+	return Streets.ALL # buses and trams alike run on any street
 
 
 ## Where a stop placed at this point would go: {point, city_id} or {}.

@@ -30,13 +30,30 @@ func _run() -> void:
 		quit(1)
 		return
 	_check(absf(float(tram.line.track_km) - float(tram.line.length_km)) < 0.05 * float(tram.line.length_km), "a first tram lays track along its whole length (%.2f of %.2f km)" % [tram.line.track_km, tram.line.length_km])
-	var main_graph: Dictionary = TransitStreets.graph(region, city_id, TransitStreets.MAIN)
+	# Trams run on local streets too, as collectors do: a stop there is a
+	# bulb, and a line along local streets lays its track there.
 	var all_graph: Dictionary = TransitStreets.graph(region, city_id)
-	_check(main_graph.edges.size() < all_graph.edges.size(), "tram streets leave out local streets (%d of %d)" % [main_graph.edges.size(), all_graph.edges.size()])
-	for edge in main_graph.edges:
-		if edge["class"] == "Local":
-			_check(false, "a local street is in the tram graph")
+	var local_a := Vector2.INF
+	var local_b := Vector2.INF
+	for edge in all_graph.edges:
+		if edge["class"] == "Local" and float(edge.length) > 0.12:
+			var local_path: PackedVector2Array = edge.path
+			local_a = local_path[0].lerp(local_path[-1], 0.3)
+			local_b = local_path[0].lerp(local_path[-1], 0.75)
 			break
+	_check(local_a != Vector2.INF, "the town has a local street long enough for two stops")
+	if local_a != Vector2.INF:
+		var local_stop: Dictionary = TransitNetwork.snap_stop(region, local_a, city_id, TransitNetwork.TRAM)
+		_check(not local_stop.is_empty() and String(local_stop.road_class) == "Local", "a tram stop snaps to a local street")
+		# Placed as the line tool places them.
+		var placed: Array = []
+		for at in [local_a, local_b]:
+			placed.append(TransitNetwork.add_stop(region, TransitNetwork.TRAM, TransitNetwork.snap_stop(region, at, city_id, TransitNetwork.TRAM)))
+		var local_tram: Dictionary = TransitNetwork.plan_line(region, TransitNetwork.TRAM, placed.map(func(stop: Dictionary) -> Vector2: return stop.point), false, 6.0, [], placed.map(func(stop: Dictionary) -> int: return int(stop.id)))
+		for stop in placed:
+			TransitNetwork.remove_stop(region, int(stop.id))
+		_check(local_tram.ok and float(local_tram.line.track_km) > 0.0, "a tram line runs along a local street, laying track (%s)" % local_tram.get("reason", ""))
+		_check(TransitTool.StopSites.kind_for("Tram", "Local", 1) == TransitTool.StopSites.BULB, "its stops there are bulbs taking the parking")
 	var first_tram: Dictionary = TransitNetwork.add_line(region, tram.line, 0)
 	var again: Dictionary = TransitNetwork.plan_line(region, TransitNetwork.TRAM, points)
 	_check(again.ok and float(again.line.track_km) < 0.1 * float(again.line.length_km), "a second tram on the same streets reuses the track (%.2f km new)" % float(again.line.get("track_km", -1.0)))

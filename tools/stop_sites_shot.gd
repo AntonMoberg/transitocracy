@@ -49,6 +49,14 @@ func _run() -> void:
 	# Clicked a few metres off each tram stop, they go onto its platform.
 	var sharing: Array = _add(region, TransitNetwork.BUS, tram_points.map(func(point: Vector2) -> Vector2: return point + Vector2(0.008, 0.003)), city_id)
 	print("bus stops on tram platforms: %d of %d" % [sharing.filter(func(id: int) -> bool: return trams.any(func(tram: int) -> bool: return TransitNetwork.find_stop(region, tram).point.distance_to(TransitNetwork.find_stop(region, id).point) < 0.0005)).size(), sharing.size()])
+	# A tram along a local street: its stop is a bulb taking the parking.
+	var local_trams: Array = []
+	var all_graph: Dictionary = TransitNetwork.Streets.graph(region, city_id)
+	for edge in all_graph.edges:
+		if edge["class"] == "Local" and float(edge.length) > 0.15 and edge.path[0].distance_to(region.cities[city_id].center_km) < 1.0:
+			local_trams = _add(region, TransitNetwork.TRAM, [edge.path[0].lerp(edge.path[-1], 0.3), edge.path[0].lerp(edge.path[-1], 0.75)], city_id)
+			if local_trams.size() == 2:
+				break
 	var kerb_trams: Array = []
 	if kerb_lane != null:
 		kerb_trams = _add(region, TransitNetwork.TRAM, [kerb_lane.points[0].lerp(kerb_lane.points[-1], 0.3), kerb_lane.points[0].lerp(kerb_lane.points[-1], 0.75)], city_id)
@@ -58,6 +66,8 @@ func _run() -> void:
 	var shots: Array = [["bus_bulb", buses[1]], ["tram_bulb", trams[0]]]
 	if not kerb_trams.is_empty():
 		shots.append(["tram_kerb", kerb_trams[0]])
+	if not local_trams.is_empty():
+		shots.append(["tram_local", local_trams[0]])
 	if island >= 0 and island < trams.size():
 		shots.append(["tram_island", trams[island]])
 	for shot in shots:

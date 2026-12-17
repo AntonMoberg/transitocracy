@@ -14,7 +14,8 @@ const MERGE_KM = 0.0015 # junctions closer than this are the same place
 ## Buses prefer through streets a little, so lines don't zig-zag through blocks
 ## unless a stop asks for it.
 const CLASS_FACTOR = {Roads.LOCAL: 1.15}
-## Graph kinds: every street (buses) or arterials and collectors only (tram tracks).
+## Graph kinds: every street (what buses and trams run on), or arterials and
+## collectors only (to find main roads).
 const ALL = "all"
 const MAIN = "main"
 ## Turning back at a stop: how far past it the vehicle runs before reversing

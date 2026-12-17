@@ -2,9 +2,8 @@ extends VBoxContainer
 ## The Transit drawer, in two steps like a real network: place stops, then
 ## connect them into lines.
 ##
-## Place stops: click a street to put a stop there (bus stops on any street, tram
-## stops on arterials and collectors, metro stations anywhere, underground or
-## elevated). Clicking an existing stop selects it, to rename or remove it.
+## Place stops: click a street to put a stop there (bus and tram stops on any
+## street, metro stations anywhere, underground or elevated). Clicking an existing stop selects it, to rename or remove it.
 ## Stops go on the side of the street clicked; the far side can have its own.
 ## New line: click stops of the chosen mode in order (all of them show as
 ## circles, and the pointer snaps to the nearest), or a street away from them
@@ -98,7 +97,7 @@ var lines_box: VBoxContainer
 
 const MODE_TIPS = {
 	TransitNetwork.BUS: "Bus: cheap, stops on any street; slows in traffic",
-	TransitNetwork.TRAM: "Tram: more seats and speed; lays tracks on arterials and collectors",
+	TransitNetwork.TRAM: "Tram: more seats and speed; lays tracks in the street",
 	TransitNetwork.METRO: "Metro: fast and unaffected by traffic; tunnels or viaducts, may cross into neighboring cities",
 }
 
@@ -337,7 +336,7 @@ func _click_stops(world: Vector2) -> void:
 func _placeable(side: Array) -> Dictionary:
 	var snapped: Dictionary = side[0]
 	if snapped.is_empty():
-		plan_error = "Place %s on %s in a city." % [_stop_word(true), "an arterial or collector" if mode == TransitNetwork.TRAM else "a street"]
+		plan_error = "Place %s on a street in a city." % _stop_word(true)
 		return {}
 	# Shift: exactly where clicked (fit_stop still keeps it off junctions).
 	var fitted: Dictionary = fit_stop(host.region, mode, snapped) if _free() else line_up(host.region, mode, snapped)
@@ -985,12 +984,12 @@ func _refresh_controls() -> void:
 	if not plan_error.is_empty():
 		hint_label.text = plan_error
 	elif task == STOPS:
-		hint_label.text = "Click %s to place %s ($%s each)%s; click a stop to select it. %d placed." % ["an arterial or collector" if mode == TransitNetwork.TRAM else "a street", _stop_word(true), _count(TransitNetwork.stop_cost(mode, construction)), "" if mode == TransitNetwork.METRO else " on the side you click (traffic keeps right; give a loop a stop on each side where it comes back the same way; hold Shift to place it exactly there, not opposite a stop just across)", placed]
+		hint_label.text = "Click %s to place %s ($%s each)%s; click a stop to select it. %d placed." % ["a street", _stop_word(true), _count(TransitNetwork.stop_cost(mode, construction)), "" if mode == TransitNetwork.METRO else " on the side you click (traffic keeps right; give a loop a stop on each side where it comes back the same way; hold Shift to place it exactly there, not opposite a stop just across)", placed]
 	elif task == LINE and editing_line_id >= 0:
 		hint_label.text = "Editing %s: drag a stop to move it, drag the line to add a stop, right-click a stop to take it out. Enter saves; Escape leaves it as it was." % TransitNetwork.find_line(host.region, editing_line_id).get("name", "the line")
 	elif task == LINE:
 		if stop_ids.size() < 2:
-			hint_label.text = "Click %s in order, or %s for a new one ($%s) on the side you click (%d so far). Backspace takes back the last; Escape cancels." % [_stop_word(true), "an arterial or collector" if mode == TransitNetwork.TRAM else "a street", _count(TransitNetwork.stop_cost(mode, construction)), stop_ids.size()]
+			hint_label.text = "Click %s in order, or %s for a new one ($%s) on the side you click (%d so far). Backspace takes back the last; Escape cancels." % [_stop_word(true), "a street", _count(TransitNetwork.stop_cost(mode, construction)), stop_ids.size()]
 		elif loop:
 			hint_label.text = "Loop closed: %d stops • %.1f km. Enter builds it." % [stop_ids.size(), planned.get("length_km", 0.0)]
 		else:
