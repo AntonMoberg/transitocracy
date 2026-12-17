@@ -901,7 +901,7 @@ static func placement_key(city_id: int, placement: Dictionary) -> String:
 static func _widths_key(placement: Dictionary) -> String:
 	var result := ""
 	var widths: Dictionary = row_widths(placement)
-	for role in [Roads.LOCAL, Roads.COLLECTOR]:
+	for role in ROW_ROLES:
 		if widths.has(role):
 			result += ":%s%d" % [role.left(1), roundi(float(widths[role]) * 10.0)]
 	return result
@@ -929,6 +929,12 @@ static func layout_for(region, city_id: int, placement: Dictionary, pattern: Str
 	var generated: Dictionary = AreaGrowth.make_layout(region, city_id, piece)
 	generated.layout.row_widths = row_widths(placement)
 	return generated
+
+
+## The street classes a district's right of way is chosen for: its own
+## streets and collectors, and the arterials it lines (its blocks keep back
+## from them as far as that right of way).
+const ROW_ROLES := [Roads.LOCAL, Roads.COLLECTOR, Roads.ARTERIAL]
 
 
 ## The placement's right of way for its streets by role, in metres, where it

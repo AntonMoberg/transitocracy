@@ -153,6 +153,8 @@ var generation_start_pending:=false
 var generation_previous_playing:=false
 var generation_thread: Thread
 var road_rebuild_thread: Thread
+## The kind of region edit the worker is doing ("" for a plain rebuild).
+var _pending_edit_kind := ""
 var development_thread: Thread
 var development_job
 var development_dirty_cities: Array[int] = []
@@ -170,7 +172,9 @@ var district_block := [4, 2]
 var district_size := [4, 4, 2]
 ## Right of way of a placed district's streets by role, in metres
 ## (placement["widths"]; StreetLayout.row_widths).
-var district_widths := {"Local": 18.0, "Collector": 20.0}
+var district_widths := {"Local": 18.0, "Collector": 20.0, "Arterial": 30.0}
+## The zoning bar's right-of-way buttons: {role: {metres: Button}}.
+var district_width_buttons: Dictionary = {}
 var district_status: Label
 var district_quarter := 0
 var district_cursor := Vector2.INF
@@ -2357,6 +2361,7 @@ func _start_region_edit(request:Dictionary) -> void:
 		road_status_label.text="Could not start construction planning. Please retry."
 		return
 	road_rebuild_thread=worker
+	_pending_edit_kind=String(request.get("kind",""))
 	road_build_button.disabled=true
 	discard_road_rebuild=false
 	_discard_pending_day()
@@ -2432,6 +2437,7 @@ func _rebuild_after_road_change(changed_city_ids: Array[int] = [], new_district_
 	var task := Callable(RoadRebuild, "build").bind(region, traffic_state, calendar_clock.unix_seconds, changed_city_ids, flow_profile, new_district_only)
 	if worker.start(task, Thread.PRIORITY_NORMAL) == OK:
 		road_rebuild_thread = worker
+		_pending_edit_kind = ""
 		discard_road_rebuild = false
 		map_view.set_traffic_profile(null)
 		map_view.set_recorded_bin(0, 0)
@@ -2459,8 +2465,13 @@ func _rebuild_after_road_change(changed_city_ids: Array[int] = [], new_district_
 func _poll_road_rebuild() -> void:
 	if road_rebuild_thread == null or road_rebuild_thread.is_alive():
 		return
-	var result: Dictionary = road_rebuild_thread.wait_to_finish()
+	var finished: Variant = road_rebuild_thread.wait_to_finish()
 	road_rebuild_thread = null
+	# A worker that hit a script error returns nothing: say so and carry on
+	# rather than wait for it forever.
+	var result: Dictionary = finished if finished is Dictionary else {"edit_failed": true, "reason": "That change failed (an error in the game; see the Output panel).", "edit_kind": _pending_edit_kind}
+	if not finished is Dictionary:
+		push_error("The road and district worker returned nothing for a %s edit." % _pending_edit_kind)
 	if discard_road_rebuild:
 		discard_road_rebuild = false
 		road_draw.finish_sent()
@@ -2482,7 +2493,13 @@ func _poll_road_rebuild() -> void:
 			park_status.text=result.reason+"\nRefreshing park preview…"
 		return
 	if result.is_empty() or not result["errors"].is_empty():
-		push_error("Road recalculation failed.")
+		var errors: PackedStringArray = result.get("errors", PackedStringArray(["no result"]))
+		push_error("Road recalculation failed: %s" % "; ".join(errors))
+		# The change is not kept: say why where it was asked for.
+		var reason: String = "That change was not kept: %s" % (errors[0] if not errors.is_empty() else "the region did not check out")
+		road_status_label.text = reason
+		if result.get("edit_kind", "") in ["place_district", "fill_gap"]:
+			district_status.text = reason
 		return
 	var publish_started:=Time.get_ticks_usec()
 	last_road_rebuild_stages_us=result.get("stages_us",{})
@@ -2781,15 +2798,26 @@ func _build_district_controls() -> void:
 	district_settings.arm.value_changed.connect(func(value: float) -> void:
 		district_size[2] = int(value)
 		_district_settings_changed())
-	var width_spins: Dictionary = hud.add_width_settings([
-		["Local", "Streets", 18.0, "Right of way of the district's streets. Land beyond the street is lawn kept for widening: bus or tram lanes, bike lanes or more lanes fit later without demolition."],
-		["Collector", "Collectors", 20.0, "Right of way of the district's collectors, its through streets. Land beyond the street is lawn kept for widening."]])
-	for role in width_spins:
-		var spin: SpinBox = width_spins[role]
-		spin.value = district_widths[role]
-		spin.value_changed.connect(func(value: float) -> void:
-			district_widths[role] = value
-			_district_settings_changed())
+	var roles: Array = []
+	for entry in [
+			["Local", "Streets", "The district's own streets. Land beyond the street is lawn kept for widening: bus or tram lanes, bike lanes or more lanes fit later without demolition."],
+			["Collector", "Collectors", "The district's through streets, and the collectors it is built against. Land beyond the street is lawn kept for widening."],
+			["Arterial", "Arterials", "The arterials the district is built against: its blocks keep back this far, leaving lawn for the arterial to widen into."]]:
+		# Its own width, then the street section tool's wider ones.
+		var least: float = Section.row_m(entry[0])
+		var choices: Array = [least]
+		for metres in SectionTool.ROW_PRESETS:
+			if metres > least + 0.01:
+				choices.append(metres)
+		roles.append([entry[0], entry[1], choices, entry[2]])
+	district_width_buttons = hud.add_width_settings(roles)
+	for role in district_width_buttons:
+		for metres in district_width_buttons[role]:
+			var button: Button = district_width_buttons[role][metres]
+			button.set_pressed_no_signal(is_equal_approx(metres, district_widths[role]))
+			button.pressed.connect(func() -> void:
+				district_widths[role] = metres
+				_district_settings_changed())
 	_refresh_shape_glyphs()
 	hud.shape_row.add_child(VSeparator.new())
 	# Gap fills: an irregular gap between districts.
@@ -3528,6 +3556,7 @@ func _undo() -> void:
 		return
 	pending_undo_label = entry.label
 	road_rebuild_thread = worker
+	_pending_edit_kind = ""
 	discard_road_rebuild = false
 	_discard_pending_day()
 	road_status_label.text = "Undoing %s…" % entry.label

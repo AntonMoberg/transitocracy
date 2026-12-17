@@ -59,6 +59,11 @@ static func mark_fronts(region, layout) -> void:
 			continue
 		if Geography._bounds(link.points).intersects(box):
 			var section: String = Section.link_section(link)
+			# The district holds more land along the road than the road
+			# does: its blocks keep back that far, the rest is lawn.
+			var held: float = float(layout.row_widths.get(link.road_class, 0.0))
+			if held > Section.row_m(section) + 0.01:
+				section = Section.with_row(section, held)
 			roads.append([link.points, ParcelGeometry.half_width_m(section), Section.front(section)])
 	# Streets of neighbouring districts: a border street is built once and
 	# both districts' lots front it.
