@@ -146,9 +146,11 @@ static func _side_strips(additions:Array,section:String,path:PackedVector2Array,
 		var kind:String=placed[0]
 		if not STRIP_COLORS.has(kind): continue
 		if kind==Section.MEDIAN and float(placed[2])<1.0: continue # a painted line, not a planted median
-		# A mirrored median is drawn whole, across the centre line, once.
-		if kind==Section.MEDIAN and mirrored and side<0.0: continue
-		var inner:float=(-float(placed[2]) if kind==Section.MEDIAN and mirrored else side*float(placed[1]))*.001
+		# A mirrored median at the centre line is drawn whole, across it,
+		# once; one further out (between lanes) on each side.
+		var centred:bool=kind==Section.MEDIAN and mirrored and float(placed[1])<=0.0
+		if centred and side<0.0: continue
+		var inner:float=(-float(placed[2]) if centred else side*float(placed[1]))*.001
 		var outer:float=side*float(placed[2])*.001
 		var near:=offset_path(path,inner)
 		var far:=offset_path(path,outer)
@@ -190,6 +192,24 @@ static func _kerb_backs(node:Dictionary,direction:Vector2) -> Variant:
 ## How far along arm `a` from the junction arm `b`'s mouth reaches: the
 ## furthest point where b's kerbs cross a's (b's half width over the sine
 ## of their angle, and a's own half width times its cotangent), in km.
+## The paving where a junction's streets cross: each arm's kerb to kerb, out
+## to where its kerbs meet the other streets' kerbs (no further: a wide road
+## ending at a narrow street does not spill across it).
+static func _junction_patch(node:Dictionary) -> PackedVector2Array:
+	var points:=PackedVector2Array([node.point])
+	for a in node.arms:
+		var reach:=0.0
+		for b in node.arms:
+			if absf(Vector2(a.direction).dot(b.direction))>.95: continue
+			reach=maxf(reach,_mouth(a,b))
+		if reach<=0.0: reach=float(a.half)
+		reach=minf(reach,.055)+.0005
+		var side:Vector2=Vector2(a.direction).orthogonal()
+		for u in [-1.0,1.0]:
+			points.append(node.point+Vector2(a.direction)*reach+side*float(a.half)*u)
+	return Geometry2D.convex_hull(points)
+
+
 static func _mouth(a:Dictionary,b:Dictionary) -> float:
 	var a_side:Vector2=Vector2(a.direction).orthogonal()
 	var b_side:Vector2=Vector2(b.direction).orthogonal()
@@ -633,9 +653,7 @@ static func prepare(source:Dictionary) -> void:
 	for key in nodes:
 		var node:Dictionary=nodes[key]
 		if not node.urban or node.arms.size()<3: continue
-		var circle:=PackedVector2Array()
-		for i in range(24): circle.append(node.point+Vector2.from_angle(i*TAU/24.0)*(node.half+.0005))
-		additions.append({"identity":"junction:%s" % key,"kind":"block","layer":"junctions","points":circle,"color":Color("aebdcd"),"min_ppk":500.0})
+		additions.append({"identity":"junction:%s" % key,"kind":"block","layer":"junctions","points":_junction_patch(node),"color":Color("aebdcd"),"min_ppk":500.0})
 		var arms:Array=node.arms.duplicate()
 		arms.sort_custom(func(a,b):return a.direction.angle()<b.direction.angle())
 		for i in range(arms.size()):

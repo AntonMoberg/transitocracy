@@ -649,9 +649,18 @@ static func _prepare_end_cuts(source: Dictionary) -> void:
 		var widest: Dictionary = {}
 		for arm in arms[key]:
 			var side: Vector2 = Vector2(arm.direction).orthogonal()
+			# Out along the arm to where its kerbs meet the others' (a wide
+			# road ending among narrow streets keeps its width to its mouth
+			# and does not spread sideways past theirs).
+			var reach := 0.0
+			for other in arms[key]:
+				if absf(Vector2(arm.direction).dot(other.direction)) < 0.95:
+					reach = maxf(reach, StreetDetail._mouth(arm, other))
+			reach = minf(reach, 0.055)
+			var out: Vector2 = Vector2(arm.direction) * reach
 			for sign_value in [-1.0, 1.0]:
-				casing.append(point + side * arm.casing * sign_value)
-				bed.append(point + side * arm.half * sign_value)
+				casing.append(point + out + side * arm.casing * sign_value)
+				bed.append(point + out + side * arm.half * sign_value)
 			if widest.is_empty() or arm.casing > widest.casing:
 				widest = arm
 		var style: int = widest.style
