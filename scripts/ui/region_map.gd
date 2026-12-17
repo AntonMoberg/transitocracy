@@ -3527,7 +3527,7 @@ func _gui_input(event: InputEvent) -> void:
 						elif link_id >= 0:
 							road_link_clicked.emit(link_id, _screen_to_world(mouse_button.position))
 						else:
-							var local_street: Vector2i = urban_layer.hit_street(self, mouse_button.position) if road_tool == "Inspect" else Vector2i(-1, -1)
+							var local_street: Vector2i = urban_layer.hit_street(self, mouse_button.position) if road_tool in ["Inspect", "Street section"] else Vector2i(-1, -1)
 							if local_street.x >= 0:
 								local_street_selected.emit(local_street.x, local_street.y)
 								pointer_down = false

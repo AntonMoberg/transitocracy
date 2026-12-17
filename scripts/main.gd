@@ -54,15 +54,16 @@ const SummaryPanel = preload("res://scripts/ui/summary_panel.gd")
 const ModeChoice = preload("res://scripts/simulation/mode_choice.gd")
 const TransitTool = preload("res://scripts/game/transit_tool.gd")
 const JunctionTool = preload("res://scripts/game/junction_tool.gd")
+const SectionTool = preload("res://scripts/game/section_tool.gd")
 const CityView3D = preload("res://scripts/ui/city_view_3d.gd")
 const TransitNetwork = preload("res://scripts/simulation/transit_network.gd")
 ## Toolbar sections and road tool indices offered at each level.
 ## Tools: 1 Collector, 2 Arterial, 3 Highway, 4 Junction, 5 Interchange,
-## 6 Widen, 7 Demolish.
+## 6 Widen, 7 Demolish, 8 Signs & lights, 9 Street section.
 const LEVEL_TOOLS = {
 	"State": [["Map", "Statistics"], []],
 	"Region": [["Roads", "Map", "Statistics"], [1, 2, 3, 4, 5, 6, 7]],
-	"City": [["Roads", "Transit", "Zoning", "Map", "Statistics"], [1, 2, 4, 6, 7, 8]],
+	"City": [["Roads", "Transit", "Zoning", "Map", "Statistics"], [1, 2, 4, 6, 7, 8, 9]],
 }
 ## Game speeds as (simulation mode, pace index). The mode is chosen for the player.
 const SPEED_PRESETS = [[MultiScaleTraffic.MINUTE, 1], [MultiScaleTraffic.HOUR, 0], [MultiScaleTraffic.DAY, 0]]
@@ -112,6 +113,7 @@ var levels
 var summaries
 var transit_tool
 var junction_tool
+var section_tool
 ## The active info view (InfoViews), and whether it switched the road traffic colours on.
 var info_view := ""
 var info_traffic_roads := false
@@ -642,7 +644,7 @@ func _build_interface() -> void:
 	hud.add_child(map_mode_selector)
 	map_mode_selector.hide()
 	road_tool_selector = OptionButton.new()
-	for tool_name in ["Inspect", "Collector", "Arterial", "Highway", "Junction", "Interchange", "Widen", "Demolish", JunctionTool.TITLE]:
+	for tool_name in ["Inspect", "Collector", "Arterial", "Highway", "Junction", "Interchange", "Widen", "Demolish", JunctionTool.TITLE, SectionTool.TITLE]:
 		road_tool_selector.add_item(tool_name)
 	road_tool_selector.item_selected.connect(_on_road_tool_selected)
 	hud.add_child(road_tool_selector)
@@ -679,6 +681,10 @@ func _build_interface() -> void:
 	hud.slots.Roads.add_child(junction_tool)
 	map_view.junction_clicked.connect(junction_tool.click)
 	map_view.junction_hovered.connect(junction_tool.hover)
+	section_tool = SectionTool.new()
+	section_tool.host = self
+	section_tool.visible = false
+	hud.slots.Roads.add_child(section_tool)
 	road_status_label = Label.new()
 	road_status_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	road_status_label.clip_text = true
@@ -934,6 +940,8 @@ func _dismiss_hud() -> void:
 			_set_park_tool(0)
 		return
 	if junction_tool.visible and junction_tool.deselect():
+		return
+	if section_tool.visible and section_tool.deselect():
 		return
 	if road_draw.active:
 		road_draw.back()
@@ -1995,6 +2003,8 @@ func _on_local_street_selected(neighborhood_id: int, edge_id: int) -> void:
 	_on_neighborhood_selected(neighborhood_id)
 	map_view.selected_local_street = Vector2i(neighborhood_id, edge_id)
 	_show_local_street_inspector()
+	if section_tool.visible:
+		section_tool.select({"neighborhood_id": neighborhood_id, "edge_id": edge_id})
 	map_view.queue_redraw()
 
 
@@ -2182,7 +2192,8 @@ func _on_road_tool_selected(index: int) -> void:
 	road_snap_toggle.visible = road_draw_selector.visible
 	road_build_button.text = "Demolish" if road_tool_selector.get_item_text(index) == "Demolish" else "Build"
 	junction_tool.set_active(road_tool_selector.get_item_text(index) == JunctionTool.TITLE)
-	road_build_button.visible = not road_draw_selector.visible and not junction_tool.visible
+	section_tool.set_active(road_tool_selector.get_item_text(index) == SectionTool.TITLE)
+	road_build_button.visible = not road_draw_selector.visible and not junction_tool.visible and not section_tool.visible
 	road_cancel_button.visible = road_build_button.visible
 	road_status_label.visible = not junction_tool.visible
 	_cancel_road_preview()
@@ -2254,6 +2265,8 @@ func _on_road_link_clicked(link_id: int, world_position: Vector2) -> void:
 		_show_road_inspector(link_id)
 		_show_road_users(link_id)
 	match tool_name:
+		SectionTool.TITLE:
+			section_tool.select({"link_id": link_id})
 		"Junction":
 			var result: Dictionary = RoadPlanner.add_junction(region, world_position, link_id)
 			road_status_label.text = "Junction added." if result["ok"] else result["reason"]
@@ -2489,7 +2502,10 @@ func _poll_road_rebuild() -> void:
 	if edit_kind == "place_district":
 		_update_district_ghost()
 		district_status.text = "District placed. Its streets open as the town grows."
-	if edit_kind in ["road", "road_segments", "parks", "join_city", "place_district", "fill_gap"]:
+	if edit_kind == "street_section":
+		section_tool.select(section_tool.target)
+		road_status_label.text = "Street rebuilt for $%s." % _format_count(int(result.edit_outcome.get("cost", 0)))
+	if edit_kind in ["road", "road_segments", "parks", "join_city", "place_district", "fill_gap", "street_section"]:
 		undo_stack.push_region(_edit_label(result), old_data["region"], traffic_state.day_key)
 	if levels.area_id >= region.jurisdictions.size() or not levels.can_enter(levels.area_id) and levels.area_id != levels.home_area():
 		levels.reset()
@@ -2520,6 +2536,8 @@ func _poll_road_rebuild() -> void:
 			var project=result.edit_outcome.project
 			road_status_label.text="%s funded. Opens in %d days."%[project.kind,project.days_remaining(_current_day_key())]
 	if edit_kind == "undo":
+		if section_tool.visible:
+			section_tool.select(section_tool.target)
 		road_status_label.text = "Undid: %s" % pending_undo_label
 		zoning_status_label.text = road_status_label.text
 		pending_undo_label = ""
@@ -3452,6 +3470,8 @@ func _edit_label(result: Dictionary) -> String:
 			return "Build %d road segment%s" % [built, "s" if built != 1 else ""]
 		"parks":
 			return "Park changes"
+		"street_section":
+			return "Street section"
 	return "Development change"
 
 
@@ -3591,6 +3611,15 @@ func transit_pick_km() -> float:
 # --- Signs and lights ---------------------------------------------------------
 
 ## Control a junction the player's way (or automatically: "").
+## The Street section tool's Apply: rebuild a street to section `id` on the
+## worker (SectionEdits); undone with the region.
+func set_street_section(target: Dictionary, id: String) -> void:
+	if region == null or _region_snapshot_busy() or road_rebuild_thread != null:
+		road_status_label.text = "Still building the last change…"
+		return
+	_start_region_edit({"kind": "street_section", "target": target.duplicate(), "section": id})
+
+
 func set_junction_control(point_km: Vector2, control: String, main: Vector2, label: String) -> void:
 	_edit_junctions(func() -> void:
 		var before: Array = JunctionTypes.choose(region, point_km, control, main)
