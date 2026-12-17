@@ -152,6 +152,16 @@ func _run() -> void:
 	_check(not main.city_tilted and view.visible and view.top_down and main.map_view.visible, "road tools switch the City back to the top view (still the 3D renderer, under the map's tools)")
 	_check(main.map_view._screen_to_world(main.map_view.size * 0.5).distance_to(center_3d) < 0.3, "the map opens where the 3D camera was")
 	_check(absf(main.map_view.map_rotation - yaw_3d) < 0.0001, "the map keeps the 3D camera's heading")
+	# The map moves with the keys as the 3D view does: W up the screen.
+	var key_center: Vector2 = main.map_view._screen_to_world(main.map_view.size * 0.5)
+	var up_screen: Vector2 = main.map_view._screen_to_world(main.map_view.size * 0.5 - Vector2(0, 100)) - key_center
+	main.get_viewport().gui_release_focus()
+	_hold_key(KEY_W, true)
+	for frame in range(10):
+		await process_frame
+	_hold_key(KEY_W, false)
+	var moved_by: Vector2 = main.map_view._screen_to_world(main.map_view.size * 0.5) - key_center
+	_check(moved_by.length() > 0.0 and moved_by.normalized().dot(up_screen.normalized()) > 0.95, "W moves the map up the screen (%s)" % moved_by)
 	main.set_3d_view(true)
 	_check(view.visible and main.hud.section != "Roads", "the 3D view closes road tools")
 	for joined_id in region.inhabited_city_ids: # open the Region level above
@@ -162,6 +172,15 @@ func _run() -> void:
 	if failures == 0:
 		print("City view smoke checks passed.")
 	quit(1 if failures > 0 else 0)
+
+
+func _hold_key(keycode: Key, pressed: bool) -> void:
+	var key := InputEventKey.new()
+	key.keycode = keycode
+	key.physical_keycode = keycode
+	key.pressed = pressed
+	Input.parse_input_event(key)
+	Input.flush_buffered_events()
 
 
 func _frame_ms() -> float:

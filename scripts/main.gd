@@ -285,7 +285,7 @@ func _exit_tree() -> void:
 func _process(delta: float) -> void:
 	var process_started: int = Time.get_ticks_usec()
 	_poll_generation()
-	_turn_map_with_keys(delta)
+	_map_keys(delta)
 	_poll_road_rebuild()
 	_pump_road_draws()
 	_poll_development_job()
@@ -3906,13 +3906,30 @@ func _city_view_tolerance_km(world: Vector2) -> float:
 	return maxf(0.005, city_view.world_at(screen + Vector2(14, 0)).distance_to(world))
 
 
-## Q/E turn the 2D map and Home faces north again (the 3D view handles its own).
-func _turn_map_with_keys(delta: float) -> void:
+## The 2D map's keys, as in the 3D view (which handles its own): WASD or the
+## arrows move it, Q/E turn it and Home faces north again.
+func _map_keys(delta: float) -> void:
 	if region == null or not map_view.visible or main_menu.visible:
 		return
 	var focus: Control = get_viewport().gui_get_focus_owner()
 	if focus is LineEdit or focus is TextEdit or focus is SpinBox:
 		return
+	if Input.is_key_pressed(KEY_CTRL) or Input.is_key_pressed(KEY_META):
+		return # Ctrl+S saves
+	var step := Vector2.ZERO
+	if Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP):
+		step.y -= 1.0
+	if Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN):
+		step.y += 1.0
+	if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT):
+		step.x -= 1.0
+	if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT):
+		step.x += 1.0
+	if step != Vector2.ZERO:
+		# About as fast as the 3D view: most of a screen's height a second.
+		map_view.pan -= step.normalized() * map_view.size.y * 0.9 * delta
+		map_view._sync_view()
+		map_view.refresh_dynamic()
 	var turn := 0.0
 	if Input.is_key_pressed(KEY_Q):
 		turn += 1.0

@@ -3516,6 +3516,10 @@ func _gui_input(event: InputEvent) -> void:
 				pointer_down = false
 				pointer_double_clicked = false
 			accept_event()
+		elif mouse_button.button_index == MOUSE_BUTTON_MIDDLE:
+			# Middle-drag turns the map too, as in the 3D view.
+			rotating_pointer = mouse_button.pressed
+			accept_event()
 		elif mouse_button.button_index == MOUSE_BUTTON_RIGHT:
 			# Right-drag turns the map; a right click still cancels road drawing.
 			rotating_pointer = mouse_button.pressed
@@ -3528,7 +3532,7 @@ func _gui_input(event: InputEvent) -> void:
 			accept_event()
 	elif event is InputEventMouseMotion:
 		var motion := event as InputEventMouseMotion
-		if rotating_pointer and motion.button_mask & MOUSE_BUTTON_MASK_RIGHT:
+		if rotating_pointer and motion.button_mask & (MOUSE_BUTTON_MASK_RIGHT | MOUSE_BUTTON_MASK_MIDDLE):
 			set_map_rotation(map_rotation - motion.relative.x * 0.006)
 			accept_event()
 			return
