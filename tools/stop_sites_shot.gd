@@ -71,6 +71,17 @@ func _run() -> void:
 		await RenderingServer.frame_post_draw
 		root.get_texture().get_image().save_png("user://stop_site_%s.png" % shot[0])
 		print("saved stop_site_%s (%s, %s)" % [shot[0], stop.mode, stop.road_class])
+	# The road tools work tilted, drawn through the camera; and from above
+	# it is the same camera looking straight down.
+	var roads_at: Dictionary = TransitNetwork.find_stop(region, int(buses[1]))
+	view.show_city(city_id, roads_at.point, 0.6)
+	main.hud.select_section("Roads")
+	main._on_road_tool_selected(0)
+	await _shot("roads_tilted")
+	main.set_3d_view(false)
+	await _shot("roads_flat")
+	main.set_3d_view(true)
+	main.hud.select_section("")
 	# Further out: the lines with a bar across them at each stop.
 	var bus_stop: Dictionary = TransitNetwork.find_stop(region, int(buses[2]))
 	view.show_city(city_id, bus_stop.point, 2.4)
@@ -87,20 +98,26 @@ func _run() -> void:
 	var ahead: Vector2 = street.point + heading * 0.06
 	view.show_city(city_id, ahead, 0.25)
 	view.yaw = float(street.heading) + PI * 0.5
+	view.rotate_by(0.0)
+	await _settle(2)
 	for side in [1.0, -1.0]:
-		view.point_hovered.emit(ahead + heading.orthogonal() * -side * 0.004, Vector2(800, 500))
+		_move(main.map_view, ahead + heading.orthogonal() * -side * 0.004)
 		await _shot("hover_side_%s" % ("right" if side > 0.0 else "left"))
 	tool.cancel()
 	# Drawing a new line: the others step back, and the way to the pointer shows.
 	tool.start()
 	var first: Dictionary = TransitNetwork.find_stop(region, int(buses[1]))
-	view.point_clicked.emit(first.point, false)
+	view.show_city(city_id, first.point, 0.4)
+	await _settle(2)
+	_click(main.map_view, TransitNetwork.stop_marker(first, tool._px_km()))
 	# The pointer a block or two across from the next stop of the bus line.
 	var next_stop: Dictionary = TransitNetwork.find_stop(region, int(buses[2]))
 	var across: Vector2 = (next_stop.point - first.point).orthogonal().normalized()
 	var pointer: Vector2 = next_stop.point + across * 0.18
-	view.point_hovered.emit(pointer, Vector2(800, 500))
+	_move(main.map_view, pointer)
 	view.show_city(city_id, first.point.lerp(pointer, 0.5), first.point.distance_to(pointer) * 1.6)
+	await _settle(2)
+	_move(main.map_view, pointer)
 	print("draft: %d stops, way to the pointer %d points, hover %s" % [tool.stop_ids.size(), main.map_view.transit_ghost_path.size(), main.map_view.transit_hover_point])
 	await _shot("line_draft")
 	# Reshaping the bus line on the tram's stops: a leg dragged to a street
@@ -173,3 +190,20 @@ func _link_at(region, point: Vector2):
 func _settle(frames: int = 20) -> void:
 	for step in range(frames):
 		await process_frame
+
+
+## The pointer over a world point, through the map (the tool layer).
+func _move(map, world: Vector2) -> void:
+	var motion := InputEventMouseMotion.new()
+	motion.position = map._world_to_screen(world)
+	map._gui_input(motion)
+
+
+func _click(map, world: Vector2) -> void:
+	_move(map, world)
+	for pressed in [true, false]:
+		var button := InputEventMouseButton.new()
+		button.button_index = MOUSE_BUTTON_LEFT
+		button.pressed = pressed
+		button.position = map._world_to_screen(world)
+		map._gui_input(button)

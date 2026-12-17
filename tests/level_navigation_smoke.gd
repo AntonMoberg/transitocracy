@@ -107,7 +107,9 @@ func _run() -> void:
 	for step in range(12):
 		map._zoom_at(map.size * 0.5, 1.35)
 	await _settle()
-	_check(levels.level() == level_before and map.zoom <= map.zoom_max + 0.001, "zooming in stays within the current level")
+	# (At City level the 3D camera's closest distance is the limit.)
+	var within: bool = map.zoom <= map.zoom_max + 0.001 if map.camera_3d == null else map.camera_3d.distance >= map.camera_3d.MIN_DISTANCE - 0.001
+	_check(levels.level() == level_before and within, "zooming in stays within the current level")
 	for step in range(12):
 		map._zoom_at(map.size * 0.5, 1.0 / 1.35)
 	await _settle()

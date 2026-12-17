@@ -346,7 +346,8 @@ func _placeable(side: Array) -> Dictionary:
 		return {}
 	var close: Dictionary = crowding(host.region, mode, fitted)
 	if not close.is_empty():
-		plan_error = "No room: %s %s is there, %d m along." % [close.name, "takes the platform" if mode != TransitNetwork.METRO else "station", roundi(close.point.distance_to(fitted.point) * 1000.0)]
+		var away_m: int = roundi(close.point.distance_to(fitted.point) * 1000.0)
+		plan_error = ("No room: station %s is %d m away." if mode == TransitNetwork.METRO else "No room: the platform of %s is there, %d m along.") % [close.name, away_m]
 		return {}
 	return fitted
 

@@ -190,6 +190,12 @@ var pan: Vector2 = Vector2.ZERO:
 ## Shared with the 3D City view's camera yaw (same sign and meaning).
 var map_rotation := 0.0
 var rotating_pointer := false
+## At City level the 3D view (CityView3D) whose camera is the only one: this
+## map lies over it as the tool layer, steers it and follows it (its pan,
+## zoom and heading copied from it each frame: exact from above, the scale at
+## the centre when tilted, where points go through the camera instead).
+## Null at other levels, where the map keeps its own camera.
+var camera_3d: Control = null
 # Bake-view state: static content is recorded once per zoom band at (bake_pan,
 # bake_zoom) covering an extended viewport; pans and zooms between rebakes only
 # move that canvas item via a transform.
@@ -476,9 +482,13 @@ func _process(_delta: float) -> void:
 		urban_layer.last_building_count = chunk_renderer.visible_buildings
 		urban_layer.last_street_count = chunk_renderer.visible_streets
 		last_drawn_neighborhood_borders = chunk_renderer.visible_districts
+		# Tilted, nothing affine lines up: the static layer's content is
+		# drawn live instead, and level borders are left to the ground.
+		static_layer.visible = not _tilted()
+		border_layer.visible = not _tilted()
 		_apply_static_transform()
 		_sync_retained_layers()
-		var camera_key := "%s:%s:%s:%s:%s:%s" % [pan, zoom, size, show_terrain_overlay, show_slope_overlay, show_contours]
+		var camera_key := "%s:%s:%s:%s:%s:%s:%s" % [pan, zoom, size, show_terrain_overlay, show_slope_overlay, show_contours, _tilted()]
 		if camera_key != terrain_view_key:
 			terrain_view_key = camera_key
 			_static_update()
@@ -1093,6 +1103,10 @@ func _draw_dynamic_content(pen) -> void:
 	if region == null:
 		return
 	var draw_started: int = Time.get_ticks_usec()
+	if _tilted():
+		_draw_road_projects(pen)
+		if map_mode == "Trips":
+			_draw_hourly_flows(pen)
 	_draw_info_rings(pen)
 	if map_mode == "Zoning" or info_overlay.get("view", "") == "Growth":
 		_draw_growth_policies(pen)
@@ -1118,7 +1132,8 @@ func _draw_dynamic_content(pen) -> void:
 	last_draw_stages_us["neighborhoods"] = Time.get_ticks_usec() - draw_started
 	_ensure_jurisdiction_labels()
 	_draw_jurisdiction_labels(pen)
-	street_labels.draw(self,pen)
+	if not _steering_3d():
+		street_labels.draw(self,pen) # (over the City's 3D view, its names lie on the road)
 	last_draw_stages_us["labels"] = Time.get_ticks_usec() - draw_started
 	_draw_jurisdiction_key(pen)
 	if map_mode == "Roads":
@@ -1540,6 +1555,11 @@ func _visible_segment_offsets(start_point: Vector2, tangent: Vector2, segment_le
 
 
 func _screen_polyline(world_points: PackedVector2Array) -> PackedVector2Array:
+	if _tilted():
+		var result := PackedVector2Array()
+		for point in world_points:
+			result.append(_world_to_screen(point))
+		return result
 	return _screen_transform() * world_points
 
 
@@ -1577,6 +1597,11 @@ func _pan_for(world_center: Vector2, zoom_value: float) -> Vector2:
 
 ## Turn the map about the centre of the view.
 func set_map_rotation(radians: float) -> void:
+	if _steering_3d():
+		camera_3d.rotate_by(wrapf(radians - camera_3d.yaw, -PI, PI))
+		_sync_view()
+		refresh_static()
+		return
 	var center: Vector2 = view_center_world()
 	map_rotation = wrapf(radians, -PI, PI)
 	pan = _pan_for(center, zoom)
@@ -2444,10 +2469,8 @@ func _draw_transit(pen) -> void:
 		if not transit_draft_line.is_empty():
 			_draw_transit_line(pen, transit_draft_line, Color("26363c", 0.75), ribbon, true)
 		_draw_transit_stops(pen, ribbon)
-	elif transit_drawing:
-		# Over the 3D top view, which shows stops as street furniture: the
-		# chosen mode's stops as circles to click.
-		_draw_transit_stops(pen, ribbon, transit_mode)
+	else:
+		return # the City's 3D view draws the line tool's markers, from above or tilted
 	for index in range(transit_draft_points.size()):
 		var stop: Dictionary = TransitNetwork.find_stop(region, int(transit_draft_stop_ids[index])) if index < transit_draft_stop_ids.size() else {}
 		var at: Vector2 = _stop_screen_position(stop, ribbon) if not stop.is_empty() else _world_to_screen(transit_draft_points[index])
@@ -3369,6 +3392,19 @@ func reset_view() -> void:
 func _zoom_at(screen_position: Vector2, factor: float) -> void:
 	if not is_finite(factor) or factor <= 0.0:
 		return
+	if _steering_3d():
+		if camera_3d.at_zoom_limit(factor):
+			if factor < 1.0:
+				zoom_out_limit.emit()
+			else:
+				zoom_in_limit.emit(screen_position)
+		camera_3d.zoom_at(screen_position - _camera_offset(), factor)
+		if pointer_down:
+			pointer_dragged = true
+		_sync_view()
+		hover_world_position = _screen_to_world(screen_position)
+		refresh_dynamic()
+		return
 	var old_zoom: float = zoom
 	var upper: float = minf(zoom_max, minf(MAX_ZOOM, MAX_PIXELS_PER_KM / maxf(_map_scale(), 0.001)))
 	if factor < 1.0 and zoom <= zoom_min * 1.001:
@@ -3396,7 +3432,10 @@ func _gui_input(event: InputEvent) -> void:
 		if event.ctrl_pressed or event.meta_pressed:
 			_zoom_at(event.position, exp(-event.delta.y * 0.08))
 		else:
-			pan -= event.delta * TRACKPAD_PAN_PIXELS
+			if _steering_3d():
+				camera_3d.pan_screen(event.position - _camera_offset(), event.position - _camera_offset() - event.delta * TRACKPAD_PAN_PIXELS)
+			else:
+				pan -= event.delta * TRACKPAD_PAN_PIXELS
 			if pointer_down:
 				pointer_dragged = true
 			_sync_view()
@@ -3548,6 +3587,10 @@ func _gui_input(event: InputEvent) -> void:
 			if grabbing:
 				if pointer_dragged:
 					grab_target.drag(hover_world_position)
+			elif pointer_dragged and _steering_3d():
+				camera_3d.pan_screen(motion.position - motion.relative - _camera_offset(), motion.position - _camera_offset())
+				_sync_view()
+				refresh_dynamic()
 			elif pointer_dragged:
 				pan += motion.relative
 				_sync_view()
@@ -3734,7 +3777,7 @@ func _scale_for_size(viewport_size: Vector2) -> float:
 
 
 func _on_view_resized() -> void:
-	if region != null and camera_view_size.x > 110.0 and camera_view_size.y > 110.0:
+	if region != null and not _steering_3d() and camera_view_size.x > 110.0 and camera_view_size.y > 110.0:
 		var previous_pixels: float = _scale_for_size(camera_view_size) * zoom
 		var anchor: Vector2 = _world_center() - (pan / previous_pixels).rotated(-map_rotation)
 		zoom = clampf(previous_pixels / _map_scale(), 1.0, minf(MAX_ZOOM, MAX_PIXELS_PER_KM / _map_scale()))
@@ -3759,6 +3802,8 @@ func _screen_visible(point: Vector2, margin: float = 0.0) -> bool:
 func _polyline_visible(points: PackedVector2Array) -> bool:
 	if points.is_empty():
 		return false
+	if _tilted():
+		return true # perspective: no single transform to cull with
 	var bounds := Rect2(points[0], Vector2.ZERO)
 	for point in points:
 		bounds = bounds.expand(point)
@@ -3767,11 +3812,36 @@ func _polyline_visible(points: PackedVector2Array) -> bool:
 	return screen_bounds.grow(_road_cull_margin()).intersects(view_rect())
 
 
+func _steering_3d() -> bool:
+	return camera_3d != null and camera_3d.visible
+
+
+## Tilted: points go through the 3D camera's perspective.
+func _tilted() -> bool:
+	return _steering_3d() and not camera_3d.top_down
+
+
+## Where the 3D view's control sits in this one's coordinates.
+func _camera_offset() -> Vector2:
+	return camera_3d.global_position - global_position
+
+
+## Copy the 3D camera: its centre, scale and heading.
+func _follow_camera() -> void:
+	map_rotation = camera_3d.yaw
+	zoom = camera_3d.pixels_per_km() / _map_scale()
+	pan = _pan_for(camera_3d.view_center_km(), zoom)
+
+
 func _world_to_screen(world_position: Vector2) -> Vector2:
+	if _tilted():
+		return camera_3d.screen_of(world_position) + _camera_offset()
 	return size * 0.5 + view_pan + ((world_position - _world_center()) * _map_scale() * view_zoom).rotated(map_rotation)
 
 
 func _screen_to_world(screen_position: Vector2) -> Vector2:
+	if _tilted():
+		return camera_3d.world_at(screen_position - _camera_offset())
 	return _world_center() + ((screen_position - size * 0.5 - view_pan) / (_map_scale() * view_zoom)).rotated(-map_rotation)
 
 
@@ -3799,7 +3869,9 @@ func refresh_dynamic() -> void:
 
 
 func _sync_view() -> void:
-	if pan_bounds.has_area() and (camera_tween == null or not camera_tween.is_running()):
+	if _steering_3d():
+		_follow_camera()
+	elif pan_bounds.has_area() and (camera_tween == null or not camera_tween.is_running()):
 		var center: Vector2 = view_center_world()
 		var clamped := Vector2(clampf(center.x, pan_bounds.position.x, pan_bounds.end.x), clampf(center.y, pan_bounds.position.y, pan_bounds.end.y))
 		if clamped != center:
@@ -3840,6 +3912,11 @@ func focus_bounds(bounds: Rect2, animate: bool = true, duration: float = 0.35, f
 
 
 func _set_camera(world_center: Vector2, new_zoom: float) -> void:
+	if _steering_3d():
+		camera_3d.look_at_km(world_center, size.x / maxf(0.000001, _map_scale() * new_zoom))
+		_sync_view()
+		refresh_dynamic()
+		return
 	zoom = new_zoom
 	pan = _pan_for(world_center, zoom)
 	_sync_view()

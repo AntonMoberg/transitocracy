@@ -13,8 +13,11 @@ extends SubViewportContainer
 ## shows the same casings, sidewalks, junction pads, centre and lane lines, stop
 ## lines and crosswalks, plus street names lying on the road when close in.
 ##
-## Controls: drag to pan, right- or middle-drag (or Q/E) to rotate, wheel to zoom
-## towards the pointer, WASD/arrows to pan, Home to face north.
+## The camera is the City level's only one: straight down through an
+## orthographic lens (the top view), or tilted. The 2D map (RegionMap) lies on
+## top as the tool layer in both: it takes the input, steers this camera
+## (pan_screen, zoom_at, rotate_by, look_at_km) and draws its tools through
+## it (world_at, screen_of). WASD/arrows pan here, Q/E turn, Home faces north.
 
 const Roads = preload("res://scripts/simulation/road_link_data.gd")
 const Section = preload("res://scripts/simulation/street_cross_section.gd")
@@ -48,9 +51,6 @@ void fragment() {
 """
 const TRAFFIC_LIFT = 0.32
 const TRAFFIC_NO_DATA = Color("647687")
-
-signal point_clicked(world_km: Vector2, double_click: bool)
-signal point_hovered(world_km: Vector2, screen_position: Vector2)
 
 const PITCH = deg_to_rad(55.0) # camera angle below the horizon, fixed
 const FOV = 40.0
@@ -151,25 +151,16 @@ const RAIL_COLOR = Color("4a5055")
 const INFO_ALPHA = 0.4
 const PILLAR_SPACING_M = 60.0
 
-## Top-down: the City level's map view. The camera looks straight down with an
-## orthographic lens and follows the 2D map's camera, which handles input and
-## draws the tools on top; ground points line up exactly with the map's.
+## Top-down: the camera looks straight down with an orthographic lens as
+## tall as the tilted view's ground at the same distance, so switching keeps
+## the place and scale.
 var top_down := false
 var ortho_size_m := 1000.0
-var dragging := false
-var rotating := false
-var pressed_at := Vector2.ZERO
-## A tool that may take a left-drag instead of the view panning (as
-## RegionMap.grab_target).
-var grab_target: Object = null
-var grabbing := false
-var right_at := Vector2.ZERO
-var moved := false
 
 
 func _ready() -> void:
 	stretch = true
-	mouse_filter = Control.MOUSE_FILTER_STOP
+	mouse_filter = Control.MOUSE_FILTER_IGNORE # the 2D map on top takes the input
 	focus_mode = Control.FOCUS_CLICK
 	viewport = SubViewport.new()
 	viewport.msaa_3d = Viewport.MSAA_4X
@@ -241,9 +232,7 @@ func show_city(new_city_id: int, center_km: Vector2, view_width_km: float) -> vo
 	target = _to_metres(center_km)
 	# A tilted view loses detail towards the horizon, so open a little closer than
 	# the map's width would suggest.
-	distance = clampf(0.75 * view_width_km * 1000.0 / (2.0 * tan(deg_to_rad(FOV) * 0.5) * _aspect()), MIN_DISTANCE, max_distance)
-	if top_down:
-		_follow_map()
+	distance = clampf(view_width_km * 1000.0 / (2.0 * tan(deg_to_rad(FOV) * 0.5) * _aspect()), MIN_DISTANCE, max_distance)
 	visible = true
 	set_process(true)
 	_refresh_content(true)
@@ -252,26 +241,34 @@ func show_city(new_city_id: int, center_km: Vector2, view_width_km: float) -> vo
 
 func set_top_down(on: bool) -> void:
 	top_down = on
-	mouse_filter = Control.MOUSE_FILTER_IGNORE if on else Control.MOUSE_FILTER_STOP
-	if on:
-		_follow_map()
-	else:
+	if not on:
 		camera.projection = Camera3D.PROJECTION_PERSPECTIVE
-	if labels_node != null:
-		labels_node.visible = not on
 	_update_camera()
 
 
-## Copy the 2D map's camera: the ground at its centre, its scale and rotation.
-func _follow_map() -> void:
-	if map == null or map.size.y <= 0.0:
-		return
-	var pixels_per_km: float = map._map_scale() * map.view_zoom
-	target = _to_metres(map._screen_to_world(map.size * 0.5))
-	yaw = map.map_rotation
-	ortho_size_m = size.y / maxf(0.000001, pixels_per_km) * 1000.0
-	# The equivalent perspective distance drives detail and line widths.
-	distance = ortho_size_m / (2.0 * tan(deg_to_rad(FOV) * 0.5))
+## Look at `center_km` from far enough to show `width_km` across.
+func look_at_km(center_km: Vector2, width_km: float) -> void:
+	target = _to_metres(center_km)
+	distance = clampf(width_km * 1000.0 / (2.0 * tan(deg_to_rad(FOV) * 0.5) * _aspect()), MIN_DISTANCE, max_distance)
+	_clamp_target()
+	_update_camera()
+
+
+## Drag the ground under `from` to `to` (screen positions).
+func pan_screen(from: Vector2, to: Vector2) -> void:
+	target += _ground_at(from) - _ground_at(to)
+	_clamp_target()
+	_update_camera()
+
+
+## Screen pixels per km of ground at the centre of the view (exact from above).
+func pixels_per_km() -> float:
+	return size.y / maxf(0.000001, 2.0 * distance * tan(deg_to_rad(FOV) * 0.5) / 1000.0)
+
+
+## Whether a closer or further view is allowed (zoom_at's limits).
+func at_zoom_limit(factor: float) -> bool:
+	return (factor > 1.0 and distance <= MIN_DISTANCE * 1.001) or (factor < 1.0 and distance >= max_distance * 0.999)
 
 
 func hide_view() -> void:
@@ -280,7 +277,7 @@ func hide_view() -> void:
 
 
 ## The ground point at the centre of the view and the width of ground shown
-## there, for handing the camera back to the 2D map.
+## there.
 func view_center_km() -> Vector2:
 	return _to_km(target)
 
@@ -356,6 +353,7 @@ func _update_camera() -> void:
 	if top_down:
 		var look_down := Vector3(target.x, 0.0, target.y)
 		var north: Vector2 = Vector2(0.0, -1.0).rotated(-yaw)
+		ortho_size_m = 2.0 * distance * tan(deg_to_rad(FOV) * 0.5)
 		camera.projection = Camera3D.PROJECTION_ORTHOGONAL
 		camera.size = ortho_size_m
 		camera.position = look_down + Vector3.UP * 4000.0
@@ -420,73 +418,6 @@ func _clamp_target() -> void:
 	target = target.clamp(limits.position, limits.end)
 
 
-func _gui_input(event: InputEvent) -> void:
-	if event is InputEventMouseButton:
-		var button := event as InputEventMouseButton
-		match button.button_index:
-			MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN:
-				if button.pressed:
-					zoom_at(button.position, 1.18 if button.button_index == MOUSE_BUTTON_WHEEL_UP else 1.0 / 1.18)
-				accept_event()
-			MOUSE_BUTTON_LEFT:
-				if button.pressed:
-					dragging = true
-					moved = false
-					pressed_at = button.position
-					if button.double_click:
-						point_clicked.emit(world_at(button.position), true)
-						dragging = false
-						moved = true
-					else:
-						grabbing = grab_target != null and grab_target.grab(world_at(button.position))
-				else:
-					if grabbing:
-						grabbing = false
-						if moved:
-							grab_target.drop(world_at(button.position))
-							dragging = false
-							accept_event()
-							return
-						grab_target.let_go()
-					if dragging and not moved:
-						point_clicked.emit(world_at(button.position), false)
-					dragging = false
-				accept_event()
-			MOUSE_BUTTON_RIGHT, MOUSE_BUTTON_MIDDLE:
-				rotating = button.pressed
-				if button.button_index == MOUSE_BUTTON_RIGHT:
-					if button.pressed:
-						right_at = button.position
-					elif button.position.distance_to(right_at) <= 4.0 and grab_target != null:
-						grab_target.secondary(world_at(button.position))
-				accept_event()
-	elif event is InputEventMouseMotion:
-		var motion := event as InputEventMouseMotion
-		if rotating:
-			rotate_by(-motion.relative.x * 0.006)
-		elif grabbing:
-			if moved or motion.position.distance_to(pressed_at) > 4.0:
-				moved = true
-				grab_target.drag(world_at(motion.position))
-		elif dragging:
-			if moved or motion.position.distance_to(pressed_at) > 4.0:
-				moved = true
-				var before: Vector2 = _ground_at(motion.position - motion.relative)
-				var after: Vector2 = _ground_at(motion.position)
-				target += before - after
-				_clamp_target()
-				_update_camera()
-		else:
-			point_hovered.emit(world_at(motion.position), motion.position)
-	elif event is InputEventPanGesture:
-		var pan_gesture := event as InputEventPanGesture
-		target += Vector2(pan_gesture.delta.x, pan_gesture.delta.y).rotated(-yaw) * distance * 0.01
-		_clamp_target()
-		_update_camera()
-	elif event is InputEventMagnifyGesture:
-		zoom_at((event as InputEventMagnifyGesture).position, (event as InputEventMagnifyGesture).factor)
-
-
 func _keyboard_motion(delta: float) -> void:
 	var focus: Control = get_viewport().gui_get_focus_owner()
 	if focus is LineEdit or focus is TextEdit or focus is SpinBox:
@@ -521,10 +452,7 @@ func _keyboard_motion(delta: float) -> void:
 func _process(delta: float) -> void:
 	if not visible or host == null or host.region == null or city_id < 0:
 		return
-	if top_down:
-		_follow_map()
-		_update_camera()
-	elif get_viewport().gui_get_focus_owner() == self or get_global_rect().has_point(get_viewport().get_mouse_position()):
+	if get_global_rect().has_point(get_viewport().get_mouse_position()):
 		_keyboard_motion(delta)
 	check_timer -= delta
 	if check_timer <= 0.0:
@@ -918,7 +846,6 @@ func _place_street_names() -> void:
 	labels_key = key
 	var node := Node3D.new()
 	node.name = "StreetNames"
-	node.visible = not top_down # the map draws street names from above
 	_replace("labels_node", node)
 	if not close:
 		return
@@ -1762,7 +1689,7 @@ func _sync_draft() -> void:
 			_dashes(ghost, map.transit_ghost_path, ghost_m + 2.0 * _metres_per_pixel(), lift, Color.WHITE, ghost_m * 3.5)
 			_dashes(ghost, map.transit_ghost_path, ghost_m, lift + 0.05, Color("26363c"), ghost_m * 3.5)
 			_add_mesh(node, ghost, "transit")
-		# Markers only when tilted: the top view has the map's own above it.
+		# The markers, from above or tilted alike (the map draws none here).
 		var marks := Batch.new()
 		var scale: float = _line_scale()
 		var px_km: float = view_width_km() / maxf(1.0, size.x)
@@ -1791,10 +1718,8 @@ func _sync_draft() -> void:
 			else:
 				var pointer := Batch.new()
 				_side_marker(pointer, hover, map.transit_hover_travel, px_km, scale)
-				if not top_down:
-					_add_mesh(node, pointer, "pointer")
-		if not top_down:
-			_add_mesh(node, marks, "transit")
+				_add_mesh(node, pointer, "pointer")
+		_add_mesh(node, marks, "transit")
 	_replace("draft_node", node)
 
 

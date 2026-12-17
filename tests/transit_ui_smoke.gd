@@ -110,7 +110,7 @@ func _run() -> void:
 
 	# A built line is reshaped: drag its route to add a stop, drag a stop to
 	# move it, right-click one to take it out, then save (and undo).
-	_check(main.city_view.grab_target == tool and main.map_view.grab_target == tool, "the views hand drags to the line tool")
+	_check(main.map_view.grab_target == tool, "the map, the tool layer over both views, hands drags to the line tool")
 	_check(not tool.grab(points[0]), "nothing is grabbed while not drawing")
 	tool.start()
 	for index in range(3):
@@ -153,16 +153,16 @@ func _run() -> void:
 	_check(TransitNetwork.find_line(region, edited_id).stop_ids == original_stops, "undo puts the line back as it was")
 
 	# The same through the mouse, as a player does it: press on the route,
-	# drag and let go, in the map and in the 3D view.
+	# drag and let go, from above and tilted.
 	for in_3d in [false, true]:
 		main.set_3d_view(in_3d)
 		await _settle()
 		tool.edit_line(edited_id)
-		var view: Control = main.city_view if in_3d else main.map_view
+		var view: Control = main.map_view # on top in both, drawing through the one camera
 		var stops_before_drag: int = tool.stop_ids.size()
 		var leg_offsets: PackedFloat32Array = tool.planned.stop_offsets_km
 		var grab_at: Vector2 = _path_point(tool.planned.path_points, (leg_offsets[0] + leg_offsets[1]) * 0.5)
-		var from_screen: Vector2 = main.city_view.screen_of(grab_at) if in_3d else main.map_view._world_to_screen(grab_at)
+		var from_screen: Vector2 = main.map_view._world_to_screen(grab_at)
 		var to_screen: Vector2 = from_screen + Vector2(3.0, 9.0)
 		_mouse_move(view, from_screen)
 		_mouse_button(view, from_screen, true)
