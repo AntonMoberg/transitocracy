@@ -65,38 +65,53 @@ static func capacity(road_class: String, id: String) -> Dictionary:
 	}
 
 
+## The same, for each direction: [forward (right side), back (left side)].
+static func capacity_each_way(road_class: String, id: String) -> Array:
+	var result: Array = []
+	for side in [Section.SIDE_RIGHT, Section.SIDE_LEFT]:
+		result.append({
+			"cars": RoadGraph.capacity_per_lane(road_class) * Section.count(id, Section.CAR, 1, side),
+			"riders": BUS_LANE_RIDERS_HR * Section.count(id, Section.BUS, 1, side) + TRAM_RIDERS_HR * Section.count(id, Section.TRAM, 1, side),
+		})
+	return result
+
+
 ## Building `length_km` of a new road of this section: a lane each way per
 ## moving strip at the class's price, and the tram tracks.
 static func build_cost(road_class: String, id: String, length_km: float) -> int:
-	return roundi(length_km * (Roads.construction_cost(road_class) * maxi(1, Section.moving_lanes(id)) + TRAM_PER_KM * mini(1, Section.count(id, Section.TRAM))))
+	var lanes: float = (Section.moving_lanes(id, 1, Section.SIDE_RIGHT) + Section.moving_lanes(id, 1, Section.SIDE_LEFT)) * 0.5
+	var tram: float = 0.5 * (mini(1, Section.count(id, Section.TRAM, 1, Section.SIDE_RIGHT)) + mini(1, Section.count(id, Section.TRAM, 1, Section.SIDE_LEFT)))
+	return roundi(length_km * (Roads.construction_cost(road_class) * maxf(1.0, lanes) + TRAM_PER_KM * tram))
 
 
 ## The cost of rebuilding `before` as `after` along `length_km` of street:
 ## strips that change are rebuilt (a lane that only changes use is
 ## repainted), and new tram tracks are laid.
 static func rebuild_cost(before: String, after: String, length_km: float) -> int:
-	var old_strips: Array = Section.layout(before)
-	var new_strips: Array = Section.layout(after)
 	var rebuilt := 0.0
 	var repainted := 0
-	for placed in new_strips:
-		if placed[0] == Section.RESERVE:
-			continue
-		var same := false
-		var lane := false
-		for old in old_strips:
-			if absf(float(old[1]) - float(placed[1])) < 0.01 and absf(float(old[2]) - float(placed[2])) < 0.01:
-				same = old[0] == placed[0]
-				lane = old[0] in Section.MOVING and placed[0] in Section.MOVING and placed[0] != Section.TRAM and old[0] != Section.TRAM
-				break
-		if same:
-			continue
-		if lane:
-			repainted += 1
-		else:
-			rebuilt += float(placed[2]) - float(placed[1])
-	var tracks: int = maxi(0, Section.count(after, Section.TRAM) - Section.count(before, Section.TRAM))
-	return roundi(length_km * (2.0 * rebuilt * REBUILD_PER_M_KM + 2.0 * float(repainted) * REPAINT_PER_KM + float(tracks) * TRAM_PER_KM))
+	var tracks := 0.0
+	for side in [Section.SIDE_RIGHT, Section.SIDE_LEFT]:
+		var old_strips: Array = Section.layout(before, 1, side)
+		for placed in Section.layout(after, 1, side):
+			if placed[0] == Section.RESERVE:
+				continue
+			var same := false
+			var lane := false
+			for old in old_strips:
+				if absf(float(old[1]) - float(placed[1])) < 0.01 and absf(float(old[2]) - float(placed[2])) < 0.01:
+					same = old[0] == placed[0]
+					lane = old[0] in Section.MOVING and placed[0] in Section.MOVING and placed[0] != Section.TRAM and old[0] != Section.TRAM
+					break
+			if same:
+				continue
+			if lane:
+				repainted += 1
+			else:
+				rebuilt += float(placed[2]) - float(placed[1])
+		# A track pair (TRAM_PER_KM) is a track each side.
+		tracks += 0.5 * maxi(0, Section.count(after, Section.TRAM, 1, side) - Section.count(before, Section.TRAM, 1, side))
+	return roundi(length_km * (rebuilt * REBUILD_PER_M_KM + float(repainted) * REPAINT_PER_KM + tracks * TRAM_PER_KM))
 
 
 ## The change of a target's section to `after`: {ok, reason, problems,
@@ -118,7 +133,7 @@ static func preview(region, target: Dictionary, after: String) -> Dictionary:
 		return result
 	# The strips may use the width of the street as built, even where its
 	# right of way is narrower (local streets fill theirs to the lots).
-	var problems: PackedStringArray = Section.problems(after, _used(before) * 2.0)
+	var problems: PackedStringArray = Section.problems(after, Section.used_m(before))
 	result.problems = problems
 	if not problems.is_empty():
 		result.reason = problems[0]
@@ -185,12 +200,3 @@ static func _stored(id: String, road_class: String, lanes: int) -> String:
 	if id.begins_with(preset + "@"):
 		return id.substr(preset.length())
 	return id
-
-
-## Width each side its strips take, in metres (without the reserve).
-static func _used(id: String) -> float:
-	var used := 0.0
-	for strip in Section.strips(id):
-		if strip[0] != Section.RESERVE:
-			used += float(strip[1])
-	return used

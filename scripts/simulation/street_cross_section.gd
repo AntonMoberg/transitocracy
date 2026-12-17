@@ -13,7 +13,15 @@ extends RefCounted
 ##    widen to three lanes each way;
 ##  - any id followed by "@<metres>": the same strips on another right of way
 ##    (the rest of it is reserve lawn);
-##  - "s:<right of way m>:<code><width>|..." for an edited section (encode).
+##  - "s:<right of way m>:<code><width>|..." for an edited section (encode),
+##    one side mirrored; "s:<m>:<right side>/<left side>" gives each side its
+##    own strips. The right side is the one to the right of the street's drawn
+##    direction (traffic keeps right: the forward lanes); SIDE_RIGHT, SIDE_LEFT.
+##
+## Values of the whole street (carriageway, parking, verge...) are those of
+## its wider side, so a street is paved and fronted as if both sides were it;
+## car_lanes and counts are the fewer of the two sides'. Pass `side` where
+## each side matters (lanes, walks, bike lanes, stops).
 ##
 ## The road class stays the street's role in the network (junction priority,
 ## route preferences); every helper here takes a section id or, for today's
@@ -38,6 +46,8 @@ const VERGE := "verge"
 const SIDEWALK := "sidewalk"
 const RESERVE := "reserve"
 const TRANSITWAY_ROW_M := 14.0
+const SIDE_RIGHT := 0
+const SIDE_LEFT := 1
 const KINDS := [MEDIAN, CAR, BUS, TRAM, PARKING, BIKE, KERB, VERGE, SIDEWALK, RESERVE]
 const CODES := {MEDIAN: "m", CAR: "c", BUS: "b", TRAM: "t", PARKING: "p", BIKE: "y", KERB: "k", VERGE: "v", SIDEWALK: "w", RESERVE: "r"}
 ## Strips vehicles drive in.
@@ -123,16 +133,41 @@ static func with_row(id: String, row_m: float) -> String:
 	return "%s@%s" % [base, _number(row_m)]
 
 
-## An edited section's id: `strips` [[kind, metres], ...] from the centre out.
-static func encode(row_m: float, strips: Array) -> String:
+## An edited section's id: `strips` [[kind, metres], ...] from the centre out
+## on the right side, and on the left (empty or the same: mirrored).
+static func encode(row_m: float, strips: Array, left: Array = []) -> String:
+	var right: String = _encode_side(strips)
+	var other: String = _encode_side(left) if not left.is_empty() else right
+	return "s:%s:%s" % [_number(row_m), right if other == right else right + "/" + other]
+
+
+static func _encode_side(strips: Array) -> String:
 	var parts := PackedStringArray()
 	for strip in strips:
 		parts.append("%s%s" % [CODES[strip[0]], _number(float(strip[1]))])
-	return "s:%s:%s" % [_number(row_m), "|".join(parts)]
+	return "|".join(parts)
 
 
-static func strips(street: String, lanes: int = 1) -> Array:
-	return of(street, lanes).strips
+## The strips of a side (the right one by default), from the centre out.
+static func strips(street: String, lanes: int = 1, side: int = SIDE_RIGHT) -> Array:
+	return _side(street, lanes, side).strips
+
+
+## Whether both sides have the same strips.
+static func mirrored(street: String, lanes: int = 1) -> bool:
+	return of(street, lanes).get("sides", []).is_empty()
+
+
+## A side's own values (as `of`, for that side as if mirrored).
+static func _side(street: String, lanes: int, side: int) -> Dictionary:
+	var section: Dictionary = of(street, lanes)
+	var sides: Array = section.get("sides", [])
+	return section if sides.is_empty() else sides[side]
+
+
+## A side's half of the carriageway, from the centre line to its kerb.
+static func half_carriageway(street: String, lanes: int = 1, side: int = SIDE_RIGHT) -> float:
+	return _side(street, lanes, side).carriageway * 0.5
 
 
 static func row_km(street: String, lanes: int = 1) -> float:
@@ -148,10 +183,13 @@ static func car_lanes(street: String, lanes: int = 1) -> int:
 	return of(street, lanes).car_lanes
 
 
-## Lanes each way of a kind (CAR, BUS, TRAM...).
-static func count(street: String, kind: String, lanes: int = 1) -> int:
+## Lanes each way of a kind (CAR, BUS, TRAM...): on one side, or the fewer
+## of the two (side -1).
+static func count(street: String, kind: String, lanes: int = 1, side: int = -1) -> int:
+	if side < 0 and not mirrored(street, lanes):
+		return mini(count(street, kind, lanes, SIDE_RIGHT), count(street, kind, lanes, SIDE_LEFT))
 	var total := 0
-	for strip in of(street, lanes).strips:
+	for strip in _side(street, lanes, maxi(side, 0)).strips:
 		if strip[0] == kind:
 			total += 1
 	return total
@@ -164,9 +202,13 @@ static func transitway(kind: String) -> String:
 	return encode(TRANSITWAY_ROW_M, [[MEDIAN, 0.35], [kind, TRAM_M if kind == TRAM else LANE_M], [KERB, KERB_M], [VERGE, 0.8], [SIDEWALK, 2.0]])
 
 
-## No car lane at all: the street carries only buses or trams.
+## No car lane at all, either side: the street carries only buses or trams.
 static func transit_only(street: String, lanes: int = 1) -> bool:
-	return street != "" and car_lanes(street, lanes) == 0
+	if street == "":
+		return false
+	if mirrored(street, lanes):
+		return car_lanes(street, lanes) == 0
+	return count(street, CAR, lanes, SIDE_RIGHT) + count(street, CAR, lanes, SIDE_LEFT) == 0
 
 
 ## Whether `kind`'s vehicles (BUS or TRAM) may run on it: any street with cars
@@ -175,17 +217,17 @@ static func carries(street: String, kind: String, lanes: int = 1) -> bool:
 	return not transit_only(street, lanes) or count(street, kind, lanes) > 0
 
 
-static func moving_lanes(street: String, lanes: int = 1) -> int:
+static func moving_lanes(street: String, lanes: int = 1, side: int = SIDE_RIGHT) -> int:
 	var total := 0
-	for strip in of(street, lanes).strips:
+	for strip in _side(street, lanes, side).strips:
 		if strip[0] in MOVING:
 			total += 1
 	return total
 
 
-## Kerbside parking, each side.
-static func parking(street: String, lanes: int = 1) -> float:
-	return of(street, lanes).parking
+## Kerbside parking, each side (side -1: the wider).
+static func parking(street: String, lanes: int = 1, side: int = -1) -> float:
+	return of(street, lanes).parking if side < 0 else _side(street, lanes, side).parking
 
 
 ## Kerb to kerb: travel lanes, the middle strip and both parking lanes.
@@ -235,9 +277,15 @@ static func roadside(street: String, lanes: int = 1) -> float:
 	return of(street, lanes).roadside
 
 
-## From the carriageway's edge to the middle of the sidewalk.
-static func walk_middle(street: String, lanes: int = 1) -> float:
-	return of(street, lanes).walk_middle
+## From the carriageway's edge to the middle of the sidewalk (side -1: the
+## wider street's).
+static func walk_middle(street: String, lanes: int = 1, side: int = -1) -> float:
+	return of(street, lanes).walk_middle if side < 0 else _side(street, lanes, side).walk_middle
+
+
+## A side's sidewalk width (side -1: the wider street's).
+static func side_sidewalk(street: String, lanes: int = 1, side: int = SIDE_RIGHT) -> float:
+	return _side(street, lanes, side).sidewalk
 
 
 static func exclusion(points: PackedVector2Array, street: String, lanes: int = 1) -> Array[PackedVector2Array]:
@@ -246,23 +294,25 @@ static func exclusion(points: PackedVector2Array, street: String, lanes: int = 1
 
 ## Where each strip lies, each side: [[kind, inner m, outer m], ...] from
 ## the centre out.
-static func layout(street: String, lanes: int = 1) -> Array:
+static func layout(street: String, lanes: int = 1, side: int = SIDE_RIGHT) -> Array:
 	var result: Array = []
 	var at := 0.0
-	for strip in of(street, lanes).strips:
+	for strip in _side(street, lanes, side).strips:
 		result.append([strip[0], at, at + float(strip[1])])
 		at += float(strip[1])
 	return result
 
 
-## The lanes vehicles drive in, from the centre out: [[kind, middle m], ...].
-static func moving(street: String, lanes: int = 1) -> Array:
-	return of(street, lanes).moving
+## The lanes vehicles drive in on a side, from the centre out:
+## [[kind, middle m], ...].
+static func moving(street: String, lanes: int = 1, side: int = SIDE_RIGHT) -> Array:
+	return _side(street, lanes, side).moving
 
 
-## Middle of the first strip of `kind` from the centre, in metres, or -1.
-static func strip_middle(street: String, kind: String, lanes: int = 1) -> float:
-	for placed in layout(street, lanes):
+## Middle of the first strip of `kind` from the centre on a side, in metres,
+## or -1.
+static func strip_middle(street: String, kind: String, lanes: int = 1, side: int = SIDE_RIGHT) -> float:
+	for placed in layout(street, lanes, side):
 		if placed[0] == kind:
 			return (float(placed[1]) + float(placed[2])) * 0.5
 	return -1.0
@@ -275,15 +325,31 @@ static func strip_middle(street: String, kind: String, lanes: int = 1) -> float:
 static func problems(id: String, fit_m: float = -1.0) -> PackedStringArray:
 	var result := PackedStringArray()
 	var section: Dictionary = of(id)
-	var used := 0.0
-	for strip in section.strips:
-		if strip[0] != RESERVE:
-			used += float(strip[1])
-	var room: float = maxf(section.row_m, fit_m) * 0.5
+	var used: float = used_m(id)
+	var room: float = maxf(section.row_m, fit_m)
 	if used > room + 0.01:
-		result.append("The strips need %.1f m but the right of way holds %.1f m." % [used * 2.0, room * 2.0])
+		result.append("The strips need %.1f m but the right of way holds %.1f m." % [used, room])
+	for side in ([SIDE_RIGHT] if mirrored(id) else [SIDE_RIGHT, SIDE_LEFT]):
+		for problem in _side_problems(_side(id, 1, side).strips):
+			if not result.has(problem):
+				result.append(problem)
+	return result
+
+
+## Metres across both sides' strips, reserve lawn left out.
+static func used_m(id: String, lanes: int = 1) -> float:
+	var total := 0.0
+	for side in [SIDE_RIGHT, SIDE_LEFT]:
+		for strip in _side(id, lanes, side).strips:
+			if strip[0] != RESERVE:
+				total += float(strip[1])
+	return total
+
+
+static func _side_problems(strips: Array) -> PackedStringArray:
+	var result := PackedStringArray()
 	var moving: Array = []
-	for strip in section.strips:
+	for strip in strips:
 		if strip[0] in MOVING:
 			moving.append(strip[0])
 	if moving.is_empty():
@@ -356,13 +422,13 @@ static func _parse(id: String) -> Dictionary:
 	var section: Dictionary
 	if base.begins_with("s:"):
 		var parts: PackedStringArray = base.split(":", true, 2)
-		var strips: Array = []
-		if parts.size() > 2:
-			for part in parts[2].split("|", false):
-				var kind: String = CODES.find_key(part.left(1)) if CODES.values().has(part.left(1)) else ""
-				if kind != "":
-					strips.append([kind, part.substr(1).to_float()])
-		section = _derive(id, strips, parts[1].to_float() if parts.size() > 1 else 0.0)
+		var halves: PackedStringArray = parts[2].split("/") if parts.size() > 2 else PackedStringArray([""])
+		var row: float = parts[1].to_float() if parts.size() > 1 else 0.0
+		var right: Array = _parse_side(halves[0])
+		if halves.size() > 1:
+			section = _derive_sides(id, right, _parse_side(halves[1]), row)
+		else:
+			section = _derive(id, right, row)
 	else:
 		var dash: int = base.rfind("-")
 		var road_class: String = base.left(dash).capitalize() if dash > 0 else "Local"
@@ -379,6 +445,47 @@ static func _parse(id: String) -> Dictionary:
 			used += float(strip[1])
 		section.front = section.widening + maxf(0.0, row_override * 0.5 - used)
 	return section
+
+
+static func _parse_side(text: String) -> Array:
+	var strips: Array = []
+	for part in text.split("|", false):
+		var kind: String = CODES.find_key(part.left(1)) if CODES.values().has(part.left(1)) else ""
+		if kind != "":
+			strips.append([kind, part.substr(1).to_float()])
+	return strips
+
+
+## Each side derived on its own (as if it were mirrored), and the whole street
+## as its wider side, with the fewer car lanes.
+static func _derive_sides(id: String, right: Array, left: Array, row: float) -> Dictionary:
+	var used := [0.0, 0.0]
+	for index in range(2):
+		for strip in [right, left][index]:
+			used[index] += float(strip[1])
+	var sides: Array = []
+	for index in range(2):
+		sides.append(_derive(id, [right, left][index], row))
+	# Room this side's strips leave for its front: the right of way less both
+	# sides' strips, shared alike.
+	var spare: float = maxf(0.0, row * 0.5 - (used[0] + used[1]) * 0.5)
+	for index in range(2):
+		sides[index].front = sides[index].widening + spare
+	var wide: Dictionary = (sides[0] if sides[0].carriageway >= sides[1].carriageway else sides[1]).duplicate()
+	wide.id = id
+	wide.row_m = row
+	wide.row_km = row * 0.001
+	wide.strips = right
+	wide.car_lanes = mini(sides[0].car_lanes, sides[1].car_lanes)
+	# A side with no car lane (a one-way street, or a bus lane against its
+	# flow): the road network still counts a lane each way.
+	if wide.car_lanes == 0 and sides[0].car_lanes + sides[1].car_lanes > 0:
+		wide.car_lanes = 1
+	for name in ["parking", "verge", "sidewalk", "roadside", "walk_middle", "widening", "front"]:
+		wide[name] = maxf(float(sides[0][name]), float(sides[1][name]))
+	wide.moving = sides[0].moving
+	wide["sides"] = sides
+	return wide
 
 
 static func _derive(id: String, strips: Array, row: float) -> Dictionary:

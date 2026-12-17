@@ -63,8 +63,13 @@ static func _markings(additions:Array,f:Dictionary,path:PackedVector2Array,ident
 		_strips(additions,f.section,path,identity)
 	for side in [-1.0,1.0]:
 		if edited:
+			# This side of the section (offset_path's -1 is its right side).
+			var own:int=Section.SIDE_RIGHT if side<0.0 else Section.SIDE_LEFT
+			var travel:Array=Section.layout(f.section,1,own).filter(func(strip:Array)->bool:return strip[0] in Section.MOVING or strip[0]==Section.MEDIAN)
+			edge_m=float(travel[-1][2]) if not travel.is_empty() else edge_m
+			parking_m=Section.parking(f.section,1,own) if parking else 0.0
 			# Lines between the lanes, wherever the section puts them.
-			var placed:Array=Section.layout(f.section).filter(func(strip:Array)->bool:return strip[0] in Section.MOVING)
+			var placed:Array=Section.layout(f.section,1,own).filter(func(strip:Array)->bool:return strip[0] in Section.MOVING)
 			for lane in range(1,placed.size()):
 				var lane_path:=offset_path(path,side*float(placed[lane][1])*.001)
 				additions.append({"identity":identity+":lane:%s:%d" % [side,lane],"kind":"line","layer":"street_details","points":lane_path,"meters":PAINT_M*(2.0 if placed[lane][0]!=placed[lane-1][0] else 1.0),"slot":-7,"min_ppk":2000.0})
@@ -112,32 +117,51 @@ static func _markings(additions:Array,f:Dictionary,path:PackedVector2Array,ident
 ## Colours of an edited section's own strips, painted on the street.
 const STRIP_COLORS:={"bus":Color(.74,.30,.25),"tram":Color(.55,.50,.44),"bike":Color(.36,.62,.40),"median":Color(.62,.72,.56)}
 const RAIL_COLOR:=Color(.36,.37,.39)
+## The narrower side's walk, painted over the paving its wider side needs.
+const FILL_COLOR:=Color(.80,.79,.75)
 const RAIL_GAUGE_M:=1.435
 
 
 ## An edited section's bus lanes, tram tracks, bike lanes and planted
-## medians as coloured strips along `path`, both sides (one quad a stretch,
-## so each stays convex), with a tram track's rails.
+## medians as coloured strips along `path`, each side its own (one quad a
+## stretch, so each stays convex), with a tram track's rails. The street is
+## paved as wide as its wider side: the narrower side's kerb, verge and walk
+## are painted over the paving beyond it.
 static func _strips(additions:Array,section:String,path:PackedVector2Array,identity:String) -> void:
-	for placed in Section.layout(section):
+	var envelope:float=Section.carriageway(section)*.5
+	for side in [-1.0,1.0]:
+		var own:int=Section.SIDE_RIGHT if side<0.0 else Section.SIDE_LEFT
+		var half:float=Section.half_carriageway(section,1,own)
+		if envelope-half>.05:
+			var near:=offset_path(path,side*half*.001)
+			var far:=offset_path(path,side*envelope*.001)
+			for i in range(1,path.size()):
+				additions.append({"identity":"%s:strip:fill:%s:%d"%[identity,side,i],"kind":"block","layer":"street_details","points":PackedVector2Array([near[i-1],near[i],far[i],far[i-1]]),"color":FILL_COLOR,"min_ppk":300.0})
+		_side_strips(additions,section,path,identity,side,own)
+
+
+static func _side_strips(additions:Array,section:String,path:PackedVector2Array,identity:String,side:float,own:int) -> void:
+	var mirrored:bool=Section.mirrored(section)
+	for placed in Section.layout(section,1,own):
 		var kind:String=placed[0]
 		if not STRIP_COLORS.has(kind): continue
 		if kind==Section.MEDIAN and float(placed[2])<1.0: continue # a painted line, not a planted median
-		for side in ([1.0] if kind==Section.MEDIAN else [-1.0,1.0]):
-			var inner:float=(-float(placed[2]) if kind==Section.MEDIAN else side*float(placed[1]))*.001
-			var outer:float=side*float(placed[2])*.001
-			var near:=offset_path(path,inner)
-			var far:=offset_path(path,outer)
-			for i in range(1,path.size()):
-				additions.append({"identity":"%s:strip:%s:%s:%d"%[identity,kind,side,i],"kind":"block","layer":"street_details","points":PackedVector2Array([near[i-1],near[i],far[i],far[i-1]]),"color":STRIP_COLORS[kind],"min_ppk":700.0})
-			if kind==Section.TRAM:
-				var middle:float=(float(placed[1])+float(placed[2]))*.5
-				for rail in [-1.0,1.0]:
-					var at:float=side*(middle+rail*RAIL_GAUGE_M*.5)
-					var a:=offset_path(path,(at-.09)*.001)
-					var b:=offset_path(path,(at+.09)*.001)
-					for i in range(1,path.size()):
-						additions.append({"identity":"%s:rail:%s:%s:%d"%[identity,side,rail,i],"kind":"block","layer":"street_details","points":PackedVector2Array([a[i-1],a[i],b[i],b[i-1]]),"color":RAIL_COLOR,"min_ppk":1500.0})
+		# A mirrored median is drawn whole, across the centre line, once.
+		if kind==Section.MEDIAN and mirrored and side<0.0: continue
+		var inner:float=(-float(placed[2]) if kind==Section.MEDIAN and mirrored else side*float(placed[1]))*.001
+		var outer:float=side*float(placed[2])*.001
+		var near:=offset_path(path,inner)
+		var far:=offset_path(path,outer)
+		for i in range(1,path.size()):
+			additions.append({"identity":"%s:strip:%s:%s:%d"%[identity,kind,side,i],"kind":"block","layer":"street_details","points":PackedVector2Array([near[i-1],near[i],far[i],far[i-1]]),"color":STRIP_COLORS[kind],"min_ppk":700.0})
+		if kind==Section.TRAM:
+			var middle:float=(float(placed[1])+float(placed[2]))*.5
+			for rail in [-1.0,1.0]:
+				var at:float=side*(middle+rail*RAIL_GAUGE_M*.5)
+				var a:=offset_path(path,(at-.09)*.001)
+				var b:=offset_path(path,(at+.09)*.001)
+				for i in range(1,path.size()):
+					additions.append({"identity":"%s:rail:%s:%s:%d"%[identity,side,rail,i],"kind":"block","layer":"street_details","points":PackedVector2Array([a[i-1],a[i],b[i],b[i-1]]),"color":RAIL_COLOR,"min_ppk":1500.0})
 
 
 ## The point `station` km along `path` (carried on straight past its ends),

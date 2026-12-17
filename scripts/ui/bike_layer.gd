@@ -272,10 +272,11 @@ func draw(delta: float) -> void:
 func _edge(track) -> float:
 	var lanes = layer.lanes
 	var section: String = lanes.way_section[track.way]
-	var bike: float = Section.strip_middle(section, Section.BIKE)
+	var side: int = track.way & 1 # the way's own side of the street (TrafficLanes)
+	var bike: float = Section.strip_middle(section, Section.BIKE, 1, side)
 	if bike >= 0.0:
 		return bike - lanes.way_tracks[track.way][-1].offset
-	return EDGE_M if Section.parking(section) > 0.0 else EDGE_AT_KERB_M
+	return EDGE_M if Section.parking(section, 1, side) > 0.0 else EDGE_AT_KERB_M
 
 
 ## A bicycle along +x and its rider, whose legs go round.

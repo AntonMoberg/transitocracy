@@ -165,6 +165,38 @@ func _road_tool(main, collector, bus: String) -> void:
 	tool._diagram_input(_motion(Vector2(last_x, y)))
 	tool._diagram_input(_press(Vector2(last_x, y), false))
 	_check(tool.strips[-1] == moved, "dragging a strip moves it")
+	# A palette tile dropped on the street adds a strip there; a strip dragged
+	# off the street goes.
+	tool.use_preset(Section.preset_id("Collector", 1), "Collector")
+	frame = tool._frame()
+	spans = tool._spans()
+	var count: int = tool.strips.size()
+	var drop_at := Vector2(frame.middle + float(spans[1][1]) * frame.scale - 1.0, y)
+	_check(tool._can_drop(drop_at, {"section_strip": Section.BIKE}), "the street takes a dropped tile")
+	tool._drop_tile(drop_at, {"section_strip": Section.BIKE})
+	_check(tool.strips.size() == count + 1 and tool.strips[2][0] == Section.BIKE and tool.sides[1][2][0] == Section.BIKE, "a dropped bike lane lands where it was dropped, both sides (%s)" % str(tool.strips))
+	frame = tool._frame()
+	spans = tool._spans()
+	var bike_x: float = frame.middle + (float(spans[2][0]) + float(spans[2][1])) * 0.5 * frame.scale
+	tool._diagram_input(_press(Vector2(bike_x, y), true))
+	tool._diagram_input(_motion(Vector2(bike_x, y + 20.0)))
+	tool._diagram_input(_motion(Vector2(bike_x, tool.diagram.size.y + 80.0)))
+	tool._diagram_input(_press(Vector2(bike_x, tool.diagram.size.y + 80.0), false))
+	_check(tool.strips.size() == count and not tool.strips.any(func(strip: Array) -> bool: return strip[0] == Section.BIKE), "a strip dragged off the street is taken away")
+	# Right of way buttons.
+	tool.row_buttons[20.0].pressed.emit()
+	_check(is_equal_approx(tool.row_m, 20.0) and tool.row_buttons[20.0].button_pressed, "a right of way button sets the land (%.1f m)" % tool.row_m)
+	# Unmirrored: a bus lane on one side only.
+	tool.mirror_box.button_pressed = false
+	_check(not tool.mirror, "Mirror can be turned off")
+	frame = tool._frame()
+	spans = tool._spans(0)
+	tool._drop_tile(Vector2(frame.middle + float(spans[1][1]) * frame.scale - 1.0, y), {"section_strip": Section.BUS})
+	var one_side: String = main.road_draw.section
+	_check(Section.count(one_side, Section.BUS, 1, 0) == 1 and Section.count(one_side, Section.BUS, 1, 1) == 0 and not Section.mirrored(one_side), "a strip dropped unmirrored is on one side only (%s)" % one_side)
+	_check(Section.problems(one_side).is_empty() and tool.design_problem() == "", "the one-sided section is valid")
+	tool.mirror_box.button_pressed = true
+	_check(Section.mirrored(main.road_draw.section) or main.road_draw.section == "", "Mirror on makes the sides alike again")
 	main._choose_hud_tool(6)
 	await process_frame
 

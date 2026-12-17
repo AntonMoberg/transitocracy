@@ -57,12 +57,23 @@ func _run() -> void:
 	await RenderingServer.frame_post_draw
 	root.get_texture().get_image().save_png("user://section_tool_built.png")
 	print("saved section_tool_built")
-	# Then a tram pair in the middle and a bus lane at each kerb, on land
-	# the road takes, seen up close in 3D.
-	tool.strips = [[Section.MEDIAN, 0.35], [Section.TRAM, Section.TRAM_M], [Section.CAR, Section.LANE_M], [Section.BUS, Section.LANE_M], [Section.KERB, Section.KERB_M], [Section.VERGE, 0.8], [Section.SIDEWALK, 2.0]]
-	tool.row_m = 28.0
+	# Then, unmirrored, a bus lane on one side and two car lanes with parking
+	# on the other, on land the road takes, seen up close in 3D.
+	tool.mirror_box.button_pressed = false
+	tool.sides = [
+		[[Section.MEDIAN, 0.35], [Section.CAR, Section.LANE_M], [Section.BUS, Section.LANE_M], [Section.BIKE, Section.BIKE_M], [Section.KERB, Section.KERB_M], [Section.VERGE, 0.8], [Section.SIDEWALK, 2.0]],
+		[[Section.MEDIAN, 0.35], [Section.CAR, Section.LANE_M], [Section.CAR, Section.LANE_M], [Section.PARKING, Section.PARKING_M], [Section.KERB, Section.KERB_M], [Section.VERGE, 0.8], [Section.SIDEWALK, 2.0]],
+	]
+	tool.row_m = 25.0
+	tool.selected = 2
+	tool.selected_side = 0
 	tool._refresh()
-	print("tram and bus: %s" % tool.summary.text)
+	for frame in range(30):
+		await process_frame
+	await RenderingServer.frame_post_draw
+	root.get_texture().get_image().save_png("user://section_tool_sides.png")
+	tool._refresh()
+	print("one-sided: %s  %s" % [tool.draft(), tool.summary.text])
 	tool.apply()
 	await process_frame
 	while main.road_rebuild_thread != null or main._region_snapshot_busy():

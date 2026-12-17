@@ -53,7 +53,27 @@ func _initialize() -> void:
 		if ":strip:" in String(addition.identity):
 			kinds[String(addition.identity).get_slice(":strip:", 1).get_slice(":", 0)] = true
 	_check(kinds.has("bus") and kinds.has("bike"), "bus and bike lanes are painted (%s)" % str(kinds.keys()))
+	_one_sided()
 	_finish()
+
+
+## A street whose sides differ: a bus lane on the right (forward) side only,
+## two car lanes on the left.
+func _one_sided() -> void:
+	var right: Array = [["median", 0.35], ["car", 3.25], ["bus", 3.25], ["kerb", 0.15], ["verge", 0.8], ["sidewalk", 2.0]]
+	var left: Array = [["median", 0.35], ["car", 3.25], ["car", 3.25], ["parking", 2.4], ["kerb", 0.15], ["verge", 0.8], ["sidewalk", 2.0]]
+	var id: String = Section.encode(26.0, right, left)
+	_check(id.contains("/") and not Section.mirrored(id), "a two-sided id (%s)" % id)
+	_check(Section.encode(26.0, right, right) == Section.encode(26.0, right), "alike sides encode as one")
+	_check(Section.strips(id, 1, Section.SIDE_LEFT) == left and Section.count(id, "bus", 1, Section.SIDE_RIGHT) == 1 and Section.count(id, "bus") == 0, "each side reads its own strips")
+	_check(Section.car_lanes(id) == 1 and Section.problems(id).is_empty(), "the road counts its fewer car lanes and is valid")
+	_check(is_equal_approx(Section.carriageway(id), 2.0 * (0.35 + 6.5 + 2.4)), "it is paved as wide as its wider side")
+	var lanes = Lanes.build([{"key": "a", "path": PackedVector2Array([Vector2.ZERO, Vector2(0.3, 0.0)]), "class": "Collector", "section": id,
+		"lanes": 1, "speed": 10.0, "source": [0, 0, 0], "stations": PackedFloat32Array(), "separated": false}], Vector2.ZERO)
+	_check(lanes.way_tracks[0].size() == 1 and lanes.transit_track(0, "bus") != null, "the forward way has a car lane and the bus lane")
+	_check(lanes.way_tracks[1].size() == 2 and lanes.transit_track(1, "bus") == null, "the way back has two car lanes")
+	var heading: Dictionary = {"id": 1, "mode": "Bus", "point": Vector2.ZERO, "heading": 0.0, "road_class": "Collector"}
+	_check(StopSites.site(heading, 1, 1, id).kind == StopSites.KERB and StopSites.site(heading, 1, -1, id).kind == StopSites.BULB, "a stop on each side follows that side's strips")
 
 
 func _finish() -> void:

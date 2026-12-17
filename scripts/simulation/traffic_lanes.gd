@@ -552,7 +552,7 @@ func _add_street(street: Dictionary, line: PackedVector2Array, part: int, lookup
 		way_jogs.append(jogs)
 		var tracks: Array = []
 		var transit: Array = []
-		for placed in Section.moving(way_section[way]):
+		for placed in Section.moving(way_section[way], 1, way & 1): # forward ways (even) keep to the right side
 			var track := Track.new()
 			track.points = path
 			track.way = way

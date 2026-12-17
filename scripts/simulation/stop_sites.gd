@@ -68,10 +68,11 @@ const INNER_EDGE_M := 0.35 + Section.LANE_M
 ## The kind of site a stop of `mode` gets on a street of this class and
 ## lanes, or of `section` (StreetCrossSection) when given: a tram pair in the
 ## middle gets an island, a bus lane or tram track at the kerb a kerb stop.
-static func kind_for(mode: String, road_class: String, lanes: int, section: String = "") -> String:
+## `side`: the side of the street the stop stands on (Section.SIDE_RIGHT/LEFT).
+static func kind_for(mode: String, road_class: String, lanes: int, section: String = "", side: int = Section.SIDE_RIGHT) -> String:
 	var street: String = section if section != "" else road_class
 	if section != "":
-		var moving: Array = Section.moving(section)
+		var moving: Array = Section.moving(section, lanes, side)
 		# A busway or tramway: platforms at its kerbs.
 		if Section.transit_only(section):
 			return KERB
@@ -82,9 +83,9 @@ static func kind_for(mode: String, road_class: String, lanes: int, section: Stri
 	# An island only where the lanes outside it swing into the parking lane:
 	# a stop never widens the street. Without parking, trams run in the
 	# kerb lane there (TransitNetwork.tram_kerb_lane) and stop at the kerb.
-	if mode == "Tram" and lanes >= 2 and Section.parking(street, lanes) > 0.0:
+	if mode == "Tram" and lanes >= 2 and Section.parking(street, lanes, side) > 0.0:
 		return ISLAND
-	return BULB if Section.parking(street, lanes) > 0.0 else KERB
+	return BULB if Section.parking(street, lanes, side) > 0.0 else KERB
 
 
 ## The section of the street of `road_class` at a point (km): the nearest
@@ -258,10 +259,12 @@ static func site(stop: Dictionary, lanes: int, sign: int, section: String = "") 
 	var mode: String = String(stop.mode)
 	var heading := Vector2.from_angle(float(stop.get("heading", 0.0)))
 	var travel: Vector2 = heading * float(sign)
-	var kind: String = kind_for(mode, road_class, lanes, section)
-	var parking: float = Section.parking(section)
+	# The street's right side is the one right of its heading.
+	var side: int = Section.SIDE_RIGHT if sign > 0 else Section.SIDE_LEFT
+	var kind: String = kind_for(mode, road_class, lanes, section, side)
+	var parking: float = Section.parking(section, lanes, side)
 	# An island stands beside the inner lane: its outer edge.
-	var inner: Array = Section.layout(section).filter(func(placed: Array) -> bool: return placed[0] in Section.MOVING)
+	var inner: Array = Section.layout(section, lanes, side).filter(func(placed: Array) -> bool: return placed[0] in Section.MOVING)
 	var edge_m: float = (float(inner[0][2]) if not inner.is_empty() else INNER_EDGE_M) if kind == ISLAND else Section.travelway(section) * 0.5
 	return {
 		"stop_id": int(stop.id), "mode": mode, "kind": kind, "point": stop.point,
