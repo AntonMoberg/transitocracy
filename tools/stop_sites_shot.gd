@@ -124,6 +124,13 @@ func _run() -> void:
 		_move(main.map_view, ahead + heading.orthogonal() * -side * 0.004)
 		await _shot("hover_side_%s" % ("right" if side > 0.0 else "left"))
 	tool.cancel()
+	# Removing stops: the chosen mode's stops to click, the one under the
+	# pointer ringed.
+	tool.start_removing()
+	await _settle(2)
+	_move(main.map_view, TransitNetwork.stop_marker(street, tool._px_km()))
+	await _shot("remove_stops")
+	tool.cancel()
 	# Drawing a new line: the others step back, and the way to the pointer shows.
 	tool.start()
 	var first: Dictionary = TransitNetwork.find_stop(region, int(buses[1]))

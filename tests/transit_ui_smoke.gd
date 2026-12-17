@@ -71,8 +71,7 @@ func _run() -> void:
 	tool.cancel()
 	tool.start_stops()
 	main.map_view.transit_point_added.emit(points[1])
-	tool.remove_stop(tool.selected_stop)
-	_check(region.transit_stops.size() == points.size() and tool.remove_stop_button.disabled, "a stop a line uses can't be removed")
+	_check(not tool.remove_stop_button.disabled and "go on without it" in tool.remove_stop_button.tooltip_text, "a stop a line uses can be removed, its lines going on without it")
 	tool.cancel()
 	_check(main.undo_stack.entries.size() == undo_size + 1, "building can be undone")
 	_check(region.dev_mode or is_equal_approx(region.jurisdictions[city_area].treasury, treasury - TransitNetwork.build_cost(region.transit_lines[0])), "building charges the line's cost, without paying for its stops again")
@@ -174,6 +173,39 @@ func _run() -> void:
 		_press_key(KEY_ESCAPE)
 		_check(not tool.drawing and TransitNetwork.find_line(region, edited_id).stop_ids == original_stops, "Escape drops the edit, the line as it was")
 	main.set_3d_view(false)
+
+	# The Remove stops tool: a click takes a stop away, its lines going on
+	# without it; Undo brings both back.
+	await _settle()
+	var serving: Dictionary = TransitNetwork.find_line(region, edited_id)
+	var line_stops: Array = serving.stop_ids.duplicate()
+	var middle_stop: int = int(line_stops[1])
+	tool.start_removing()
+	_check(tool.drawing and tool.task == tool.REMOVE and tool.remove_button.button_pressed, "the Remove stops tile starts removing")
+	var stops_count: int = region.transit_stops.size()
+	main.map_view.transit_point_added.emit(TransitNetwork.stop_marker(TransitNetwork.find_stop(region, middle_stop), tool._px_km()))
+	await _settle()
+	var after_removal: Dictionary = TransitNetwork.find_line(region, edited_id)
+	_check(TransitNetwork.find_stop(region, middle_stop).is_empty() and region.transit_stops.size() == stops_count - 1, "clicking a stop removes it (%s)" % tool.plan_error)
+	_check(after_removal.stop_ids.size() == line_stops.size() - 1 and not after_removal.stop_ids.has(middle_stop) and String(after_removal.name) == String(serving.name), "its line goes on without it, keeping its name")
+	main._undo()
+	await _settle()
+	_check(not TransitNetwork.find_stop(region, middle_stop).is_empty() and TransitNetwork.find_line(region, edited_id).stop_ids == line_stops, "Undo puts the stop and the line back")
+	# A two-stop line can't lose one: removing says why and keeps it.
+	var pair: Array = line_stops.slice(0, 2)
+	var short_plan: Dictionary = TransitNetwork.plan_line(region, TransitNetwork.BUS, pair.map(func(one) -> Vector2: return TransitNetwork.find_stop(region, int(one)).point), false, 10.0, [], pair)
+	var short_line: Dictionary = TransitNetwork.add_line(region, short_plan.line, 0) if short_plan.ok else {}
+	if not short_line.is_empty():
+		tool.remove_stop(int(pair[0]))
+		_check(not TransitNetwork.find_stop(region, int(pair[0])).is_empty() and "two stops" in tool.plan_error, "a stop a line can't do without stays, and the hint says why (%s)" % tool.plan_error)
+		TransitNetwork.remove_line(region, int(short_line.id))
+	# A stop no line uses simply goes.
+	var lone: Dictionary = TransitNetwork.add_stop(region, TransitNetwork.BUS, TransitNetwork.snap_stop(region, points[3], -1, TransitNetwork.BUS))
+	if not lone.is_empty() and TransitNetwork.lines_at_stop(region, int(lone.id)).is_empty():
+		tool.remove_stop(int(lone.id))
+		_check(TransitNetwork.find_stop(region, int(lone.id)).is_empty(), "a stop no line uses is removed")
+	_press_key(KEY_ESCAPE)
+	_check(not tool.drawing and not tool.remove_button.button_pressed, "Escape stops removing")
 	if failures == 0:
 		print("Transit UI smoke checks passed.")
 	quit(1 if failures > 0 else 0)

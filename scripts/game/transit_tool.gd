@@ -33,6 +33,7 @@ const TransitGlyph = preload("res://scripts/ui/transit_glyph.gd")
 
 const STOPS = "stops"
 const LINE = "line"
+const REMOVE = "remove"
 const PICK_PIXELS = 16.0
 ## A tool tile in the drawer.
 const TILE = Vector2(64, 60)
@@ -80,6 +81,7 @@ var construction_label: Label
 var construction_buttons: Dictionary = {}
 var stops_button: Button
 var draw_button: Button
+var remove_button: Button
 var headway_input: SpinBox
 var options: HBoxContainer # the new line's frequency
 var hint_label: Label
@@ -124,6 +126,9 @@ func _ready() -> void:
 	draw_button = _icon_button(TransitGlyph.LINE, "New line: click stops in order (a street with no stop gets a new one); click the first one again to close a loop")
 	draw_button.toggled.connect(func(on: bool): start() if on else cancel())
 	tasks.add_child(draw_button)
+	remove_button = _icon_button(TransitGlyph.REMOVE, "Remove stops: click a stop to remove it (lines that stop there go on without it)")
+	remove_button.toggled.connect(func(on: bool): start_removing() if on else cancel())
+	tasks.add_child(remove_button)
 	# Metro: how the next station or leg is built, on the same row.
 	construction_row = HBoxContainer.new()
 	construction_row.add_theme_constant_override("separation", 6)
@@ -260,6 +265,7 @@ func _begin(new_task: String) -> void:
 	_clear_line()
 	stops_button.set_pressed_no_signal(task == STOPS)
 	draw_button.set_pressed_no_signal(task == LINE)
+	remove_button.set_pressed_no_signal(task == REMOVE)
 	_replan()
 
 
@@ -271,6 +277,7 @@ func cancel() -> void:
 	_clear_line()
 	stops_button.set_pressed_no_signal(false)
 	draw_button.set_pressed_no_signal(false)
+	remove_button.set_pressed_no_signal(false)
 	_replan()
 
 
@@ -307,6 +314,13 @@ func add_point(world: Vector2) -> void:
 		return
 	if task == STOPS:
 		_click_stops(world)
+	elif task == REMOVE:
+		var picked: int = TransitNetwork.stop_near(host.region, world, _pick_km(), mode, _px_km())
+		if picked >= 0:
+			remove_stop(picked)
+		else:
+			plan_error = "Click a %s stop to remove it." % mode.to_lower()
+			_refresh_controls()
 	else:
 		_click_line(world)
 
@@ -482,19 +496,63 @@ func place_stop(snapped: Dictionary) -> void:
 	_refresh_controls()
 
 
+## Remove a stop (with undo): the lines that stop there go on without it,
+## replanned along the streets. Refused, saying why, where a line would be
+## left with fewer than two stops.
 func remove_stop(stop_id: int) -> void:
 	var stop: Dictionary = TransitNetwork.find_stop(host.region, stop_id)
-	if stop.is_empty() or not TransitNetwork.lines_at_stop(host.region, stop_id).is_empty():
+	if stop.is_empty():
 		return
+	plan_error = ""
+	var changed: Array = [] # [old line, new line]
+	for old in TransitNetwork.lines_at_stop(host.region, stop_id):
+		var shorter: Dictionary = without_stop(host.region, old, stop_id)
+		if not shorter.ok:
+			plan_error = "%s can't go on without %s: %s" % [old.name, stop.name, shorter.reason]
+			_refresh_controls()
+			return
+		changed.append([old.duplicate(true), shorter.line])
 	var restored: Dictionary = stop.duplicate(true)
 	host.edit_transit(func() -> void:
+		for pair in changed:
+			TransitNetwork.replace_line(host.region, int(pair[0].id), pair[1], false)
 		TransitNetwork.remove_stop(host.region, stop_id)
 		host.record_transit_undo("Remove %s" % restored.name, func() -> void:
 			host.region.transit_stops.append(restored.duplicate(true))
+			for pair in changed:
+				TransitNetwork.replace_line(host.region, int(pair[0].id), pair[0].duplicate(true), false)
 			host.region.transit_revision += 1)
 	)
 	selected_stop = -1
 	_refresh_controls()
+
+
+## `line` replanned without `stop_id` (each time it calls there): {ok, line}
+## or {ok: false, reason}. A metro's legs either side merge, keeping the
+## first's construction; a loop of fewer than three stops opens.
+static func without_stop(region, line: Dictionary, stop_id: int) -> Dictionary:
+	var ids: Array = []
+	var segments: Array = Array(line.get("segments", [])).duplicate()
+	var index := 0
+	for one in line.get("stop_ids", []):
+		if int(one) == stop_id:
+			if index < segments.size():
+				segments.remove_at(index if index > 0 else 0)
+			continue
+		ids.append(int(one))
+		index += 1
+	if ids.size() < 2:
+		return {"ok": false, "reason": "a line needs at least two stops; remove the line instead."}
+	var loop: bool = bool(line.get("loop", false)) and ids.size() >= 3
+	var points: Array = ids.map(func(one: int) -> Vector2: return TransitNetwork.find_stop(region, one).point)
+	var result: Dictionary = TransitNetwork.plan_line(region, String(line.mode), points, loop, float(line.headway_min), segments, ids)
+	if not result.ok:
+		return {"ok": false, "reason": String(result.get("reason", "no way between the stops either side."))}
+	return {"ok": true, "line": result.line}
+
+
+func start_removing() -> void:
+	_begin(REMOVE)
 
 
 func _click_line(world: Vector2) -> void:
@@ -783,8 +841,11 @@ func hover(world: Vector2, ghost: bool = true) -> void:
 	# Drawing a line the marker snaps to the nearest stop within reach.
 	var existing: int = TransitNetwork.stop_near(host.region, world, _pick_km() * LINE_PICK_SCALE, mode, _px_km()) if line_task else -1
 	# (A closed loop takes no more stops.)
-	var side: Array = _snapped_side(world) if existing < 0 and not (line_task and loop) else [{}, Vector2.ZERO]
-	if not line_task:
+	var side: Array = _snapped_side(world) if existing < 0 and not (line_task and loop) and task != REMOVE else [{}, Vector2.ZERO]
+	if task == REMOVE:
+		# Only the stop a click would remove: no marker for a new one.
+		existing = TransitNetwork.stop_near(host.region, world, _pick_km(), mode, _px_km())
+	elif not line_task:
 		existing = TransitNetwork.stop_near(host.region, world, _pick_km(), mode, _px_km(), side[1])
 	var target := Vector2(NAN, NAN)
 	if existing >= 0:
@@ -1000,6 +1061,8 @@ func _refresh_controls() -> void:
 				placed += 1
 	if not plan_error.is_empty():
 		hint_label.text = plan_error
+	elif task == REMOVE:
+		hint_label.text = "Click a %s stop to remove it; the lines that stop there go on without it (Undo puts it back). Escape stops removing." % mode.to_lower()
 	elif task == STOPS:
 		hint_label.text = "Click %s to place %s ($%s each)%s; click a stop to select it. %d placed." % ["a street", _stop_word(true), _count(TransitNetwork.stop_cost(mode, construction)), "" if mode == TransitNetwork.METRO else " on the side you click (traffic keeps right; give a loop a stop on each side where it comes back the same way; hold Shift to place it exactly there, not opposite a stop just across)", placed]
 	elif task == LINE and editing_line_id >= 0:
@@ -1040,8 +1103,7 @@ func _refresh_stop_box() -> void:
 		elif not site.is_empty():
 			built += ", " + _kind_word(String(site.kind))
 	stop_label.text = "%s (%s)\n%s" % [stop.name, built, "Served by " + ", ".join(names) if not names.is_empty() else "No line stops here yet"]
-	remove_stop_button.disabled = not serving.is_empty()
-	remove_stop_button.tooltip_text = "Remove the lines that stop here first" if not serving.is_empty() else "Remove this stop"
+	remove_stop_button.tooltip_text = "Remove this stop; the lines that stop here go on without it" if not serving.is_empty() else "Remove this stop"
 
 
 func _preview_text() -> String:

@@ -10,6 +10,7 @@ const TRAM := "tram"
 const METRO := "metro"
 const STOP := "stop"
 const LINE := "line"
+const REMOVE := "remove"
 const TUNNEL := "tunnel"
 const VIADUCT := "viaduct"
 
@@ -81,6 +82,14 @@ func _draw() -> void:
 			draw_circle(Vector2(14, 7), 5.5, c)
 			draw_circle(Vector2(14, 7), 2.6, Color.WHITE)
 			draw_line(Vector2(10, 23), Vector2(18, 23), c, 1.6)
+		REMOVE:
+			# A stop sign struck through.
+			draw_line(Vector2(11, 11), Vector2(11, 23), c, 1.8)
+			draw_circle(Vector2(11, 7), 5.5, c)
+			draw_circle(Vector2(11, 7), 2.6, Color.WHITE)
+			draw_line(Vector2(7, 23), Vector2(15, 23), c, 1.6)
+			draw_line(Vector2(17, 13), Vector2(25, 21), c, 2.4)
+			draw_line(Vector2(25, 13), Vector2(17, 21), c, 2.4)
 		LINE:
 			# Stops joined by a line.
 			var path := PackedVector2Array([Vector2(4, 19), Vector2(11, 9), Vector2(18, 15), Vector2(24, 5)])
