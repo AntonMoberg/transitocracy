@@ -7,6 +7,7 @@ extends RefCounted
 ## Graphs are cached on the region (meta "transit_streets") until roads change.
 
 const Roads = preload("res://scripts/simulation/road_link_data.gd")
+const Section = preload("res://scripts/simulation/street_cross_section.gd")
 
 const SNAP_KM = 0.3 # a click must land this close to a street
 const CELL_KM = 0.25 # snapping grid
@@ -14,10 +15,16 @@ const MERGE_KM = 0.0015 # junctions closer than this are the same place
 ## Buses prefer through streets a little, so lines don't zig-zag through blocks
 ## unless a stop asks for it.
 const CLASS_FACTOR = {Roads.LOCAL: 1.15}
-## Graph kinds: every street (what buses and trams run on), or arterials and
-## collectors only (to find main roads).
+## A busway or tramway (a road with no car lane) costs less: a line of its
+## mode takes one where it is not much of a detour.
+const TRANSITWAY_FACTOR = 0.6
+## Graph kinds: every street (what buses and trams run on), arterials and
+## collectors only (to find main roads), or what one mode runs on (BUS,
+## TRAM): every street but the other mode's busways or tramways.
 const ALL = "all"
 const MAIN = "main"
+const BUS = "Bus"
+const TRAM = "Tram"
 ## Turning back at a stop: how far past it the vehicle runs before reversing
 ## (a tram's stub track and crossover), and what the manoeuvre costs, in km of
 ## street, so a short way round a block still wins over it.
@@ -36,7 +43,7 @@ static func graph(region, city_id: int, kind: String = ALL) -> Dictionary:
 		region.set_meta("transit_streets", cache)
 	var cache_key: String = "%d:%s" % [city_id, kind]
 	if not cache.cities.has(cache_key):
-		cache.cities[cache_key] = _build(region, city_id, kind == MAIN)
+		cache.cities[cache_key] = _build(region, city_id, kind == MAIN, kind if kind in [BUS, TRAM] else "")
 	return cache.cities[cache_key]
 
 
@@ -50,13 +57,20 @@ static func _revision(region) -> int:
 	return hash([region.road_geometry_revision, region.road_links.size(), region.neighborhoods.size(), phases, closed])
 
 
-static func _build(region, city_id: int, main_only: bool = false) -> Dictionary:
+static func _build(region, city_id: int, main_only: bool = false, mode: String = "") -> Dictionary:
 	var result := {"points": PackedVector2Array(), "edges": [], "adjacency": [], "cells": {}, "lookup": {}, "legs": {}}
 	for link in region.road_links:
 		if link.road_class == Roads.HIGHWAY or link.points.size() < 2:
 			continue
 		var cities: Array = [region.road_nodes[link.from_node_id].city_id, region.road_nodes[link.to_node_id].city_id, link.border_city_ids.x, link.border_city_ids.y]
-		if cities.has(city_id):
+		if not cities.has(city_id):
+			continue
+		var section: String = Section.link_section(link)
+		if Section.transit_only(section):
+			if main_only or (mode != "" and not Section.carries(section, Section.TRAM if mode == TRAM else Section.BUS)):
+				continue
+			_add_edge(result, link.points, link.road_class, TRANSITWAY_FACTOR)
+		else:
 			_add_edge(result, link.points, link.road_class)
 	for neighborhood_id in region.cities[city_id]["neighborhood_ids"]:
 		var neighborhood = region.neighborhoods[neighborhood_id]
@@ -80,7 +94,7 @@ static func _build(region, city_id: int, main_only: bool = false) -> Dictionary:
 	return result
 
 
-static func _add_edge(result: Dictionary, path: PackedVector2Array, road_class: String) -> void:
+static func _add_edge(result: Dictionary, path: PackedVector2Array, road_class: String, factor: float = -1.0) -> void:
 	var length := 0.0
 	for index in range(1, path.size()):
 		length += path[index - 1].distance_to(path[index])
@@ -91,7 +105,7 @@ static func _add_edge(result: Dictionary, path: PackedVector2Array, road_class: 
 	if a == b:
 		return
 	var edge_id: int = result.edges.size()
-	result.edges.append({"a": a, "b": b, "path": path, "length": length, "cost": length * float(CLASS_FACTOR.get(road_class, 1.0)), "class": road_class})
+	result.edges.append({"a": a, "b": b, "path": path, "length": length, "cost": length * (factor if factor > 0.0 else float(CLASS_FACTOR.get(road_class, 1.0))), "class": road_class})
 	result.adjacency[a].append(edge_id)
 	result.adjacency[b].append(edge_id)
 	var cells: Dictionary = {}

@@ -12,6 +12,7 @@ const Topology = preload("res://scripts/simulation/road_topology.gd")
 const Areas = preload("res://scripts/simulation/development_areas.gd")
 const CityPlan = preload("res://scripts/simulation/city_street_plan.gd")
 const Streets = preload("res://scripts/simulation/transit_streets.gd")
+const SectionEdits = preload("res://scripts/simulation/section_edits.gd")
 
 const STRAIGHT := Builder.STRAIGHT
 const CURVED := Builder.CURVED
@@ -29,6 +30,9 @@ const TOWN_CELL_KM := 0.04
 const TOWN_ANGLE_SLACK := 0.035 # ~2°: a road joined at its end may be this far off
 
 var road_class: String = Roads.ARTERIAL
+## A section of its own for the roads drawn (StreetCrossSection), or "" for
+## the class's: a busway or tramway (Section.transitway).
+var section: String = ""
 var mode: String = STRAIGHT
 var snapping := true
 var active := false # a start point is placed
@@ -251,7 +255,7 @@ func hover(region, world: Vector2, tolerance_km: float) -> Dictionary:
 	var length: float = _length(points)
 	var lanes: int = Roads.default_lanes(road_class)
 	ghost["length_km"] = length
-	ghost["estimate"] = roundi(length * lanes * Roads.construction_cost(road_class))
+	ghost["estimate"] = roundi(length * lanes * Roads.construction_cost(road_class)) if section == "" else SectionEdits.build_cost(road_class, section, length)
 	ghost["end_node"] = end_node
 	if length < MIN_LENGTH_KM:
 		ghost.reason = "Too short."
@@ -356,7 +360,7 @@ func click(region, world: Vector2, tolerance_km: float) -> Dictionary:
 		return {"kind": "error", "reason": ghost.reason}
 	var points: PackedVector2Array = ghost.points
 	var segment: Dictionary = {"start": start, "end": target.position, "guides": PackedVector2Array([guide]) if mode == CURVED else PackedVector2Array(),
-		"mode": mode, "road_class": road_class, "points": points, "estimate": int(ghost.estimate)}
+		"mode": mode, "road_class": road_class, "section": section, "points": points, "estimate": int(ghost.estimate)}
 	pending.append(segment)
 	start_direction = (points[-1] - points[-2]).normalized()
 	if road_class == Roads.HIGHWAY:

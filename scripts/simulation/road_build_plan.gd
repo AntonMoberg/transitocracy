@@ -6,6 +6,11 @@ const Roads=preload("res://scripts/simulation/road_link_data.gd")
 const Nodes=preload("res://scripts/simulation/road_node_data.gd")
 const Land=preload("res://scripts/simulation/road_land.gd")
 const Terrain=preload("res://scripts/simulation/road_terrain.gd")
+const Section=preload("res://scripts/simulation/street_cross_section.gd")
+const SectionEdits=preload("res://scripts/simulation/section_edits.gd")
+## (loaded, not preloaded: the planner preloads this script)
+static func _land_class(road_class:String,section:String) -> String:
+	return load("res://scripts/simulation/road_planner.gd").land_class(road_class,section)
 
 static func fingerprint(link) -> int:
 	return hash([link.points,link.from_node_id,link.to_node_id,link.road_class,link.lanes_per_direction,link.owner_jurisdiction_id])
@@ -86,7 +91,8 @@ static func preview(source,request:Dictionary,single:Callable,crossings_for_rout
 		for id in [from,to]:
 			if Topology.node_approaches(region,id).is_empty(): return {"ok":false,"reason":"Highways need a road connection at both ends."}
 			region.road_nodes[id].is_interchange=true
-	var raw:Dictionary=single.call(region,from,to,road_class,request.waypoints,request.day_key,request.draw_mode,last.point,request.crossing_choices)
+	var section:String=request.get("section","")
+	var raw:Dictionary=single.call(region,from,to,road_class,request.waypoints,request.day_key,request.draw_mode,last.point,request.crossing_choices,section)
 	if not raw.get("ok",false): return raw
 	var proposed=Roads.new()
 	proposed.id=region.next_road_link_id
@@ -96,6 +102,7 @@ static func preview(source,request:Dictionary,single:Callable,crossings_for_rout
 	proposed.to_node_id=to
 	proposed.road_class=road_class
 	proposed.lanes_per_direction=raw.lanes
+	proposed.section=section
 	proposed.owner_jurisdiction_id=raw.owner_id
 	proposed.points=raw.points
 	proposed.terrain_spans.assign(raw.terrain_impact.spans)
@@ -105,6 +112,8 @@ static func preview(source,request:Dictionary,single:Callable,crossings_for_rout
 	region.street_spatial_cache={}
 	var reuse:=Topology.shared_runs(region,proposed.points,road_class,proposed.id)
 	var consolidated:=Topology.consolidate(region,proposed.id)
+	if section!="" and not reuse.is_empty():
+		return {"ok":false,"reason":"A busway or tramway cannot share another road's route. Adjust the guides."}
 	if not reuse.is_empty() and consolidated.merged==0:
 		return {"ok":false,"reason":"This route duplicates an existing corridor, but its branches cannot join safely. Adjust the guides."}
 	var urban:=Topology.settlement_nodes(region)
@@ -151,18 +160,19 @@ static func preview(source,request:Dictionary,single:Callable,crossings_for_rout
 			if path.size()<2: continue
 			var terrain:Dictionary=raw.terrain_impact if old==null and path==raw.points else Terrain.preview(source,path,link.road_class)
 			if not terrain.ok: return terrain
-			var land:Dictionary=raw.land_impact if old==null and path==raw.points else Land.preview(source,path,link.road_class,terrain.surface_paths)
+			var land_class:String=_land_class(link.road_class,link.section)
+			var land:Dictionary=raw.land_impact if old==null and path==raw.points else Land.preview(source,path,land_class,terrain.surface_paths,link.section)
 			var crosses:Array=crossings_for_route.call(region,path,link.road_class,request.crossing_choices,link.id)
 			var km:float=Topology.length(path)
 			raw.owner_id=source.lowest_common_jurisdiction(raw.owner_id,source.road_owner_for_points(path,link.road_class))
-			var construction:int=roundi(km*link.lanes_per_direction*Roads.construction_cost(link.road_class))
+			var construction:int=roundi(km*link.lanes_per_direction*Roads.construction_cost(link.road_class)) if link.section=="" or link.section.begins_with("@") else SectionEdits.build_cost(link.road_class,link.section,km)
 			var structures:=0
 			for crossing in crosses: structures+=3000000 if crossing.above else 5000000
 			cost+=construction+structures+int(land.cost)+int(terrain.cost)
 			construction_cost+=construction
 			structure_cost+=structures
 			build_km+=km
-			work.append({"points":path,"road_class":link.road_class,"terrain":terrain,"land":land,"crossings":crosses})
+			work.append({"points":path,"road_class":land_class,"section":link.section,"terrain":terrain,"land":land,"crossings":crosses})
 			surface_paths.append_array(terrain.surface_paths)
 			for name in ["cost","bridge_km","tunnel_km","earthwork_km"]: terrain_summary[name]+=terrain.get(name,0)
 			terrain_summary.max_grade=maxf(terrain_summary.max_grade,terrain.get("max_grade",0.0))
@@ -330,7 +340,8 @@ static func open(region,project) -> bool:
 	for link in replacements:
 		var paths:Array[PackedVector2Array]=[]
 		paths.assign(Terrain.surface_paths(region,link.points,link.road_class) if region.terrain!=null else [link.points])
-		region.road_reservations.append(Land._reservation(link.points,link.road_class,link.id,-1,paths))
+		var own:bool=Section.transit_only(link.section)
+		region.road_reservations.append(Land._reservation(link.points,_land_class(link.road_class,link.section),link.id,-1,paths,Section.link_section(link) if own else ""))
 	for neighborhood in region.neighborhoods: Land._recalculate_neighborhood(region,neighborhood)
 	for item in plan.work:
 		var rebuild=project.get_script().new()

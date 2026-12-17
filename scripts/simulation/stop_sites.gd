@@ -72,6 +72,9 @@ static func kind_for(mode: String, road_class: String, lanes: int, section: Stri
 	var street: String = section if section != "" else road_class
 	if section != "":
 		var moving: Array = Section.moving(section)
+		# A busway or tramway: platforms at its kerbs.
+		if Section.transit_only(section):
+			return KERB
 		if mode == "Tram" and not moving.is_empty() and moving[0][0] == Section.TRAM:
 			return ISLAND
 		if not moving.is_empty() and moving[-1][0] == (Section.TRAM if mode == "Tram" else Section.BUS):

@@ -37,6 +37,7 @@ const KERB := "kerb"
 const VERGE := "verge"
 const SIDEWALK := "sidewalk"
 const RESERVE := "reserve"
+const TRANSITWAY_ROW_M := 14.0
 const KINDS := [MEDIAN, CAR, BUS, TRAM, PARKING, BIKE, KERB, VERGE, SIDEWALK, RESERVE]
 const CODES := {MEDIAN: "m", CAR: "c", BUS: "b", TRAM: "t", PARKING: "p", BIKE: "y", KERB: "k", VERGE: "v", SIDEWALK: "w", RESERVE: "r"}
 ## Strips vehicles drive in.
@@ -157,6 +158,23 @@ static func count(street: String, kind: String, lanes: int = 1) -> int:
 
 
 ## Lanes each way that carry cars, buses or trams.
+## A road of one transit mode (BUS or TRAM) and no cars: one lane or track
+## each way, a kerb, verge and sidewalk to its stops, on 14 m.
+static func transitway(kind: String) -> String:
+	return encode(TRANSITWAY_ROW_M, [[MEDIAN, 0.35], [kind, TRAM_M if kind == TRAM else LANE_M], [KERB, KERB_M], [VERGE, 0.8], [SIDEWALK, 2.0]])
+
+
+## No car lane at all: the street carries only buses or trams.
+static func transit_only(street: String, lanes: int = 1) -> bool:
+	return street != "" and car_lanes(street, lanes) == 0
+
+
+## Whether `kind`'s vehicles (BUS or TRAM) may run on it: any street with cars
+## carries both; a transit-only one only its own.
+static func carries(street: String, kind: String, lanes: int = 1) -> bool:
+	return not transit_only(street, lanes) or count(street, kind, lanes) > 0
+
+
 static func moving_lanes(street: String, lanes: int = 1) -> int:
 	var total := 0
 	for strip in of(street, lanes).strips:

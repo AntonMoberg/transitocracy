@@ -65,6 +65,12 @@ static func capacity(road_class: String, id: String) -> Dictionary:
 	}
 
 
+## Building `length_km` of a new road of this section: a lane each way per
+## moving strip at the class's price, and the tram tracks.
+static func build_cost(road_class: String, id: String, length_km: float) -> int:
+	return roundi(length_km * (Roads.construction_cost(road_class) * maxi(1, Section.moving_lanes(id)) + TRAM_PER_KM * mini(1, Section.count(id, Section.TRAM))))
+
+
 ## The cost of rebuilding `before` as `after` along `length_km` of street:
 ## strips that change are rebuilt (a lane that only changes use is
 ## repainted), and new tram tracks are laid.

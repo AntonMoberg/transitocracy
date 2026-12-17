@@ -55,6 +55,7 @@ const ModeChoice = preload("res://scripts/simulation/mode_choice.gd")
 const TransitTool = preload("res://scripts/game/transit_tool.gd")
 const JunctionTool = preload("res://scripts/game/junction_tool.gd")
 const SectionTool = preload("res://scripts/game/section_tool.gd")
+const Section = preload("res://scripts/simulation/street_cross_section.gd")
 const CityView3D = preload("res://scripts/ui/city_view_3d.gd")
 const TransitNetwork = preload("res://scripts/simulation/transit_network.gd")
 ## Toolbar sections and road tool indices offered at each level.
@@ -63,11 +64,15 @@ const TransitNetwork = preload("res://scripts/simulation/transit_network.gd")
 const LEVEL_TOOLS = {
 	"State": [["Map", "Statistics"], []],
 	"Region": [["Roads", "Map", "Statistics"], [1, 2, 3, 4, 5, 6, 7]],
-	"City": [["Roads", "Transit", "Zoning", "Map", "Statistics"], [1, 2, 4, 6, 7, 8, 9]],
+	"City": [["Roads", "Transit", "Zoning", "Map", "Statistics"], [1, 2, 4, 6, 7, 8, 9, 10, 11]],
 }
 ## Game speeds as (simulation mode, pace index). The mode is chosen for the player.
 const SPEED_PRESETS = [[MultiScaleTraffic.MINUTE, 1], [MultiScaleTraffic.HOUR, 0], [MultiScaleTraffic.DAY, 0]]
 const ANIMATED_MAP_REDRAW_INTERVAL_MS = 150
+## Road tools drawing a road for buses or trams only (Section.transitway).
+const BUSWAY = "Busway"
+const TRAMWAY = "Tramway"
+const DRAWN_ROADS = ["Collector", "Arterial", "Highway", BUSWAY, TRAMWAY]
 
 
 var region
@@ -644,7 +649,7 @@ func _build_interface() -> void:
 	hud.add_child(map_mode_selector)
 	map_mode_selector.hide()
 	road_tool_selector = OptionButton.new()
-	for tool_name in ["Inspect", "Collector", "Arterial", "Highway", "Junction", "Interchange", "Widen", "Demolish", JunctionTool.TITLE, SectionTool.TITLE]:
+	for tool_name in ["Inspect", "Collector", "Arterial", "Highway", "Junction", "Interchange", "Widen", "Demolish", JunctionTool.TITLE, SectionTool.TITLE, BUSWAY, TRAMWAY]:
 		road_tool_selector.add_item(tool_name)
 	road_tool_selector.item_selected.connect(_on_road_tool_selected)
 	hud.add_child(road_tool_selector)
@@ -2108,7 +2113,7 @@ func _on_map_mode_selected(index: int) -> void:
 	hud.trips_toggle.set_pressed_no_signal(index==1)
 	map_view.set_map_mode(["Roads", "Trips", "Zoning"][index])
 	road_tool_selector.visible = false
-	road_draw_selector.visible = index == 0 and road_tool_selector.get_item_text(road_tool_selector.selected) in ["Collector", "Arterial", "Highway"]
+	road_draw_selector.visible = index == 0 and road_tool_selector.get_item_text(road_tool_selector.selected) in DRAWN_ROADS
 	road_snap_toggle.visible = road_draw_selector.visible
 	road_build_button.visible = index == 0 and not road_draw_selector.visible
 	road_cancel_button.visible = index == 0 and not road_draw_selector.visible
@@ -2188,7 +2193,7 @@ func _on_road_tool_selected(index: int) -> void:
 	var status_parent: Control = hud.slots.Roads
 	if road_status_label.get_parent()!=status_parent: road_status_label.reparent(status_parent)
 	map_view.set_road_tool(road_tool_selector.get_item_text(index))
-	road_draw_selector.visible = road_tool_selector.get_item_text(index) in ["Collector", "Arterial", "Highway"]
+	road_draw_selector.visible = road_tool_selector.get_item_text(index) in DRAWN_ROADS
 	road_snap_toggle.visible = road_draw_selector.visible
 	road_build_button.text = "Demolish" if road_tool_selector.get_item_text(index) == "Demolish" else "Build"
 	junction_tool.set_active(road_tool_selector.get_item_text(index) == JunctionTool.TITLE)
@@ -2212,6 +2217,7 @@ func _on_road_snap_toggled(_enabled: bool) -> void:
 
 func _update_road_snapping() -> void:
 	road_draw.road_class = _road_class()
+	road_draw.section = _road_section()
 	road_draw.mode = _road_draw_mode()
 	road_draw.snapping = road_snap_toggle.button_pressed
 	map_view.set_road_input_mode(_road_draw_mode(), road_snap_toggle.button_pressed)
@@ -2225,9 +2231,19 @@ func _road_class() -> String:
 	match road_tool_selector.get_item_text(road_tool_selector.selected):
 		"Highway":
 			return RoadLinkData.HIGHWAY
-		"Collector":
+		"Collector", BUSWAY, TRAMWAY:
 			return RoadLinkData.COLLECTOR
 	return RoadLinkData.ARTERIAL
+
+
+## A busway or tramway is a collector with a section of its own.
+func _road_section() -> String:
+	match road_tool_selector.get_item_text(road_tool_selector.selected):
+		BUSWAY:
+			return Section.transitway(Section.BUS)
+		TRAMWAY:
+			return Section.transitway(Section.TRAM)
+	return ""
 
 
 func _on_road_node_clicked(node_id: int) -> void:

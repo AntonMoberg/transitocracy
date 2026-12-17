@@ -140,7 +140,7 @@ static func collect(region, city_id: int, reach: Rect2) -> Array:
 		var stations := PackedFloat32Array()
 		for junction in link.junctions:
 			stations.append(float(junction["station_km"]) * 1000.0)
-		result.append({"key": "r%d" % link.id, "path": link.points, "class": link.road_class, "section": Section.link_section(link), "lanes": Section.car_lanes(Section.link_section(link)), "speed": RoadGraph.link_speed_kmh(region, link) / 3.6, "source": [0, index, link.id], "stations": stations, "separated": link.road_class == Roads.HIGHWAY, "jogs": _jogs_on(link.points, jogs) if link.lanes_per_direction >= 2 or Section.count(Section.link_section(link), Section.TRAM) > 0 else []})
+		result.append({"key": "r%d" % link.id, "path": link.points, "class": link.road_class, "section": Section.link_section(link), "lanes": Section.car_lanes(Section.link_section(link)), "speed": (RoadGraph.free_speed_kmh(link.road_class) if Section.transit_only(Section.link_section(link)) else RoadGraph.link_speed_kmh(region, link)) / 3.6, "source": [0, index, link.id], "stations": stations, "separated": link.road_class == Roads.HIGHWAY, "jogs": _jogs_on(link.points, jogs) if link.lanes_per_direction >= 2 or Section.count(Section.link_section(link), Section.TRAM) > 0 else []})
 	for neighborhood_id in region.cities[city_id]["neighborhood_ids"]:
 		var neighborhood = region.neighborhoods[neighborhood_id]
 		var layout = neighborhood.street_layout
@@ -325,12 +325,13 @@ func _arms(node: int) -> Array:
 		for arm in result:
 			if arm.direction.dot(direction) > 0.96:
 				same = arm
+		var arm_class: String = Junctions.TRANSITWAY if way_no_cars[way] == 1 else way_class[way]
 		if same.is_empty():
-			result.append({"class": way_class[way], "direction": direction, "length": way_length[way], "ways": [way ^ 1]})
+			result.append({"class": arm_class, "direction": direction, "length": way_length[way], "ways": [way ^ 1]})
 			continue
 		same.ways.append(way ^ 1)
-		if Junctions.RANK[way_class[way]] > Junctions.RANK[same.class]:
-			same.class = way_class[way]
+		if Junctions.RANK[arm_class] > Junctions.RANK[same.class]:
+			same.class = arm_class
 	return result
 
 
@@ -344,9 +345,10 @@ func _control_node(node: int, control: String, arms: Array, wanted: Vector2 = Ve
 	# equals the one with the longer blocks.
 	var main: Array = []
 	var best := -INF
+	var classes: Array = arms.map(func(arm: Dictionary) -> String: return arm.class)
 	for a in range(arms.size()):
 		for b in range(a + 1, arms.size()):
-			var ranks: int = Junctions.RANK[arms[a].class] + Junctions.RANK[arms[b].class]
+			var ranks: int = Junctions.rank_of(arms[a].class, classes) + Junctions.rank_of(arms[b].class, classes)
 			var score: float = ranks * 4.0 - arms[a].direction.dot(arms[b].direction) * 3.0 + minf(1.0, (arms[a].length + arms[b].length) / 500.0)
 			if wanted != Vector2.ZERO:
 				score = absf(arms[a].direction.dot(wanted)) + absf(arms[b].direction.dot(wanted)) - arms[a].direction.dot(arms[b].direction)

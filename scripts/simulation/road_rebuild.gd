@@ -120,7 +120,7 @@ static func _build_segments(region,segments:Array,day_key:int) -> Dictionary:
 	for segment in segments:
 		var from:int=_node_at(region,segment.start)
 		var to:int=_node_at(region,segment.end)
-		var preview:Dictionary=planner.link_preview(region,from,to,segment.road_class,segment.guides,day_key,segment.mode,segment.end,{},segment.start)
+		var preview:Dictionary=planner.link_preview(region,from,to,segment.road_class,segment.guides,day_key,segment.mode,segment.end,{},segment.start,segment.get("section",""))
 		var result:Dictionary=planner.commit(region,preview,day_key) if preview.get("ok",false) else preview
 		if result.get("ok",false):
 			built+=1
