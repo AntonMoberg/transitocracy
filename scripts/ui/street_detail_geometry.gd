@@ -67,6 +67,11 @@ static func _markings(additions:Array,f:Dictionary,path:PackedVector2Array,ident
 			var own:int=Section.SIDE_RIGHT if side<0.0 else Section.SIDE_LEFT
 			var travel:Array=Section.layout(f.section,1,own).filter(func(strip:Array)->bool:return strip[0] in Section.MOVING or strip[0]==Section.MEDIAN)
 			edge_m=float(travel[-1][2]) if not travel.is_empty() else edge_m
+			# Stalls lie in the parking strip itself.
+			for strip in Section.layout(f.section,1,own):
+				if strip[0]==Section.PARKING:
+					edge_m=float(strip[1])
+					break
 			parking_m=Section.parking(f.section,1,own) if parking else 0.0
 			# Lines between the lanes, wherever the section puts them.
 			var placed:Array=Section.layout(f.section,1,own).filter(func(strip:Array)->bool:return strip[0] in Section.MOVING)

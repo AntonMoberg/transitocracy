@@ -430,13 +430,63 @@ func add_strip(kind: String, side: int = -1) -> void:
 func insert_strip(kind: String, side: int, index: int) -> void:
 	if not _editing():
 		return
-	index = clampi(index, 0, sides[side].size())
-	sides[side].insert(index, [kind, DEFAULT_M[kind]])
+	index = _allowed(sides[side], kind, index)
+	var strip: Array = [kind, DEFAULT_M[kind]]
+	sides[side].insert(index, strip)
+	# The side's reserve lawn (land kept for widening) gives up the room.
+	if kind != Section.RESERVE:
+		_take_reserve(side, DEFAULT_M[kind])
+		for at in range(sides[side].size()):
+			if is_same(sides[side][at], strip):
+				index = at
 	selected = index
 	selected_side = side
 	_mirror_from(side)
 	_grow_row()
 	_changed()
+
+
+## Where a strip of `kind` may go among `others` (the side without it),
+## nearest `index`: lanes inside the parking, parking and medians inside the
+## kerb, the kerb and
+## what lies behind it outside them; bike lanes anywhere (a cycle track
+## behind the kerb).
+static func _allowed(others: Array, kind: String, index: int) -> int:
+	var low := 0
+	var high: int = others.size()
+	if kind in Section.CARRIAGEWAY:
+		high = Section.first_roadside(others)
+		# Parking keeps outside the lanes, at the kerb.
+		if kind == Section.PARKING:
+			for at in range(high):
+				if others[at][0] in Section.MOVING:
+					low = at + 1
+		# A lane stays inside the parking, which keeps to the kerb.
+		if kind in Section.MOVING:
+			for at in range(high):
+				if others[at][0] == Section.PARKING:
+					high = at
+					break
+	elif kind in Section.ROADSIDE:
+		low = Section.after_carriageway(others)
+	return clampi(index, low, maxi(low, high))
+
+
+## Shrinks a side's reserve lawn by `metres`, from the outside in; a strip
+## of it left narrower than a few centimetres goes.
+func _take_reserve(side: int, metres: float) -> void:
+	var list: Array = sides[side]
+	for index in range(list.size() - 1, -1, -1):
+		if metres <= 0.0:
+			break
+		if list[index][0] != Section.RESERVE:
+			continue
+		var left: float = float(list[index][1]) - metres
+		metres = -left
+		if left < 0.05:
+			list.remove_at(index)
+		else:
+			list[index] = [Section.RESERVE, snappedf(left, SNAP_M)]
 
 
 func remove_strip(index: int, side: int = RIGHT) -> void:
@@ -832,7 +882,7 @@ func _drag_strip(point: Vector2, frame: Dictionary) -> void:
 		var moved: Array = sides[side][index]
 		sides[side].remove_at(index)
 		side = place[0]
-		index = _insert_index(side, metres)
+		index = _allowed(sides[side], moved[0], _insert_index(side, metres))
 		sides[side].insert(index, moved)
 		_drag.side = side
 		_drag.index = index
@@ -847,6 +897,10 @@ func _drag_strip(point: Vector2, frame: Dictionary) -> void:
 				to = other
 		if not spans.is_empty() and metres >= float(spans[-1][1]):
 			to = spans.size() - 1
+		# No further than its kind may go (a lane stays inside the kerb).
+		var others: Array = sides[side].duplicate()
+		others.remove_at(index)
+		to = _allowed(others, sides[side][index][0], to)
 		while to != index:
 			var step: int = 1 if to > index else -1
 			move_strip(index, step, side)
@@ -889,7 +943,7 @@ func _can_drop(at: Vector2, data: Variant) -> bool:
 		return false
 	var place: Array = _place(at, _frame())
 	var side: int = place[0]
-	_drop = {"side": side, "index": _insert_index(side, place[1]), "kind": data.section_strip}
+	_drop = {"side": side, "index": _allowed(sides[side], data.section_strip, _insert_index(side, place[1])), "kind": data.section_strip}
 	hint.text = "Release to add a %s here." % NAMES[data.section_strip].to_lower()
 	diagram.queue_redraw()
 	return true

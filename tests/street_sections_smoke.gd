@@ -33,12 +33,14 @@ func _initialize() -> void:
 		_check(Section.verge(road_class) == (0.0 if road_class == "Highway" else 0.15 + 0.8), road_class + " verge")
 	_check(RoadLand.width_for("Local") == 0.018 and RoadLand.width_for("Collector") == 0.020, "street land")
 	_check(is_equal_approx(Section.front("Local"), 9.0 - 8.2) and is_equal_approx(Section.front("Collector"), 10.0 - 8.2), "a local street or collector keeps a strip of lawn")
-	_check(RoadLand.width_for("Arterial") == 0.029 and RoadLand.width_for("Highway") == 0.050, "main road land")
+	_check(RoadLand.width_for("Arterial") == 0.030 and RoadLand.width_for("Highway") == 0.050, "main road land")
 	_check(is_equal_approx(RoadLand.width_for("local-1@20"), 0.020), "a section's right of way is its land")
 	# A wider right of way leaves lawn in front of the lots.
 	_check(is_equal_approx(Section.front("local-1@20"), 10.0 - 8.2), "unused right of way is reserve (%.2f)" % Section.front("local-1@20"))
 	_check(Section.front("local-1@8") == 0.0, "a narrow right of way leaves none")
 	# An edited section: a tram pair in the middle, a car lane and a bike lane each way.
+	var outside: String = Section.encode(30.0, [["median", 0.35], ["car", 3.25], ["kerb", 0.15], ["verge", 0.8], ["sidewalk", 1.5], ["bus", 3.25]])
+	_check(not Section.problems(outside).is_empty(), "a lane outside the kerb is refused")
 	var strips: Array = [["median", 0.35], ["tram", 3.25], ["car", 3.25], ["bike", 1.8], ["kerb", 0.15], ["verge", 0.8], ["sidewalk", 2.0]]
 	var id: String = Section.encode(24.0, strips)
 	_check(Section.of(id).strips == strips, "an edited section round-trips (%s)" % id)

@@ -159,13 +159,24 @@ func _road_tool(main, collector, bus: String) -> void:
 	# Clicking a strip selects it; dragging it moves it.
 	frame = tool._frame()
 	var spans: Array = tool._spans()
-	var first_x: float = frame.middle + (float(spans[0][0]) + float(spans[0][1])) * 0.5 * frame.scale
+	# The inner car lane dragged out past the sidewalk: it moves out past
+	# the other car lane and stops at the parking (lanes keep inside it).
+	tool.add_strip(Section.CAR)
+	frame = tool._frame()
+	spans = tool._spans()
+	var lane: int = tool.strips.map(func(strip: Array) -> String: return strip[0]).find(Section.CAR)
+	var first_x: float = frame.middle + (float(spans[lane][0]) + float(spans[lane][1])) * 0.5 * frame.scale
 	var last_x: float = frame.middle + (float(spans[-1][0]) + float(spans[-1][1])) * 0.5 * frame.scale
-	var moved: Array = tool.strips[0]
+	var moved: Array = tool.strips[lane]
 	tool._diagram_input(_press(Vector2(first_x, y), true))
 	tool._diagram_input(_motion(Vector2(last_x, y)))
 	tool._diagram_input(_press(Vector2(last_x, y), false))
-	_check(tool.strips[-1] == moved, "dragging a strip moves it")
+	var kinds_now: Array = tool.strips.map(func(strip: Array) -> String: return strip[0])
+	var now := -1
+	for at in range(tool.strips.size()):
+		if is_same(tool.strips[at], moved):
+			now = at
+	_check(now == lane + 1 and kinds_now[now + 1] == Section.PARKING, "dragging a strip moves it, a lane no further than the parking (%s, at %d)" % [str(kinds_now), now])
 	# A palette tile dropped on the street adds a strip there; a strip dragged
 	# off the street goes.
 	tool.use_preset(Section.preset_id("Collector", 1), "Collector")
@@ -198,6 +209,16 @@ func _road_tool(main, collector, bus: String) -> void:
 	_check(Section.problems(one_side).is_empty() and tool.design_problem() == "", "the one-sided section is valid")
 	tool.mirror_box.button_pressed = true
 	_check(Section.mirrored(main.road_draw.section) or main.road_draw.section == "", "Mirror on makes the sides alike again")
+	# A bus lane dropped past the sidewalk of an arterial goes inside its
+	# kerb, in the room its reserve lawn kept.
+	tool.use_preset(Section.preset_id("Arterial", 2), "Arterial")
+	frame = tool._frame()
+	spans = tool._spans()
+	tool._drop_tile(Vector2(frame.middle + float(spans[-1][1]) * frame.scale + 2.0, y), {"section_strip": Section.BUS})
+	var kinds: Array = tool.strips.map(func(strip: Array) -> String: return strip[0])
+	_check(kinds.find(Section.BUS) >= 0 and kinds.find(Section.BUS) < kinds.find(Section.KERB), "a lane dropped outside the kerb lands inside it (%s)" % str(kinds))
+	_check(not kinds.has(Section.RESERVE) or tool.strips[kinds.find(Section.RESERVE)][1] < 1.0, "the reserve lawn gives up its room")
+	_check(tool.design_problem() == "" and tool.row_m <= 30.0, "the widened arterial fits its 30 m (%s, %.1f m)" % [tool.design_problem(), tool.row_m])
 	main._choose_hud_tool(6)
 	await process_frame
 

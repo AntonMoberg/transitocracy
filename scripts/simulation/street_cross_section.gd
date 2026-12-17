@@ -55,13 +55,17 @@ const KINDS := [MEDIAN, CAR, BUS, TRAM, PARKING, BIKE, KERB, VERGE, SIDEWALK, RE
 const CODES := {MEDIAN: "m", CAR: "c", BUS: "b", TRAM: "t", PARKING: "p", BIKE: "y", KERB: "k", VERGE: "v", SIDEWALK: "w", RESERVE: "r"}
 ## Strips vehicles drive in.
 const MOVING := [CAR, BUS, TRAM]
+## Strips that lie on the carriageway, inside the kerb.
+const CARRIAGEWAY := [MEDIAN, CAR, BUS, TRAM, PARKING]
+## Strips outside the carriageway: the kerb and what lies behind it.
+const ROADSIDE := [KERB, VERGE, SIDEWALK, RESERVE]
 
 const CLASSES := ["Local", "Collector", "Arterial", "Highway"]
 ## Right of way of each class's presets, in km (RoadLand.width_for): an
 ## arterial's holds three lanes each way with parking and sidewalks; a local
 ## street or collector its carriageway and sidewalks with a strip of lawn
 ## each side (0.8 m on a local street, 1.8 m on a collector).
-const ROW_KM := {"Highway": 0.050, "Arterial": 0.029, "Collector": 0.020, "Local": 0.018}
+const ROW_KM := {"Highway": 0.050, "Arterial": 0.030, "Collector": 0.020, "Local": 0.018}
 ## Presets built ahead for lane counts up to this; more are built on demand.
 const PRESET_LANES := 8
 
@@ -358,6 +362,24 @@ static func used_m(id: String, lanes: int = 1) -> float:
 	return total
 
 
+## Index of a side's first strip outside the carriageway (its kerb, verge,
+## sidewalk or reserve), or its size where there is none.
+static func first_roadside(strips: Array) -> int:
+	for index in range(strips.size()):
+		if strips[index][0] in ROADSIDE:
+			return index
+	return strips.size()
+
+
+## Index just past a side's last strip on the carriageway (0 for none).
+static func after_carriageway(strips: Array) -> int:
+	var at := 0
+	for index in range(strips.size()):
+		if strips[index][0] in CARRIAGEWAY:
+			at = index + 1
+	return at
+
+
 static func _side_problems(strips: Array) -> PackedStringArray:
 	var result := PackedStringArray()
 	var moving: Array = []
@@ -366,6 +388,18 @@ static func _side_problems(strips: Array) -> PackedStringArray:
 			moving.append(strip[0])
 	if moving.is_empty():
 		result.append("A street needs at least one lane each way.")
+	var outside: int = first_roadside(strips)
+	for index in range(outside, strips.size()):
+		if strips[index][0] in CARRIAGEWAY:
+			result.append("Lanes, parking and medians go inside the kerb.")
+			break
+	var parked: int = -1
+	for index in range(strips.size()):
+		if strips[index][0] == PARKING and parked < 0:
+			parked = index
+		if strips[index][0] in MOVING and parked >= 0:
+			result.append("Parking lies at the kerb, outside the lanes.")
+			break
 	if moving.count(TRAM) > 1:
 		result.append("Tram tracks run as one pair, a track each way.")
 	for index in range(moving.size()):
