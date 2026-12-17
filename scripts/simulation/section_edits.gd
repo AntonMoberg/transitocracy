@@ -8,6 +8,7 @@ extends RefCounted
 ## "edge_id": e} for a district street.
 
 const Section = preload("res://scripts/simulation/street_cross_section.gd")
+const Geography = preload("res://scripts/simulation/state_geography.gd")
 const Roads = preload("res://scripts/simulation/road_link_data.gd")
 const RoadGraph = preload("res://scripts/simulation/road_graph.gd")
 const RoadLand = preload("res://scripts/simulation/road_land.gd")
@@ -177,9 +178,12 @@ static func apply(region, target: Dictionary, after: String) -> Dictionary:
 		if not checked.land.is_empty():
 			RoadLand.release_link(region, link.id)
 			RoadLand.apply(region, link.points, LAND_CLASS, -1, checked.land, after, link.id)
+		_refront(region, Geography._bounds(link.points))
 		region.road_geometry_revision += 1
 	else:
 		var neighborhood = region.neighborhoods[int(target.neighborhood_id)]
+		# Layouts are shared with undo's copy of the region: edit a copy.
+		neighborhood.street_layout = neighborhood.street_layout.copy()
 		var layout = neighborhood.street_layout
 		var road_class: String = layout.classes[int(target.edge_id)]
 		var default: String = Section.resolve("@" + Section._number(float(layout.row_widths[road_class])) if layout.row_widths.has(road_class) else "", road_class, 1)
@@ -187,8 +191,23 @@ static func apply(region, target: Dictionary, after: String) -> Dictionary:
 			layout.sections.erase(int(target.edge_id))
 		else:
 			layout.sections[int(target.edge_id)] = after
+		var edge: Vector2 = layout.edges[int(target.edge_id)]
+		_refront(region, Geography._bounds(layout.edge_paths.get(int(target.edge_id), PackedVector2Array([layout.nodes[int(edge.x)], layout.nodes[int(edge.y)]]))))
 		region.road_geometry_revision += 1
 	return {"ok": true, "reason": "", "cost": checked.cost, "before": checked.before, "after": after}
+
+
+## The blocks beside a street whose width changed move their kerbs to it:
+## every district near `box` marks its blocks' fronts again (on a copy of its
+## layout, as undo keeps the old one).
+static func _refront(region, box: Rect2) -> void:
+	var StreetNetwork = load("res://scripts/simulation/street_network.gd")
+	for neighborhood in region.neighborhoods:
+		var layout = neighborhood.street_layout
+		if layout == null or layout.blocks.is_empty() or not layout.bounds.grow(0.03).intersects(box.grow(0.03)):
+			continue
+		neighborhood.street_layout = layout.copy()
+		StreetNetwork.mark_fronts(region, neighborhood.street_layout)
 
 
 ## What a road stores for a section: "" for its class's preset, "@m" for

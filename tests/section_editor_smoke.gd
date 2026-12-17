@@ -143,10 +143,11 @@ func _road_tool(main, collector, bus: String) -> void:
 	var car: int = tool.strips.map(func(strip: Array) -> String: return strip[0]).find(Section.CAR)
 	var edge_x: float = frame.middle + float(tool._spans()[car][1]) * frame.scale
 	var y: float = frame.top + frame.height * 0.5
+	var lane_m: float = float(tool.strips[car][1])
 	tool._diagram_input(_press(Vector2(edge_x, y), true))
 	tool._diagram_input(_motion(Vector2(edge_x + frame.scale * 1.0, y)))
 	tool._diagram_input(_press(Vector2(edge_x + frame.scale * 1.0, y), false))
-	_check(absf(float(tool.strips[car][1]) - (Section.LANE_M + 1.0)) < 0.06 and tool.selected == car, "dragging a strip's edge resizes it (%.2f m)" % float(tool.strips[car][1]))
+	_check(absf(float(tool.strips[car][1]) - (lane_m + 1.0)) < 0.06 and tool.selected == car, "dragging a strip's edge resizes it (%.2f m)" % float(tool.strips[car][1]))
 	_check(main.road_draw.section != "" and Section.car_lanes(main.road_draw.section) == 1, "the wider lane is what gets drawn")
 	frame = tool._frame()
 	var row_x: float = frame.middle + tool.row_m * 0.5 * frame.scale

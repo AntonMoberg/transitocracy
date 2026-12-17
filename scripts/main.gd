@@ -170,7 +170,7 @@ var district_block := [4, 2]
 var district_size := [4, 4, 2]
 ## Right of way of a placed district's streets by role, in metres
 ## (placement["widths"]; StreetLayout.row_widths).
-var district_widths := {"Local": 11.0, "Collector": 12.5}
+var district_widths := {"Local": 18.0, "Collector": 20.0}
 var district_status: Label
 var district_quarter := 0
 var district_cursor := Vector2.INF
@@ -2782,8 +2782,8 @@ func _build_district_controls() -> void:
 		district_size[2] = int(value)
 		_district_settings_changed())
 	var width_spins: Dictionary = hud.add_width_settings([
-		["Local", "Streets", 11.0, "Right of way of the district's streets. Land beyond the street is lawn kept for widening: bus or tram lanes, bike lanes or more lanes fit later without demolition."],
-		["Collector", "Collectors", 12.5, "Right of way of the district's collectors, its through streets. Land beyond the street is lawn kept for widening."]])
+		["Local", "Streets", 18.0, "Right of way of the district's streets. Land beyond the street is lawn kept for widening: bus or tram lanes, bike lanes or more lanes fit later without demolition."],
+		["Collector", "Collectors", 20.0, "Right of way of the district's collectors, its through streets. Land beyond the street is lawn kept for widening."]])
 	for role in width_spins:
 		var spin: SpinBox = width_spins[role]
 		spin.value = district_widths[role]

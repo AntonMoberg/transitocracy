@@ -40,7 +40,7 @@ const SHORT := {
 }
 ## Width a new strip of each kind starts at, in metres.
 const DEFAULT_M := {
-	Section.MEDIAN: 0.35, Section.CAR: Section.LANE_M, Section.BUS: Section.LANE_M, Section.TRAM: Section.TRAM_M, Section.PARKING: Section.PARKING_M,
+	Section.MEDIAN: 0.35, Section.CAR: Section.STREET_LANE_M, Section.BUS: Section.STREET_LANE_M, Section.TRAM: Section.TRAM_M, Section.PARKING: Section.PARKING_M,
 	Section.BIKE: Section.BIKE_M, Section.KERB: Section.KERB_M, Section.VERGE: 0.8, Section.SIDEWALK: 1.5, Section.RESERVE: 1.0,
 }
 const ROLES := [Roads.COLLECTOR, Roads.ARTERIAL]

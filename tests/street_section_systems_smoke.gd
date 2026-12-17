@@ -37,7 +37,7 @@ func _initialize() -> void:
 	_check(lanes.transit_track(by_section[transit_only], "tram") != null, "its one lane is the tram's")
 	var preset: int = by_section["collector-2"]
 	_check(lanes.way_tracks[preset].size() == 2 and lanes.way_transit[preset].is_empty(), "a preset street is as before")
-	_check(is_equal_approx(lanes.way_tracks[preset][1].offset, 0.35 + 3.25 * 1.5), "its lanes lie where they did")
+	_check(is_equal_approx(lanes.way_tracks[preset][1].offset, 0.35 + Section.STREET_LANE_M * 1.5), "its lanes lie where its section puts them")
 	# Stops follow the strips.
 	_check(StopSites.kind_for("Tram", "Collector", 1, middle_tram) == StopSites.ISLAND, "a middle tram pair stops at an island")
 	_check(StopSites.kind_for("Bus", "Collector", 1, kerb_bus) == StopSites.KERB, "a kerbside bus lane stops at the kerb")

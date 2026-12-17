@@ -51,7 +51,7 @@ func _run() -> void:
 		approach.append_array(run.slice(1))
 		var dense: PackedVector2Array = TransitNetwork.tram_lane_points(region, approach)
 		var spread: PackedFloat32Array = TransitNetwork.tram_spread(region, dense)
-		var outer: float = (TransitNetwork.TRAM_TRACK_KM + Section.LANE_M * 0.001) / TransitNetwork.TRAM_TRACK_KM
+		var outer: float = (TransitNetwork.TRAM_TRACK_KM + Section.lane_m(collector.road_class) * 0.001) / TransitNetwork.TRAM_TRACK_KM
 		_check(absf(spread[dense.size() / 2 + 1] - outer) < 0.01 or absf(spread[-2] - outer) < 0.01, "along the widened collector the track lies in the kerb lane")
 		_check(absf(spread[0] - 1.0) < 0.001, "on the street before it, in the inner lane")
 		collector.lanes_per_direction = before_lanes

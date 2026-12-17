@@ -1633,7 +1633,7 @@ func _pixels_per_meter() -> float:
 
 
 func _road_lane_spacing(road_class: String) -> float:
-	var lane_meters: float = 3.6 if road_class == "Highway" else 3.25
+	var lane_meters: float = preload("res://scripts/simulation/street_cross_section.gd").lane_m(road_class)
 	if road_class in ["Collector", "Rural"] and _pixels_per_meter() >= 0.025:
 		return maxf(0.9, lane_meters * _pixels_per_meter())
 	return maxf(clampf(2.7 * sqrt(view_zoom), 2.3, 4.2), lane_meters * _pixels_per_meter())

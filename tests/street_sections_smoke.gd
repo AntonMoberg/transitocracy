@@ -1,6 +1,6 @@
 extends SceneTree
-## Street sections (StreetCrossSection): the class presets keep the numbers
-## streets were built to before sections; ids round-trip; edited sections are
+## Street sections (StreetCrossSection): the class presets (3 m lanes on
+## local streets and collectors, 3.25 m on arterials); ids round-trip; edited sections are
 ## measured from their strips and checked.
 const Section = preload("res://scripts/simulation/street_cross_section.gd")
 const RoadLand = preload("res://scripts/simulation/road_land.gd")
@@ -12,25 +12,31 @@ func _initialize() -> void:
 		for lanes in range(0, 7):
 			var highway: bool = road_class == "Highway"
 			var parking: float = 0.0 if highway or (road_class != "Arterial" and lanes >= 2) else 2.4
-			var travel: float = lanes * 2.0 * (3.6 if highway else 3.25) + (3.0 if highway else .7)
+			var lane: float = 3.6 if highway else (3.25 if road_class == "Arterial" else 3.0)
+			var travel: float = lanes * 2.0 * lane + (3.0 if highway else .7)
 			var widening: float = maxf(0.0, float(3 - lanes)) * 3.25 if road_class == "Arterial" else 0.0
 			var label: String = "%s %d" % [road_class, lanes]
 			_check(Section.parking(road_class, lanes) == parking, label + " parking")
 			_check(Section.travelway(road_class, lanes) == travel, label + " travelway")
 			_check(Section.carriageway(road_class, lanes) == travel + 2.0 * parking, label + " carriageway")
 			_check(Section.widening(road_class, lanes) == widening, label + " widening")
-			_check(Section.front(road_class, lanes) == (0.0 if highway else widening), label + " front")
+			var used: float = 0.0
+			for strip in Section.strips(road_class, lanes):
+				used += float(strip[1])
+			var spare: float = maxf(0.0, Section.row_m(road_class, lanes) * 0.5 - used) if not highway else 0.0
+			_check(is_equal_approx(Section.front(road_class, lanes), widening + spare), label + " front")
 			_check(Section.car_lanes(road_class, lanes) == lanes, label + " car lanes")
 			var id: String = Section.preset_id(road_class, lanes)
 			_check(Section.carriageway(id) == Section.carriageway(road_class, lanes), label + " by id")
 			_check(Section.of(id + "@40").row_m == 40.0, label + " row override")
 		_check(Section.sidewalk(road_class) == (0.0 if road_class == "Highway" else 1.5), road_class + " sidewalk")
 		_check(Section.verge(road_class) == (0.0 if road_class == "Highway" else 0.15 + 0.8), road_class + " verge")
-	_check(RoadLand.width_for("Local") == 0.011 and RoadLand.width_for("Collector") == 0.0125, "street land")
+	_check(RoadLand.width_for("Local") == 0.018 and RoadLand.width_for("Collector") == 0.020, "street land")
+	_check(is_equal_approx(Section.front("Local"), 9.0 - 8.2) and is_equal_approx(Section.front("Collector"), 10.0 - 8.2), "a local street or collector keeps a strip of lawn")
 	_check(RoadLand.width_for("Arterial") == 0.029 and RoadLand.width_for("Highway") == 0.050, "main road land")
 	_check(is_equal_approx(RoadLand.width_for("local-1@20"), 0.020), "a section's right of way is its land")
 	# A wider right of way leaves lawn in front of the lots.
-	_check(is_equal_approx(Section.front("local-1@20"), 10.0 - 8.45), "unused right of way is reserve (%.2f)" % Section.front("local-1@20"))
+	_check(is_equal_approx(Section.front("local-1@20"), 10.0 - 8.2), "unused right of way is reserve (%.2f)" % Section.front("local-1@20"))
 	_check(Section.front("local-1@8") == 0.0, "a narrow right of way leaves none")
 	# An edited section: a tram pair in the middle, a car lane and a bike lane each way.
 	var strips: Array = [["median", 0.35], ["tram", 3.25], ["car", 3.25], ["bike", 1.8], ["kerb", 0.15], ["verge", 0.8], ["sidewalk", 2.0]]

@@ -46,7 +46,7 @@ func _run() -> void:
 		var id: String = Section.edge_section(wide.layout, local_edge)
 		_check(id == "local-1@20", "a local street on 20 m (%s)" % id)
 		_check(Section.edge_section(narrow.layout, local_edge) == "local-1", "a local street on its preset")
-		_check(is_equal_approx(Section.front(id), 10.0 - 8.45), "the unused land is lawn")
+		_check(is_equal_approx(Section.front(id), 10.0 - 8.2), "the unused land is lawn")
 	var outcome: Dictionary = Templates.apply(region, city, wide_placement)
 	_check(outcome.get("ok", false), "the wide district is built: %s" % outcome.get("reason", ""))
 	if outcome.get("ok", false):

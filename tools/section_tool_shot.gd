@@ -62,7 +62,7 @@ func _run() -> void:
 	tool.mirror_box.button_pressed = false
 	tool.sides = [
 		[[Section.MEDIAN, 0.35], [Section.CAR, Section.LANE_M], [Section.BUS, Section.LANE_M], [Section.BIKE, Section.BIKE_M], [Section.KERB, Section.KERB_M], [Section.VERGE, 0.8], [Section.SIDEWALK, 2.0]],
-		[[Section.MEDIAN, 0.35], [Section.CAR, Section.LANE_M], [Section.CAR, Section.LANE_M], [Section.PARKING, Section.PARKING_M], [Section.KERB, Section.KERB_M], [Section.VERGE, 0.8], [Section.SIDEWALK, 2.0]],
+		[[Section.MEDIAN, 0.35], [Section.CAR, Section.LANE_M], [Section.BUS, Section.LANE_M], [Section.KERB, Section.KERB_M], [Section.VERGE, 0.8], [Section.SIDEWALK, 2.0]],
 	]
 	tool.row_m = 25.0
 	tool.selected = 2
@@ -97,6 +97,15 @@ func _run() -> void:
 	await RenderingServer.frame_post_draw
 	root.get_texture().get_image().save_png("user://section_tool_3d.png")
 	print("saved section_tool_3d")
+	# Its end junction from above: the kerbs at the corners.
+	main.set_3d_view(false)
+	view.show_city(city_id, collector.points[0].lerp(collector.points[1], 0.03 / maxf(0.03, collector.points[0].distance_to(collector.points[1]))), 0.05)
+	for frame in range(120):
+		await process_frame
+	await RenderingServer.frame_post_draw
+	root.get_texture().get_image().save_png("user://section_tool_corner.png")
+	print("saved section_tool_corner")
+	main.set_3d_view(true)
 	main.set_3d_view(false)
 	for frame in range(120):
 		await process_frame

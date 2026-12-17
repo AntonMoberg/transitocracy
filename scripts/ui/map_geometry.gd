@@ -228,7 +228,7 @@ static func build(source: Dictionary, key: Vector3i, layer: String) -> Dictionar
 			elif layer == "roads" or feature.get("elevated", false):
 				var lanes: int = feature.get("lanes", 1)
 				var highway: bool = feature.get("highway", false)
-				var lane_m: float = 3.6 if highway else 3.25
+				var lane_m: float = CrossSection.lane_m("Highway" if highway else String(feature.get("road_class", "Local")))
 				var median_m: float = 1.5 if highway else 0.35
 				if feature.get("elevated", false):
 					append_line(buffer, chunks, points, rect, Color(lanes * lane_m + median_m + 3.0, 4.5, -2.0, 0.0))
@@ -248,7 +248,7 @@ static func build(source: Dictionary, key: Vector3i, layer: String) -> Dictionar
 							append_line(buffer, chunks, points, rect, Color(lane_m * 0.43, 0.0, slot + 1, 2.0 + direction), offset, cuts, breaks)
 					flush(buffer, chunks)
 					buffer["line"] = false
-					append_arrows(buffer, chunks, points, rect, ppk, lanes, highway)
+					append_arrows(buffer, chunks, points, rect, ppk, lanes, highway, CrossSection.lane_m("Highway" if highway else String(feature.get("road_class", "Local"))))
 			else:
 				if layer == "water":
 					append_river(buffer, chunks, feature, rect, ppk, slot)
@@ -662,9 +662,9 @@ static func _prepare_end_cuts(source: Dictionary) -> void:
 		source.features.append({"identity": "corner:bed:%s" % key, "kind": "block", "layer": "junctions", "points": Geometry2D.convex_hull(bed), "color": bed_color, "lift": 0.112, "view_only": true, "min_ppk": 0.0})
 
 
-static func append_arrows(buffer: Dictionary, chunks: Array, points: PackedVector2Array, rect: Rect2, ppk: float, lanes: int, highway: bool) -> void:
+static func append_arrows(buffer: Dictionary, chunks: Array, points: PackedVector2Array, rect: Rect2, ppk: float, lanes: int, highway: bool, lane_m: float = 3.25) -> void:
 	var spacing: float = 180.0 / ppk
-	var offset: float = (1.5 if highway else 0.35) * 0.001 + lanes * (3.6 if highway else 3.25) * 0.0005
+	var offset: float = (1.5 if highway else 0.35) * 0.001 + lanes * lane_m * 0.0005
 	var length: float = maxf(5.0 / ppk, 0.0015)
 	var corners := [rect.position, Vector2(rect.end.x, rect.position.y), rect.end, Vector2(rect.position.x, rect.end.y)]
 	var traveled := 0.0

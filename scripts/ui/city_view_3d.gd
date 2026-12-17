@@ -574,7 +574,7 @@ func _build_neighborhood(neighborhood_id: int) -> void:
 			else:
 				var edge: Vector2 = layout.edges[edge_id]
 				path = PackedVector2Array([layout.nodes[int(edge.x)], layout.nodes[int(edge.y)]])
-			_ribbon(streets, path, Section.carriageway(Roads.LOCAL) + 2.0 * Section.KERB_M, ROAD_LIFT[Roads.LOCAL], ROAD_COLORS[Roads.LOCAL])
+			_ribbon(streets, path, Section.carriageway(Section.edge_section(layout, edge_id)) + 2.0 * Section.KERB_M, ROAD_LIFT[Roads.LOCAL], ROAD_COLORS[Roads.LOCAL])
 		_add_mesh(node, streets, "roads")
 		var buildings := Batch.new()
 		for record in neighborhood.buildings:
@@ -1205,7 +1205,7 @@ func _add_site(batch: Batch, site: Dictionary, color: Color) -> void:
 			_box(batch, pole, along, 0.06, 0.7, 2.2, 2.9, color)
 		_:
 			# The bus halts in the kerb lane: a box painted there.
-			var lane_in: float = site.edge_m - Section.LANE_M + 0.3
+			var lane_in: float = site.edge_m - Section.lane_m(String(site.road_class)) + 0.3
 			var lane_out: float = site.edge_m - 0.3
 			var box := PackedVector2Array([StopSites.at(site, -half, lane_in), StopSites.at(site, half, lane_in), StopSites.at(site, half, lane_out), StopSites.at(site, -half, lane_out), StopSites.at(site, -half, lane_in)])
 			_ribbon(batch, box, 0.2, 0.145, BUS_BAY, PackedFloat32Array(), false)
@@ -1516,7 +1516,7 @@ func _build_traffic(region) -> Node3D:
 		if link.points.size() < 2 or not reach.intersects(_bounds(link.points)):
 			continue
 		traffic_slots.append([0, index])
-		traffic_paths.append([link.points, Section.carriageway(link.road_class, link.lanes_per_direction)])
+		traffic_paths.append([link.points, Section.carriageway(Section.link_section(link))])
 	for neighborhood_id in region.cities[city_id]["neighborhood_ids"]:
 		var layout = region.neighborhoods[neighborhood_id].street_layout
 		if layout == null:
@@ -1526,7 +1526,7 @@ func _build_traffic(region) -> Node3D:
 				continue
 			var ends: Vector2 = layout.edges[edge_id]
 			traffic_slots.append([1, neighborhood_id, edge_id])
-			traffic_paths.append([layout.edge_paths.get(edge_id, PackedVector2Array([layout.nodes[int(ends.x)], layout.nodes[int(ends.y)]])), Section.carriageway(Roads.LOCAL, 1)])
+			traffic_paths.append([layout.edge_paths.get(edge_id, PackedVector2Array([layout.nodes[int(ends.x)], layout.nodes[int(ends.y)]])), Section.carriageway(Section.edge_section(layout, edge_id))])
 	if traffic_slots.is_empty():
 		return null
 	var rows: int = maxi(2, ceili(float(traffic_slots.size()) / 256.0) * 2)
@@ -2203,14 +2203,16 @@ func _street_index(neighborhood) -> StreetIndex:
 			continue
 		var edge: Vector2 = layout.edges[edge_id]
 		var path: PackedVector2Array = layout.edge_paths.get(edge_id, PackedVector2Array([layout.nodes[int(edge.x)], layout.nodes[int(edge.y)]]))
-		var half: float = (Section.carriageway(layout.classes[edge_id], 1) * 0.5 + Section.roadside(layout.classes[edge_id])) * 0.001
+		var section: String = Section.edge_section(layout, edge_id)
+		var half: float = (Section.carriageway(section) * 0.5 + Section.roadside(section)) * 0.001
 		for point in range(1, path.size()):
 			index.add(path[point - 1], path[point], half)
 	var box: Rect2 = layout.bounds.grow(0.05)
 	for link in host.region.road_links:
 		if not MapGeometry.bounds(link.points).intersects(box):
 			continue
-		var half: float = (Section.carriageway(link.road_class, link.lanes_per_direction) * 0.5 + Section.roadside(link.road_class)) * 0.001
+		var section: String = Section.link_section(link)
+		var half: float = (Section.carriageway(section) * 0.5 + Section.roadside(section)) * 0.001
 		for point in range(1, link.points.size()):
 			if Rect2(link.points[point - 1], Vector2.ZERO).expand(link.points[point]).grow(0.01).intersects(box):
 				index.add(link.points[point - 1], link.points[point], half)

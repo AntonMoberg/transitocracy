@@ -405,7 +405,7 @@ static func _kerb_lane_roads(region) -> Array:
 	var result: Array = []
 	for link in region.road_links:
 		if link.points.size() >= 2 and tram_kerb_lane(String(link.road_class), int(link.lanes_per_direction)):
-			result.append([link.points, int(link.lanes_per_direction)])
+			result.append([link.points, int(link.lanes_per_direction), Section.lane_m(String(link.road_class))])
 	return result
 
 
@@ -452,7 +452,7 @@ static func tram_spread(region, points: PackedVector2Array) -> PackedFloat32Arra
 					found = true
 					break
 			if found:
-				result[index] = (TRAM_TRACK_KM + Section.LANE_M * 0.001 * float(int(road[1]) - 1)) / TRAM_TRACK_KM
+				result[index] = (TRAM_TRACK_KM + float(road[2]) * 0.001 * float(int(road[1]) - 1)) / TRAM_TRACK_KM
 				break
 	return result
 

@@ -29,7 +29,10 @@ extends RefCounted
 
 ## Kerbside parking, each side.
 const PARKING_M := 2.4
+## A lane on a main road (arterials, and new bus lanes and lanes added in
+## the editor); local streets and collectors have narrower lanes.
 const LANE_M := 3.25
+const STREET_LANE_M := 3.0
 const HIGHWAY_LANE_M := 3.6
 const KERB_M := 0.15
 const BIKE_M := 1.8
@@ -55,9 +58,10 @@ const MOVING := [CAR, BUS, TRAM]
 
 const CLASSES := ["Local", "Collector", "Arterial", "Highway"]
 ## Right of way of each class's presets, in km (RoadLand.width_for): an
-## arterial's holds three lanes each way with parking and sidewalks; a
-## collector or local street only its carriageway and sidewalks.
-const ROW_KM := {"Highway": 0.050, "Arterial": 0.029, "Collector": 0.0125, "Local": 0.011}
+## arterial's holds three lanes each way with parking and sidewalks; a local
+## street or collector its carriageway and sidewalks with a strip of lawn
+## each side (0.8 m on a local street, 1.8 m on a collector).
+const ROW_KM := {"Highway": 0.050, "Arterial": 0.029, "Collector": 0.020, "Local": 0.018}
 ## Presets built ahead for lane counts up to this; more are built on demand.
 const PRESET_LANES := 8
 
@@ -88,6 +92,14 @@ static func of(street: String, lanes: int = 1) -> Dictionary:
 	_parsed[street] = section
 	_lock.unlock()
 	return section
+
+
+## Width of a lane of a class's presets.
+static func lane_m(road_class: String) -> float:
+	match road_class:
+		"Highway": return HIGHWAY_LANE_M
+		"Arterial": return LANE_M
+	return STREET_LANE_M
 
 
 static func preset_id(road_class: String, lanes: int = 1) -> String:
@@ -386,30 +398,35 @@ static func _build_presets() -> Dictionary:
 static func _preset(road_class: String, lanes: int) -> Dictionary:
 	var highway: bool = road_class == "Highway"
 	var arterial: bool = road_class == "Arterial"
-	var lane_m: float = HIGHWAY_LANE_M if highway else LANE_M
+	var lane_width: float = lane_m(road_class)
 	var parking_m: float = 0.0 if highway or (not arterial and lanes >= 2) else PARKING_M
 	var walk_m: float = 0.0 if highway else 1.5
 	var verge_m: float = 0.0 if highway else KERB_M + 0.8
 	var widening_m: float = maxf(0.0, float(3 - lanes)) * LANE_M if arterial else 0.0
 	var strips: Array = [[MEDIAN, 1.5 if highway else 0.35]]
 	for lane in range(lanes):
-		strips.append([CAR, lane_m])
+		strips.append([CAR, lane_width])
 	if parking_m > 0.0:
 		strips.append([PARKING, parking_m])
 	if not highway:
 		strips.append_array([[KERB, KERB_M], [VERGE, 0.8], [SIDEWALK, walk_m]])
 	if widening_m > 0.0:
 		strips.append([RESERVE, widening_m])
-	var travel: float = lanes * 2.0 * lane_m + (3.0 if highway else .7)
+	var travel: float = lanes * 2.0 * lane_width + (3.0 if highway else .7)
 	var row: float = ROW_KM.get(road_class, ROW_KM["Local"])
+	var used := 0.0
+	for strip in strips:
+		used += float(strip[1])
+	# Right of way the strips leave: lawn in front of the lots.
+	var spare: float = 0.0 if highway else maxf(0.0, row * 500.0 - used)
 	var moving: Array = []
 	for lane in range(lanes):
-		moving.append([CAR, (1.5 if highway else 0.35) + lane_m * (lane + 0.5)])
+		moving.append([CAR, (1.5 if highway else 0.35) + lane_width * (lane + 0.5)])
 	return {
 		"id": preset_id(road_class, lanes), "row_km": row, "row_m": row * 1000.0, "strips": strips, "car_lanes": lanes, "moving": moving,
 		"carriageway": travel + 2.0 * parking_m, "travelway": travel, "parking": parking_m,
 		"verge": verge_m, "sidewalk": walk_m, "roadside": verge_m + walk_m, "walk_middle": verge_m + walk_m * 0.5,
-		"widening": widening_m, "front": 0.0 if highway else widening_m,
+		"widening": widening_m, "front": 0.0 if highway else widening_m + spare,
 	}
 
 
