@@ -15,6 +15,7 @@ const DevelopmentPlanner = preload("res://scripts/simulation/development_planner
 const StreetPatterns = preload("res://scripts/simulation/street_patterns.gd")
 const Geography = preload("res://scripts/simulation/state_geography.gd")
 const Roads = preload("res://scripts/simulation/road_link_data.gd")
+const Section = preload("res://scripts/simulation/street_cross_section.gd")
 const RoadGraph = preload("res://scripts/simulation/road_graph.gd")
 const UrbanFabric = preload("res://scripts/simulation/urban_fabric.gd")
 
@@ -885,7 +886,7 @@ static func _chart_lines(polygon: PackedVector2Array, chart: Dictionary) -> Arra
 ## What tells placements apart: equal keys lay out the same streets.
 static func placement_key(city_id: int, placement: Dictionary) -> String:
 	if placement.has("parts"):
-		return "placed:%d:fused%d" % [city_id, hash(placement.parts.map(func(part: Dictionary) -> String: return placement_key(city_id, part)))]
+		return "placed:%d:fused%d" % [city_id, hash(placement.parts.map(func(part: Dictionary) -> String: return placement_key(city_id, part)))] + _widths_key(placement)
 	var axis: Vector2 = placement.axis
 	var result := "placed:%d:%s:%d:%d:%d" % [city_id, placement.template, roundi(placement.origin.x * 1000.0), roundi(placement.origin.y * 1000.0), roundi(rad_to_deg(axis.angle()) * 10.0)]
 	if placement.has("cut"):
@@ -894,12 +895,22 @@ static func placement_key(city_id: int, placement: Dictionary) -> String:
 		result += ":mirror"
 	if placement.get("diagonal", false):
 		result += ":diagonal"
+	return result + _widths_key(placement)
+
+
+static func _widths_key(placement: Dictionary) -> String:
+	var result := ""
+	var widths: Dictionary = row_widths(placement)
+	for role in [Roads.LOCAL, Roads.COLLECTOR]:
+		if widths.has(role):
+			result += ":%s%d" % [role.left(1), roundi(float(widths[role]) * 10.0)]
 	return result
 
 
 static func layout_for(region, city_id: int, placement: Dictionary, pattern: String = "") -> Dictionary:
 	var template: Dictionary = by_id(placement.template)
-	var key: String = placement_key(city_id, placement)
+	# Streets on a wider right of way lie where they would on the narrow one.
+	var key: String = placement_key(city_id, placement).trim_suffix(_widths_key(placement))
 	var chart: Dictionary = _chart(placement.parts[0] if placement.has("parts") else placement)
 	chart["key"] = key
 	# The wedges where a grid meets a slanted side stay green rather than
@@ -915,7 +926,20 @@ static func layout_for(region, city_id: int, placement: Dictionary, pattern: Str
 	if template.has("warp_km"):
 		piece["warp_km"] = template.warp_km
 		piece["warp_frequency"] = template.get("warp_frequency", StreetPatterns.WARP_FREQUENCY)
-	return AreaGrowth.make_layout(region, city_id, piece)
+	var generated: Dictionary = AreaGrowth.make_layout(region, city_id, piece)
+	generated.layout.row_widths = row_widths(placement)
+	return generated
+
+
+## The placement's right of way for its streets by role, in metres, where it
+## is wider than the class's preset (placement["widths"]; StreetLayout.row_widths).
+static func row_widths(placement: Dictionary) -> Dictionary:
+	var result: Dictionary = {}
+	var widths: Dictionary = placement.get("widths", {})
+	for role in widths:
+		if float(widths[role]) > Section.row_m(role) + 0.01:
+			result[role] = float(widths[role])
+	return result
 
 
 ## The placement's layout when it can be built: it has blocks, and its

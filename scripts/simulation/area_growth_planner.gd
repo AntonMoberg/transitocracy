@@ -10,6 +10,7 @@ extends RefCounted
 const Areas = preload("res://scripts/simulation/development_areas.gd")
 const CityPlan = preload("res://scripts/simulation/city_street_plan.gd")
 const Layout = preload("res://scripts/simulation/street_layout.gd")
+const Section = preload("res://scripts/simulation/street_cross_section.gd")
 const StreetLayoutOps = preload("res://scripts/simulation/street_layout_ops.gd")
 const GridFamily = preload("res://scripts/simulation/grid_family_layout.gd")
 const UrbanGraph = preload("res://scripts/simulation/urban_street_graph.gd")
@@ -429,5 +430,5 @@ static func district_streets(region, box: Rect2, except_id: int = -1) -> Array:
 			var first: Vector2 = layout.nodes[int(edge.x)]
 			var last: Vector2 = layout.nodes[int(edge.y)]
 			if Rect2(first, Vector2.ZERO).expand(last).grow(0.01).intersects(box):
-				result.append([first, last, layout.classes[edge_id]])
+				result.append([first, last, layout.classes[edge_id], Section.edge_section(layout, edge_id)])
 	return result

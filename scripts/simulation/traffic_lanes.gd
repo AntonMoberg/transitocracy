@@ -128,7 +128,7 @@ static func collect(region, city_id: int, reach: Rect2) -> Array:
 		var stations := PackedFloat32Array()
 		for junction in link.junctions:
 			stations.append(float(junction["station_km"]) * 1000.0)
-		result.append({"key": "r%d" % link.id, "path": link.points, "class": link.road_class, "lanes": link.lanes_per_direction, "speed": RoadGraph.link_speed_kmh(region, link) / 3.6, "source": [0, index, link.id], "stations": stations, "separated": link.road_class == Roads.HIGHWAY, "jogs": _jogs_on(link.points, jogs) if link.lanes_per_direction >= 2 else []})
+		result.append({"key": "r%d" % link.id, "path": link.points, "class": link.road_class, "section": Section.link_section(link), "lanes": Section.car_lanes(Section.link_section(link)), "speed": RoadGraph.link_speed_kmh(region, link) / 3.6, "source": [0, index, link.id], "stations": stations, "separated": link.road_class == Roads.HIGHWAY, "jogs": _jogs_on(link.points, jogs) if link.lanes_per_direction >= 2 else []})
 	for neighborhood_id in region.cities[city_id]["neighborhood_ids"]:
 		var neighborhood = region.neighborhoods[neighborhood_id]
 		var layout = neighborhood.street_layout
@@ -139,7 +139,7 @@ static func collect(region, city_id: int, reach: Rect2) -> Array:
 				continue
 			var ends: Vector2 = layout.edges[edge_id]
 			var path: PackedVector2Array = layout.edge_paths.get(edge_id, PackedVector2Array([layout.nodes[int(ends.x)], layout.nodes[int(ends.y)]]))
-			result.append({"key": "l%d:%d" % [neighborhood_id, edge_id], "path": path, "class": Roads.LOCAL, "lanes": 1, "speed": RoadGraph.free_speed_kmh(Roads.LOCAL) / 3.6, "source": [1, neighborhood_id, edge_id], "stations": PackedFloat32Array(), "separated": layout.grade_separated_edges.has(edge_id)})
+			result.append({"key": "l%d:%d" % [neighborhood_id, edge_id], "path": path, "class": Roads.LOCAL, "section": Section.edge_section(layout, edge_id), "lanes": Section.car_lanes(Section.edge_section(layout, edge_id)), "speed": RoadGraph.free_speed_kmh(Roads.LOCAL) / 3.6, "source": [1, neighborhood_id, edge_id], "stations": PackedFloat32Array(), "separated": layout.grade_separated_edges.has(edge_id)})
 	return result
 
 

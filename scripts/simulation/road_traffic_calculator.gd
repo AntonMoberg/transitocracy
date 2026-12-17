@@ -136,7 +136,7 @@ static func _assign_hour(region, flow_profile, hour: int, free_costs: PackedVect
 	var gap: float = _relative_assignment_gap(volumes, final_assigned, final_costs)
 	var peak_ratio := 0.0
 	for link_index in range(volumes.size()):
-		var capacity: float = RoadGraph.capacity_per_lane(region.road_links[link_index].road_class) * region.road_links[link_index].lanes_per_direction
+		var capacity: float = RoadGraph.link_capacity(region.road_links[link_index])
 		peak_ratio = maxf(peak_ratio, maxf(volumes[link_index].x, volumes[link_index].y) / capacity)
 	return {"volumes": volumes, "peak_ratio": peak_ratio, "gap": gap}
 
@@ -178,7 +178,7 @@ static func load_queues(region, hourly_volumes: Array[PackedVector2Array], start
 			var step_times := PackedVector2Array()
 			for link_index in range(link_count):
 				var link = region.road_links[link_index]
-				var capacity: float = RoadGraph.capacity_per_lane(link.road_class) * link.lanes_per_direction
+				var capacity: float = RoadGraph.link_capacity(link)
 				var step_capacity: float = capacity / float(QUEUE_STEPS_PER_HOUR)
 				var arrival: Vector2 = hourly_volumes[hour][link_index] / float(QUEUE_STEPS_PER_HOUR)
 				var previous_queue: Vector2 = queues[link_index]
@@ -245,7 +245,7 @@ static func _congested_costs(region, free_costs: PackedVector2Array, volumes: Pa
 	var costs := PackedVector2Array()
 	for link_index in range(region.road_links.size()):
 		var link = region.road_links[link_index]
-		var capacity: float = RoadGraph.capacity_per_lane(link.road_class) * link.lanes_per_direction
+		var capacity: float = RoadGraph.link_capacity(link)
 		var forward_ratio: float = volumes[link_index].x / capacity
 		var reverse_ratio: float = volumes[link_index].y / capacity
 		costs.append(Vector2(

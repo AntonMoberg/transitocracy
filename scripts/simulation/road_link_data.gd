@@ -15,6 +15,9 @@ var from_node_id: int = -1
 var to_node_id: int = -1
 var road_class: String = ARTERIAL
 var lanes_per_direction: int = 1
+## Its section (StreetCrossSection): an id, or "" for its class's preset
+## with lanes_per_direction lanes each way (StreetCrossSection.link_section).
+var section: String = ""
 var points: PackedVector2Array = PackedVector2Array()
 var elevation_profile_m: PackedFloat32Array = PackedFloat32Array()
 var length_km: float = 0.0

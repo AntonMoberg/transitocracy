@@ -388,6 +388,34 @@ func add_shape_settings(block_labels: Array, max_blocks: int) -> Dictionary:
 	return {"block": block, "width": spins[0], "depth": spins[1], "arm": arm}
 
 
+## Right of way for a district's streets, by role, in metres: `roles`
+## [[role, title, smallest m, tooltip], ...]. Returns {role: SpinBox}.
+func add_width_settings(roles: Array) -> Dictionary:
+	var grid := GridContainer.new()
+	grid.columns = 2
+	grid.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	grid.add_theme_constant_override("v_separation", 1)
+	shape_row.add_child(grid)
+	var result: Dictionary = {}
+	for role in roles:
+		var title := Label.new()
+		title.text = role[1]
+		title.add_theme_font_size_override("font_size", 11)
+		grid.add_child(title)
+		var spin := SpinBox.new()
+		spin.min_value = float(role[2])
+		spin.max_value = 40.0
+		spin.step = 0.5
+		spin.suffix = "m"
+		spin.custom_minimum_size.x = 76
+		spin.tooltip_text = role[3]
+		spin.get_line_edit().add_theme_font_size_override("font_size", 11)
+		spin.get_line_edit().focus_mode = Control.FOCUS_CLICK
+		grid.add_child(spin)
+		result[role[0]] = spin
+	return result
+
+
 func _build_drawer(title: String) -> void:
 	var panel := PanelContainer.new()
 	panel.name = title+"Drawer"

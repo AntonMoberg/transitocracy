@@ -539,8 +539,9 @@ static func mark_fronts(layout, roads: Array = []) -> void:
 			continue
 		var edge: Vector2 = layout.edges[edge_id]
 		lines.append(layout.edge_paths.get(edge_id, PackedVector2Array([layout.nodes[int(edge.x)], layout.nodes[int(edge.y)]])))
-		halves.append(half_width_m(layout.classes[edge_id], 1))
-		spares.append(Section.front(layout.classes[edge_id], 1))
+		var section: String = Section.edge_section(layout, edge_id)
+		halves.append(half_width_m(section))
+		spares.append(Section.front(section))
 	for road in roads:
 		lines.append(road[0])
 		halves.append(float(road[1]))
@@ -584,9 +585,10 @@ static func mark_fronts(layout, roads: Array = []) -> void:
 
 
 ## Centre line of a street to its lots, in metres: half its carriageway, the
-## kerb and grass verge, and one sidewalk.
-static func half_width_m(road_class: String, lanes: int) -> float:
-	return Section.carriageway(road_class, lanes) * 0.5 + Section.sidewalk(road_class) + Section.verge(road_class)
+## kerb and grass verge, and one sidewalk. `street`: a section id, or a road
+## class with its lanes each way.
+static func half_width_m(street: String, lanes: int = 1) -> float:
+	return Section.carriageway(street, lanes) * 0.5 + Section.sidewalk(street, lanes) + Section.verge(street, lanes)
 
 
 ## block["fronts"] are kept in these units (decimetres), so every street's

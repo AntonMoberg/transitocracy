@@ -1,73 +1,402 @@
 extends RefCounted
-## World-space dimensions shared by buildings and cartography, in metres.
-## A street from its centre out: travel lanes, a parking lane (not on
-## highways), the kerb and a grass verge, then the sidewalk. Local streets and collectors widen into
-## their parking lanes (two lanes each way, no parking); arterials keep land
-## behind their sidewalks to widen to three lanes each way.
+## A street's shape across, in metres: its right of way (the land it holds)
+## and its section, the strips from its centre line out to one side (the
+## other side mirrors it). Strip kinds: median (half of it on each side), car
+## lane, bus lane, tram track, parking, bike lane, kerb, verge, sidewalk and
+## reserve (lawn kept for widening).
+##
+## A street names its section by an id (StreetCrossSection.link_section,
+## edge_section):
+##  - a preset, "<class>-<lanes>" such as "local-1" or "arterial-2": today's
+##    streets. Local streets and collectors widen into their parking lanes (two
+##    lanes each way, no parking); arterials keep land behind their sidewalks to
+##    widen to three lanes each way;
+##  - any id followed by "@<metres>": the same strips on another right of way
+##    (the rest of it is reserve lawn);
+##  - "s:<right of way m>:<code><width>|..." for an edited section (encode).
+##
+## The road class stays the street's role in the network (junction priority,
+## route preferences); every helper here takes a section id or, for today's
+## callers, a road class and its lanes each way (the class's preset).
 
 ## Kerbside parking, each side.
 const PARKING_M := 2.4
 const LANE_M := 3.25
 const HIGHWAY_LANE_M := 3.6
+const KERB_M := 0.15
+const BIKE_M := 1.8
+const TRAM_M := 3.25
+
+const MEDIAN := "median"
+const CAR := "car"
+const BUS := "bus"
+const TRAM := "tram"
+const PARKING := "parking"
+const BIKE := "bike"
+const KERB := "kerb"
+const VERGE := "verge"
+const SIDEWALK := "sidewalk"
+const RESERVE := "reserve"
+const KINDS := [MEDIAN, CAR, BUS, TRAM, PARKING, BIKE, KERB, VERGE, SIDEWALK, RESERVE]
+const CODES := {MEDIAN: "m", CAR: "c", BUS: "b", TRAM: "t", PARKING: "p", BIKE: "y", KERB: "k", VERGE: "v", SIDEWALK: "w", RESERVE: "r"}
+## Strips vehicles drive in.
+const MOVING := [CAR, BUS, TRAM]
+
+const CLASSES := ["Local", "Collector", "Arterial", "Highway"]
+## Right of way of each class's presets, in km (RoadLand.width_for): an
+## arterial's holds three lanes each way with parking and sidewalks; a
+## collector or local street only its carriageway and sidewalks.
+const ROW_KM := {"Highway": 0.050, "Arterial": 0.029, "Collector": 0.0125, "Local": 0.011}
+## Presets built ahead for lane counts up to this; more are built on demand.
+const PRESET_LANES := 8
+
+static var _presets: Dictionary = _build_presets()
+static var _parsed: Dictionary = {}
+static var _lock := Mutex.new()
 
 
-static func parking(road_class:String, lanes:int=1) -> float:
-	if road_class=="Highway": return 0.0
-	if road_class!="Arterial" and lanes>=2: return 0.0 # the parking lane became a travel lane
-	return PARKING_M
+## The section of an id, or of a road class with its lanes each way: a
+## read-only dictionary {id, row_m, row_km, strips: [[kind, m], ...] from the
+## centre out, car_lanes, carriageway, travelway, parking, verge, sidewalk,
+## roadside, walk_middle, widening, front}.
+static func of(street: String, lanes: int = 1) -> Dictionary:
+	var by_class = _presets.get(street)
+	if by_class != null:
+		if lanes >= 0 and lanes <= PRESET_LANES:
+			return by_class[lanes]
+		return _preset(street, lanes)
+	if not street.contains("-") and not street.begins_with("s:"):
+		return of("Local", lanes) # not a class nor an id: as before sections, a street
+	_lock.lock()
+	var section = _parsed.get(street)
+	_lock.unlock()
+	if section != null:
+		return section
+	section = _parse(street)
+	_lock.lock()
+	_parsed[street] = section
+	_lock.unlock()
+	return section
+
+
+static func preset_id(road_class: String, lanes: int = 1) -> String:
+	return "%s-%d" % [_class_of(road_class).to_lower(), lanes]
+
+
+## A road link's section id: its own, or its class's preset.
+static func link_section(link) -> String:
+	return resolve(link.section, link.road_class, link.lanes_per_direction)
+
+
+## A district street's section id: its own, or its class's one-lane preset on
+## the district's right of way for its role (StreetLayout.row_widths).
+static func edge_section(layout, edge_id: int) -> String:
+	var own: String = layout.sections.get(edge_id, "")
+	var road_class: String = layout.classes[edge_id]
+	if own == "" and layout.row_widths.has(road_class):
+		own = "@" + _number(float(layout.row_widths[road_class]))
+	return resolve(own, road_class, 1)
+
+
+## A stored section: "" is the class's preset with `lanes` lanes each way,
+## "@<metres>" that preset on a wider right of way; anything else is an id.
+static func resolve(stored: String, road_class: String, lanes: int = 1) -> String:
+	if stored == "":
+		return preset_id(road_class, lanes)
+	if stored.begins_with("@"):
+		return preset_id(road_class, lanes) + stored
+	return stored
+
+
+## True for an id that is a class preset on its own right of way.
+static func is_preset(id: String) -> bool:
+	return not id.begins_with("s:") and not id.contains("@")
+
+
+## The same strips on a right of way of `row_m` metres.
+static func with_row(id: String, row_m: float) -> String:
+	if id.begins_with("s:"):
+		var parts: PackedStringArray = id.split(":", true, 2)
+		return "s:%s:%s" % [_number(row_m), parts[2] if parts.size() > 2 else ""]
+	var base: String = id.get_slice("@", 0)
+	return "%s@%s" % [base, _number(row_m)]
+
+
+## An edited section's id: `strips` [[kind, metres], ...] from the centre out.
+static func encode(row_m: float, strips: Array) -> String:
+	var parts := PackedStringArray()
+	for strip in strips:
+		parts.append("%s%s" % [CODES[strip[0]], _number(float(strip[1]))])
+	return "s:%s:%s" % [_number(row_m), "|".join(parts)]
+
+
+static func strips(street: String, lanes: int = 1) -> Array:
+	return of(street, lanes).strips
+
+
+static func row_km(street: String, lanes: int = 1) -> float:
+	return of(street, lanes).row_km
+
+
+static func row_m(street: String, lanes: int = 1) -> float:
+	return of(street, lanes).row_m
+
+
+## Car lanes each way.
+static func car_lanes(street: String, lanes: int = 1) -> int:
+	return of(street, lanes).car_lanes
+
+
+## Lanes each way of a kind (CAR, BUS, TRAM...).
+static func count(street: String, kind: String, lanes: int = 1) -> int:
+	var total := 0
+	for strip in of(street, lanes).strips:
+		if strip[0] == kind:
+			total += 1
+	return total
+
+
+## Lanes each way that carry cars, buses or trams.
+static func moving_lanes(street: String, lanes: int = 1) -> int:
+	var total := 0
+	for strip in of(street, lanes).strips:
+		if strip[0] in MOVING:
+			total += 1
+	return total
+
+
+## Kerbside parking, each side.
+static func parking(street: String, lanes: int = 1) -> float:
+	return of(street, lanes).parking
 
 
 ## Kerb to kerb: travel lanes, the middle strip and both parking lanes.
-static func carriageway(road_class:String, lanes:int=1) -> float:
-	return travelway(road_class,lanes)+2.0*parking(road_class,lanes)
+static func carriageway(street: String, lanes: int = 1) -> float:
+	return of(street, lanes).carriageway
 
 
 ## The travel lanes and the middle strip alone, between the parking lanes.
-static func travelway(road_class:String, lanes:int=1) -> float:
-	return lanes*2.0*(HIGHWAY_LANE_M if road_class=="Highway" else LANE_M)+(3.0 if road_class=="Highway" else .7)
+static func travelway(street: String, lanes: int = 1) -> float:
+	return of(street, lanes).travelway
+
 
 ## Most lanes each way a road may be widened to (RoadPlanner.widen_preview).
-static func max_lanes(road_class:String) -> int:
+static func max_lanes(road_class: String) -> int:
 	match road_class:
 		"Highway": return 5
 		"Arterial": return 3
 	return 2
 
 
-## Land an arterial keeps beside it for widening, each side, in metres: the
-## lanes it may still gain. Lots run to the sidewalk; houses stand behind
-## this. Other streets widen into their parking lanes and keep none.
-static func widening(road_class:String, lanes:int=1) -> float:
-	if road_class!="Arterial": return 0.0
-	return maxf(0.0,float(max_lanes(road_class)-lanes))*LANE_M
+## Land a street keeps beside it for widening, each side, in metres: its
+## reserve strips. Lots run to the sidewalk; houses stand behind this.
+static func widening(street: String, lanes: int = 1) -> float:
+	return of(street, lanes).widening
+
 
 ## The paved walk, behind the verge.
-static func sidewalk(road_class:String) -> float:
-	return 0.0 if road_class=="Highway" else 1.5
+static func sidewalk(street: String, lanes: int = 1) -> float:
+	return of(street, lanes).sidewalk
 
 
 ## The land in front of the lots along a street kept for its widening, each
-## side, in metres (lawn; the houses stand behind it).
-static func front(road_class:String, lanes:int=1) -> float:
-	if road_class=="Highway": return 0.0
-	return widening(road_class,lanes)
+## side, in metres (lawn; the houses stand behind it): its reserve strips and
+## any right of way its strips leave unused.
+static func front(street: String, lanes: int = 1) -> float:
+	return of(street, lanes).front
 
 
 ## From the carriageway's edge to the sidewalk: the kerb (KERB_M) and a strip
 ## of grass.
-const KERB_M := 0.15
-static func verge(road_class:String) -> float:
-	return 0.0 if road_class=="Highway" else KERB_M+0.8
+static func verge(street: String, lanes: int = 1) -> float:
+	return of(street, lanes).verge
 
 
 ## From the carriageway's edge to the lots: verge and sidewalk.
-static func roadside(road_class:String) -> float:
-	return verge(road_class)+sidewalk(road_class)
+static func roadside(street: String, lanes: int = 1) -> float:
+	return of(street, lanes).roadside
 
 
 ## From the carriageway's edge to the middle of the sidewalk.
-static func walk_middle(road_class:String) -> float:
-	return verge(road_class)+sidewalk(road_class)*0.5
+static func walk_middle(street: String, lanes: int = 1) -> float:
+	return of(street, lanes).walk_middle
 
-static func exclusion(points:PackedVector2Array,road_class:String,lanes:int=1) -> Array[PackedVector2Array]:
-	return Geometry2D.offset_polyline(points,(carriageway(road_class,lanes)*.5+roadside(road_class)+.5)*.001,Geometry2D.JOIN_ROUND,Geometry2D.END_ROUND)
+
+static func exclusion(points: PackedVector2Array, street: String, lanes: int = 1) -> Array[PackedVector2Array]:
+	return Geometry2D.offset_polyline(points, (carriageway(street, lanes) * .5 + roadside(street, lanes) + .5) * .001, Geometry2D.JOIN_ROUND, Geometry2D.END_ROUND)
+
+
+## Where each strip lies, each side: [[kind, inner m, outer m], ...] from
+## the centre out.
+static func layout(street: String, lanes: int = 1) -> Array:
+	var result: Array = []
+	var at := 0.0
+	for strip in of(street, lanes).strips:
+		result.append([strip[0], at, at + float(strip[1])])
+		at += float(strip[1])
+	return result
+
+
+## Middle of the first strip of `kind` from the centre, in metres, or -1.
+static func strip_middle(street: String, kind: String, lanes: int = 1) -> float:
+	for placed in layout(street, lanes):
+		if placed[0] == kind:
+			return (float(placed[1]) + float(placed[2])) * 0.5
+	return -1.0
+
+
+## Problems with an edited section, as sentences (empty when it is valid):
+## its strips fit its right of way; a bus lane sits at the kerb or in the
+## middle; tram tracks run as a pair (one each way) beside the middle or at
+## the kerb.
+static func problems(id: String, fit_m: float = -1.0) -> PackedStringArray:
+	var result := PackedStringArray()
+	var section: Dictionary = of(id)
+	var used := 0.0
+	for strip in section.strips:
+		if strip[0] != RESERVE:
+			used += float(strip[1])
+	var room: float = maxf(section.row_m, fit_m) * 0.5
+	if used > room + 0.01:
+		result.append("The strips need %.1f m but the right of way holds %.1f m." % [used * 2.0, room * 2.0])
+	var moving: Array = []
+	for strip in section.strips:
+		if strip[0] in MOVING:
+			moving.append(strip[0])
+	if moving.is_empty():
+		result.append("A street needs at least one lane each way.")
+	if moving.count(TRAM) > 1:
+		result.append("Tram tracks run as one pair, a track each way.")
+	for index in range(moving.size()):
+		if moving[index] == BUS and index != 0 and index != moving.size() - 1:
+			result.append("A bus lane sits at the kerb or in the middle.")
+			break
+	for index in range(moving.size()):
+		if moving[index] == TRAM and index != 0 and index != moving.size() - 1:
+			result.append("Tram tracks run beside the middle or at the kerb.")
+			break
+	return result
+
+
+static func _class_of(road_class: String) -> String:
+	return road_class if road_class in CLASSES else "Local"
+
+
+static func _build_presets() -> Dictionary:
+	var result: Dictionary = {}
+	for road_class in CLASSES:
+		var by_lanes: Array = []
+		for lanes in range(PRESET_LANES + 1):
+			by_lanes.append(_preset(road_class, lanes))
+		result[road_class] = by_lanes
+	return result
+
+
+## A class's section with `lanes` lanes each way. The numbers are those the
+## streets were built to before sections existed.
+static func _preset(road_class: String, lanes: int) -> Dictionary:
+	var highway: bool = road_class == "Highway"
+	var arterial: bool = road_class == "Arterial"
+	var lane_m: float = HIGHWAY_LANE_M if highway else LANE_M
+	var parking_m: float = 0.0 if highway or (not arterial and lanes >= 2) else PARKING_M
+	var walk_m: float = 0.0 if highway else 1.5
+	var verge_m: float = 0.0 if highway else KERB_M + 0.8
+	var widening_m: float = maxf(0.0, float(3 - lanes)) * LANE_M if arterial else 0.0
+	var strips: Array = [[MEDIAN, 1.5 if highway else 0.35]]
+	for lane in range(lanes):
+		strips.append([CAR, lane_m])
+	if parking_m > 0.0:
+		strips.append([PARKING, parking_m])
+	if not highway:
+		strips.append_array([[KERB, KERB_M], [VERGE, 0.8], [SIDEWALK, walk_m]])
+	if widening_m > 0.0:
+		strips.append([RESERVE, widening_m])
+	var travel: float = lanes * 2.0 * lane_m + (3.0 if highway else .7)
+	var row: float = ROW_KM.get(road_class, ROW_KM["Local"])
+	return {
+		"id": preset_id(road_class, lanes), "row_km": row, "row_m": row * 1000.0, "strips": strips, "car_lanes": lanes,
+		"carriageway": travel + 2.0 * parking_m, "travelway": travel, "parking": parking_m,
+		"verge": verge_m, "sidewalk": walk_m, "roadside": verge_m + walk_m, "walk_middle": verge_m + walk_m * 0.5,
+		"widening": widening_m, "front": 0.0 if highway else widening_m,
+	}
+
+
+static func _parse(id: String) -> Dictionary:
+	var row_override := -1.0
+	var base: String = id
+	if id.contains("@"):
+		base = id.get_slice("@", 0)
+		row_override = id.get_slice("@", 1).to_float()
+	var section: Dictionary
+	if base.begins_with("s:"):
+		var parts: PackedStringArray = base.split(":", true, 2)
+		var strips: Array = []
+		if parts.size() > 2:
+			for part in parts[2].split("|", false):
+				var kind: String = CODES.find_key(part.left(1)) if CODES.values().has(part.left(1)) else ""
+				if kind != "":
+					strips.append([kind, part.substr(1).to_float()])
+		section = _derive(id, strips, parts[1].to_float() if parts.size() > 1 else 0.0)
+	else:
+		var dash: int = base.rfind("-")
+		var road_class: String = base.left(dash).capitalize() if dash > 0 else "Local"
+		var lanes: int = base.substr(dash + 1).to_int() if dash > 0 else 1
+		section = of(_class_of(road_class), lanes).duplicate()
+		section.id = id
+	if row_override >= 0.0:
+		section = section.duplicate()
+		section.id = id
+		section.row_m = row_override
+		section.row_km = row_override * 0.001
+		var used := 0.0
+		for strip in section.strips:
+			used += float(strip[1])
+		section.front = section.widening + maxf(0.0, row_override * 0.5 - used)
+	return section
+
+
+static func _derive(id: String, strips: Array, row: float) -> Dictionary:
+	var travel := 0.0
+	var parking_m := 0.0
+	var carriage := 0.0
+	var verge_m := 0.0
+	var walk_m := 0.0
+	var bike_out := 0.0
+	var widening_m := 0.0
+	var cars := 0
+	var used := 0.0
+	var kerbed := false
+	for strip in strips:
+		var kind: String = strip[0]
+		var width: float = float(strip[1])
+		used += width
+		if kind == CAR:
+			cars += 1
+		if kind == KERB:
+			kerbed = true
+		if kind in MOVING or kind == MEDIAN:
+			travel += width
+		match kind:
+			PARKING: parking_m += width
+			KERB, VERGE: verge_m += width
+			SIDEWALK: walk_m += width
+			RESERVE: widening_m += width
+			BIKE:
+				if kerbed:
+					bike_out += width
+		if not kerbed:
+			carriage += width
+	# A bike lane outside the kerb is a cycle track: it lies between the verge
+	# and the walk.
+	var roadside_m: float = verge_m + bike_out + walk_m
+	return {
+		"id": id, "row_km": row * 0.001, "row_m": row, "strips": strips, "car_lanes": cars,
+		"carriageway": carriage * 2.0, "travelway": travel * 2.0, "parking": parking_m,
+		"verge": verge_m, "sidewalk": walk_m, "roadside": roadside_m, "walk_middle": roadside_m - walk_m * 0.5,
+		"widening": widening_m, "front": widening_m + maxf(0.0, row * 0.5 - used),
+	}
+
+
+static func _number(value: float) -> String:
+	var rounded: float = snappedf(value, 0.01)
+	return str(int(rounded)) if is_equal_approx(rounded, roundf(rounded)) else String.num(rounded, 2)

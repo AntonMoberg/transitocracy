@@ -1,33 +1,28 @@
 extends RefCounted
 
 const StreetLayoutOps = preload("res://scripts/simulation/street_layout_ops.gd")
+const Section = preload("res://scripts/simulation/street_cross_section.gd")
 ## An arterial's land: three lanes each way with parking and sidewalks
 ## (StreetCrossSection at its lane limit).
 const ARTERIAL_WIDTH_KM = 0.029
-const HIGHWAY_WIDTH_KM = 0.050
 const LAND_COST_PER_HA = 150000.0
 const SITE_COST_PER_HA = 25000.0
 const JOB_COMPENSATION = 50000.0
 const CLEARANCE_KM = 0.005
 const PARCEL_BUFFER_KM = 0.0055
-const COLLECTOR_WIDTH_KM = 0.0125
-const LOCAL_WIDTH_KM = 0.011
 const ParcelGeometry = preload("res://scripts/simulation/parcel_geometry.gd")
 const Geography = preload("res://scripts/simulation/state_geography.gd")
 const NeighborhoodSpatialIndex = preload("res://scripts/simulation/neighborhood_spatial_index.gd")
 const RoadTerrain = preload("res://scripts/simulation/road_terrain.gd")
 
 
-## Land a road takes: its full corridor for highways and arterials (room to
-## widen); a collector or local street only its carriageway and sidewalks.
-static func width_for(road_class: String) -> float:
-	match road_class:
-		"Highway":
-			return HIGHWAY_WIDTH_KM
-		"Collector":
-			return COLLECTOR_WIDTH_KM
-		"Local":
-			return LOCAL_WIDTH_KM
+## Land a road takes: its right of way (StreetCrossSection.ROW_KM for a
+## class): the full corridor for highways and arterials (room to widen); a
+## collector or local street only its carriageway and sidewalks.
+## `street`: a road class (its presets' right of way) or a section id.
+static func width_for(street: String) -> float:
+	if street in Section.CLASSES or street.contains("-") or street.begins_with("s:"):
+		return Section.row_km(street)
 	return ARTERIAL_WIDTH_KM
 
 

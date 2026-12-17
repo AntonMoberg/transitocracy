@@ -205,6 +205,7 @@ static func _copy_road_network(source, copy) -> void:
 		link.to_node_id = original.to_node_id
 		link.road_class = original.road_class
 		link.lanes_per_direction = original.lanes_per_direction
+		link.section = original.section
 		link.points = original.points
 		link.elevation_profile_m = original.elevation_profile_m
 		link.length_km = original.length_km

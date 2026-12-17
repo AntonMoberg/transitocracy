@@ -398,6 +398,7 @@ static func _prune_redundant_edges(region, layout) -> void:
 	var kept_phases := PackedInt32Array()
 	var kept_lengths := PackedFloat32Array()
 	var kept_paths: Dictionary = {}
+	var kept_sections: Dictionary = {}
 	for index in range(layout.edges.size()):
 		var edge: Vector2 = layout.edges[index]
 		var first: Vector2 = layout.nodes[int(edge.x)]
@@ -415,6 +416,9 @@ static func _prune_redundant_edges(region, layout) -> void:
 		kept_lengths.append(layout.lengths[index])
 		if layout.edge_paths.has(index):
 			kept_paths[new_index] = layout.edge_paths[index]
+		if layout.sections.has(index):
+			kept_sections[new_index] = layout.sections[index]
+	layout.sections = kept_sections
 	layout.edges = kept_edges
 	layout.classes = kept_classes
 	layout.phases = kept_phases

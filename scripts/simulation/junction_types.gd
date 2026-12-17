@@ -217,7 +217,7 @@ static func capacities(region) -> PackedFloat32Array:
 	for index in range(roads.size()):
 		roads[index] = []
 	for link in region.road_links:
-		var capacity: float = RoadGraph.capacity_per_lane(link.road_class) * link.lanes_per_direction
+		var capacity: float = RoadGraph.link_capacity(link)
 		var rank: int = RANK.get(link.road_class, 0)
 		var points: PackedVector2Array = link.points
 		for end in [[link.from_node_id, true], [link.to_node_id, false]]:

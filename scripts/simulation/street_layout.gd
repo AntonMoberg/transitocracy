@@ -17,6 +17,13 @@ var nodes: PackedVector2Array = PackedVector2Array()
 var edges: PackedVector2Array = PackedVector2Array()
 var edge_paths: Dictionary = {}
 var classes: PackedStringArray = PackedStringArray()
+## Section ids (StreetCrossSection) of edges that do not take their class's
+## preset, by edge id (StreetCrossSection.edge_section).
+var sections: Dictionary = {}
+## The district's right of way for its streets by role (road class), in
+## metres, where it is wider than the class's preset: the rest is reserve
+## lawn, so the streets widen without demolition (StreetCrossSection).
+var row_widths: Dictionary = {}
 var phases: PackedInt32Array = PackedInt32Array()
 var lengths: PackedFloat32Array = PackedFloat32Array()
 var core_paths: Array = []

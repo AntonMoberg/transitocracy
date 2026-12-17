@@ -162,6 +162,9 @@ var district_buttons: Dictionary = {}
 var district_settings: Dictionary = {}
 var district_block := [4, 2]
 var district_size := [4, 4, 2]
+## Right of way of a placed district's streets by role, in metres
+## (placement["widths"]; StreetLayout.row_widths).
+var district_widths := {"Local": 11.0, "Collector": 12.5}
 var district_status: Label
 var district_quarter := 0
 var district_cursor := Vector2.INF
@@ -2651,7 +2654,7 @@ func _show_road_inspector(link_id: int) -> void:
 	var queue: Vector2 = road_metrics["queue"]
 	var time: Vector2 = road_metrics["time"]
 	var sample_label: String = road_metrics["label"]
-	var capacity: float = RoadGraph.capacity_per_lane(link.road_class) * link.lanes_per_direction
+	var capacity: float = RoadGraph.link_capacity(link)
 	var project_text := ""
 	for project in region.road_projects:
 		if project.target_link_id == link_id:
@@ -2749,6 +2752,15 @@ func _build_district_controls() -> void:
 	district_settings.arm.value_changed.connect(func(value: float) -> void:
 		district_size[2] = int(value)
 		_district_settings_changed())
+	var width_spins: Dictionary = hud.add_width_settings([
+		["Local", "Streets", 11.0, "Right of way of the district's streets. Land beyond the street is lawn kept for widening: bus or tram lanes, bike lanes or more lanes fit later without demolition."],
+		["Collector", "Collectors", 12.5, "Right of way of the district's collectors, its through streets. Land beyond the street is lawn kept for widening."]])
+	for role in width_spins:
+		var spin: SpinBox = width_spins[role]
+		spin.value = district_widths[role]
+		spin.value_changed.connect(func(value: float) -> void:
+			district_widths[role] = value
+			_district_settings_changed())
 	_refresh_shape_glyphs()
 	hud.shape_row.add_child(VSeparator.new())
 	# Gap fills: an irregular gap between districts.
@@ -2904,6 +2916,7 @@ func _update_district_ghost() -> void:
 		var snapped: Array = placement.get("snapped", [])
 		placement = DistrictTemplates.fuse(parts)
 		placement["snapped"] = snapped
+	placement["widths"] = district_widths.duplicate()
 	if reason.is_empty():
 		reason = String(_district_plan(city_id, placement).get("reason", ""))
 	map_view.district_ghost = {"placement": placement, "city_id": city_id, "polygon": DistrictTemplates.outline(placement), "streets": DistrictTemplates.preview_streets(placement), "ok": reason.is_empty(), "reason": reason}

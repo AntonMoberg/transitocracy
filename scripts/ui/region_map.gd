@@ -1718,7 +1718,7 @@ func _road_load_ratio(link_index: int, link) -> Vector3:
 	var sample: Vector4 = _road_sample(link_index, link)
 	if not is_finite(sample.x):
 		return Vector3.ZERO
-	var capacity: float = RoadGraph.capacity_per_lane(link.road_class) * link.lanes_per_direction
+	var capacity: float = RoadGraph.link_capacity(link)
 	return Vector3(maxf(sample.x / capacity, sample.z / (capacity * 0.5)), maxf(sample.y / capacity, sample.w / (capacity * 0.5)), 1.0)
 
 
@@ -1756,7 +1756,7 @@ func _has_live_road_sample(link_index: int, link) -> bool:
 
 
 func _live_road_time(link_index: int, link, queue: Vector2) -> Vector2:
-	var capacity: float = RoadGraph.capacity_per_lane(link.road_class) * link.lanes_per_direction
+	var capacity: float = RoadGraph.link_capacity(link)
 	var free_minutes: float = live_traffic_state.free_link_costs[link_index].x
 	return Vector2(free_minutes + 60.0 * queue.x / capacity, free_minutes + 60.0 * queue.y / capacity)
 
