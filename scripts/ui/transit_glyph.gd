@@ -11,7 +11,6 @@ const METRO := "metro"
 const STOP := "stop"
 const LINE := "line"
 const REMOVE := "remove"
-const WAY := "way"
 const TUNNEL := "tunnel"
 const VIADUCT := "viaduct"
 
@@ -83,16 +82,6 @@ func _draw() -> void:
 			draw_circle(Vector2(14, 7), 5.5, c)
 			draw_circle(Vector2(14, 7), 2.6, Color.WHITE)
 			draw_line(Vector2(10, 23), Vector2(18, 23), c, 1.6)
-		WAY:
-			# A track of its own between two fences.
-			for x in [3.0, 25.0]:
-				draw_line(Vector2(x, 3), Vector2(x, 22), c, 1.4)
-				for y in [6.0, 12.0, 18.0]:
-					draw_line(Vector2(x - 1.5, y), Vector2(x + 1.5, y), c, 1.4)
-			for x in [10.5, 17.5]:
-				draw_line(Vector2(x, 2), Vector2(x, 23), c, 1.8)
-			for y in [5.0, 10.0, 15.0, 20.0]:
-				draw_line(Vector2(8, y), Vector2(20, y), c, 1.4)
 		REMOVE:
 			# A stop sign struck through.
 			draw_line(Vector2(11, 11), Vector2(11, 23), c, 1.8)

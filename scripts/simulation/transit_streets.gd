@@ -7,19 +7,15 @@ extends RefCounted
 ## Graphs are cached on the region (meta "transit_streets") until roads change.
 
 const Roads = preload("res://scripts/simulation/road_link_data.gd")
-const Transitways = preload("res://scripts/simulation/transitways.gd")
 
 const SNAP_KM = 0.3 # a click must land this close to a street
 const CELL_KM = 0.25 # snapping grid
 const MERGE_KM = 0.0015 # junctions closer than this are the same place
 ## Buses prefer through streets a little, so lines don't zig-zag through blocks
 ## unless a stop asks for it.
-## Rights of way (Transitways) cost less: a line takes one where it is not
-## much of a detour.
-const CLASS_FACTOR = {Roads.LOCAL: 1.15, Roads.TRANSITWAY: 0.6}
-## Graph kinds: every street and right of way, arterials and collectors only
-## (to find main roads), or what one mode runs on: every street and the
-## rights of way of that mode ("Bus", "Tram").
+const CLASS_FACTOR = {Roads.LOCAL: 1.15}
+## Graph kinds: every street (what buses and trams run on), or arterials and
+## collectors only (to find main roads).
 const ALL = "all"
 const MAIN = "main"
 ## Turning back at a stop: how far past it the vehicle runs before reversing
@@ -40,7 +36,7 @@ static func graph(region, city_id: int, kind: String = ALL) -> Dictionary:
 		region.set_meta("transit_streets", cache)
 	var cache_key: String = "%d:%s" % [city_id, kind]
 	if not cache.cities.has(cache_key):
-		cache.cities[cache_key] = _build(region, city_id, kind == MAIN, "" if kind == ALL or kind == MAIN else kind)
+		cache.cities[cache_key] = _build(region, city_id, kind == MAIN)
 	return cache.cities[cache_key]
 
 
@@ -51,10 +47,10 @@ static func _revision(region) -> int:
 		if neighborhood.street_layout != null and neighborhood.development_plan != null:
 			phases += neighborhood.development_plan.completed_phase
 			closed += neighborhood.street_layout.closed_edges.size()
-	return hash([region.road_geometry_revision, region.road_links.size(), region.neighborhoods.size(), phases, closed, Transitways.revision(region)])
+	return hash([region.road_geometry_revision, region.road_links.size(), region.neighborhoods.size(), phases, closed])
 
 
-static func _build(region, city_id: int, main_only: bool = false, mode: String = "") -> Dictionary:
+static func _build(region, city_id: int, main_only: bool = false) -> Dictionary:
 	var result := {"points": PackedVector2Array(), "edges": [], "adjacency": [], "cells": {}, "lookup": {}, "legs": {}}
 	for link in region.road_links:
 		if link.road_class == Roads.HIGHWAY or link.points.size() < 2:
@@ -80,75 +76,8 @@ static func _build(region, city_id: int, main_only: bool = false, mode: String =
 				var edge: Vector2 = layout.edges[edge_id]
 				path = PackedVector2Array([layout.nodes[int(edge.x)], layout.nodes[int(edge.y)]])
 			_add_edge(result, path, layout.classes[edge_id])
-	if not main_only:
-		var streets: int = result.edges.size()
-		for piece in Transitways.pieces(region, city_id):
-			if mode.is_empty() or String(piece.mode) == mode:
-				_add_edge(result, piece.path, Roads.TRANSITWAY)
-				result.edges[-1]["way"] = int(piece.id)
-		# A right of way's ends (and crossings) meet streets along them: the
-		# street is cut there so the two join.
-		for edge_id in range(streets, result.edges.size()):
-			for node in [result.edges[edge_id].a, result.edges[edge_id].b]:
-				_join_street(result, node, streets)
 	result.erase("lookup")
 	return result
-
-
-## Cut the street that passes through `node` between its ends, so the node
-## joins it.
-static func _join_street(result: Dictionary, node: int, streets: int) -> void:
-	var point: Vector2 = result.points[node]
-	for edge_id in result.cells.get(_cell(point), []):
-		var edge: Dictionary = result.edges[edge_id]
-		if String(edge["class"]) == Roads.TRANSITWAY:
-			continue
-		if edge.a == node or edge.b == node:
-			continue
-		var path: PackedVector2Array = edge.path
-		var along := 0.0
-		for index in range(1, path.size()):
-			var closest: Vector2 = Geometry2D.get_closest_point_to_segment(point, path[index - 1], path[index])
-			if closest.distance_to(point) < Transitways.JOIN_KM:
-				var at: float = along + path[index - 1].distance_to(closest)
-				if at < MERGE_KM or at > edge.length - MERGE_KM:
-					break
-				var first := PackedVector2Array(path.slice(0, index))
-				first.append(point)
-				var second := PackedVector2Array([point])
-				second.append_array(path.slice(index))
-				var factor: float = float(edge.cost) / maxf(float(edge.length), 0.000001)
-				# The first half keeps the edge's id; the second is a new edge.
-				var far: int = edge.b
-				result.adjacency[far].erase(edge_id)
-				edge.path = first
-				edge.b = node
-				edge.length = at
-				edge.cost = at * factor
-				result.adjacency[node].append(edge_id)
-				var second_id: int = result.edges.size()
-				result.edges.append({"a": node, "b": far, "path": second, "length": _length(second), "cost": _length(second) * factor, "class": edge["class"]})
-				result.adjacency[node].append(second_id)
-				result.adjacency[far].append(second_id)
-				for at_index in range(1, second.size()):
-					var a: Vector2 = second[at_index - 1]
-					var b: Vector2 = second[at_index]
-					var steps: int = maxi(1, ceili(a.distance_to(b) / (CELL_KM * 0.5)))
-					for step in range(steps + 1):
-						var cell: Vector2i = _cell(a.lerp(b, float(step) / float(steps)))
-						if not result.cells.has(cell):
-							result.cells[cell] = []
-						if not result.cells[cell].has(second_id):
-							result.cells[cell].append(second_id)
-				return
-			along += path[index - 1].distance_to(path[index])
-
-
-static func _length(path: PackedVector2Array) -> float:
-	var total := 0.0
-	for index in range(1, path.size()):
-		total += path[index - 1].distance_to(path[index])
-	return total
 
 
 static func _add_edge(result: Dictionary, path: PackedVector2Array, road_class: String) -> void:

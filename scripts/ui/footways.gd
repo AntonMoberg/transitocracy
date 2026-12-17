@@ -41,7 +41,7 @@ static func build(lanes, built: Dictionary, cell_m: float, districts: PackedInt3
 	var ends: Dictionary = {} # way -> [corner at its start, at its end], on its right
 	var paths: Dictionary = {}
 	for way in range(lanes.way_from.size()):
-		if lanes.way_class[way] == Roads.HIGHWAY or lanes.way_class[way] == Roads.TRANSITWAY:
+		if lanes.way_class[way] == Roads.HIGHWAY:
 			continue
 		var tracks: Array = lanes.way_tracks[way]
 		var lane_m: float = 0.35 + Section.LANE_M * (tracks.size() - 0.5)

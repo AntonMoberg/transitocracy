@@ -29,11 +29,6 @@ const Streets = preload("res://scripts/simulation/transit_streets.gd")
 
 const BULB := "bulb"
 const ISLAND := "island"
-## On a bus or tram right of way (Transitways): a raised platform beside its
-## lane, on the land kept for it, with a ramp at each end.
-const SIDE := "side"
-const SIDE_M := 3.0
-const RAMP_M := 2.0
 const KERB := "kerb"
 ## Where a bulb would cover a driveway or a lot's entrance: nothing is built;
 ## the parking is cleared along the stop and riders board from the kerb
@@ -75,8 +70,6 @@ static func kind_for(mode: String, road_class: String, lanes: int) -> String:
 	# An island only where the lanes outside it swing into the parking lane:
 	# a stop never widens the street. Without parking, trams run in the
 	# kerb lane there (TransitNetwork.tram_kerb_lane) and stop at the kerb.
-	if road_class == Roads.TRANSITWAY:
-		return SIDE
 	if mode == "Tram" and lanes >= 2 and Section.parking(road_class, lanes) > 0.0:
 		return ISLAND
 	return BULB if Section.parking(road_class, lanes) > 0.0 else KERB
@@ -85,7 +78,7 @@ static func kind_for(mode: String, road_class: String, lanes: int) -> String:
 ## Travel lanes each way of the street at a point: the nearest main road of
 ## the class, or 1 for a local street.
 static func lanes_at(region, point: Vector2, road_class: String) -> int:
-	if road_class == Roads.LOCAL or road_class == Roads.TRANSITWAY:
+	if road_class == Roads.LOCAL:
 		return 1
 	var best := LINK_REACH_KM
 	var lanes := 1
@@ -248,10 +241,6 @@ static func platform(site: Dictionary) -> PackedVector2Array:
 			var outer: float = inner + ISLAND_M
 			var middle: float = (inner + outer) * 0.5
 			return PackedVector2Array([at(site, -half - NOSE_M, middle), at(site, -half, inner), at(site, half, inner), at(site, half + NOSE_M, middle), at(site, half, outer), at(site, -half, outer)])
-		SIDE:
-			var edge: float = site.edge_m
-			var back: float = edge + SIDE_M
-			return PackedVector2Array([at(site, -half, back), at(site, -half, edge), at(site, half, edge), at(site, half, back)])
 	return PackedVector2Array()
 
 
@@ -349,8 +338,6 @@ static func reach_m(mode: String, road_class: String, lanes: int) -> float:
 			half += BULB_TAPER_M
 		ISLAND:
 			half += NOSE_M
-		SIDE:
-			half += RAMP_M
 	return half
 
 

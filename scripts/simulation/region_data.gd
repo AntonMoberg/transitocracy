@@ -78,10 +78,6 @@ var next_transit_line_id: int = 0
 var transit_stops: Array[Dictionary] = []
 var next_transit_stop_id: int = 0
 var transit_revision: int = 0
-## Rights of way for buses or trams alone (Transitways): {id, mode, points
-## (km), city_id, cost}.
-var transitways: Array[Dictionary] = []
-var next_transitway_id: int = 1
 ## line id -> riders on the last settled day
 var transit_riders: Dictionary = {}
 

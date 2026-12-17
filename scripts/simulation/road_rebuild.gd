@@ -68,13 +68,6 @@ static func edit(source_region, previous_state, unix_seconds:int, previous_flow,
 	elif request.kind=="join_city":
 		outcome=load("res://scripts/world/city_unlocks.gd").join(region,int(request.city_id))
 		if outcome.get("ok",false): cities.append(int(request.city_id))
-	elif request.kind=="transitway":
-		outcome=load("res://scripts/simulation/transitways.gd").build(region,String(request.mode),request.points,int(request.city_id),int(request.day_key))
-		if outcome.get("ok",false): cities.append(int(request.city_id))
-	elif request.kind=="transitway_remove":
-		var way:Dictionary=load("res://scripts/simulation/transitways.gd").find(region,int(request.id))
-		outcome=load("res://scripts/simulation/transitways.gd").remove(region,int(request.id))
-		if outcome.get("ok",false): cities.append(int(way.city_id))
 	elif request.kind=="explore":
 		outcome=load("res://scripts/world/city_unlocks.gd").explore(region,int(request.city_id))
 		if outcome.get("ok",false):

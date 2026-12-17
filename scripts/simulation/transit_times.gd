@@ -8,7 +8,6 @@ extends RefCounted
 const Routes = preload("res://scripts/simulation/transit_routes.gd")
 const Delays = preload("res://scripts/simulation/junction_delays.gd")
 const TransitNetwork = preload("res://scripts/simulation/transit_network.gd")
-const Roads = preload("res://scripts/simulation/road_link_data.gd")
 
 const CACHE := "transit_times" # region meta
 const LAYOVER_MINUTES := 3.0 # at each end of a line that runs back and forth
@@ -16,10 +15,8 @@ const NO_STREET_KMH := 25.0
 
 
 ## {out, back: minutes from the first stop to each stop going out, and from the
-## last one coming back (a loop: only out); drive: minutes driving one round
-## on streets; still: minutes at stops, signs and lights one round, and
-## driving on rights of way (Transitways), which no traffic slows; round: both
-## together}.
+## last one coming back (a loop: only out); drive: minutes driving one round;
+## still: minutes at stops, signs and lights one round; round: both together}.
 ## Metro: {}.
 static func of(region, line: Dictionary) -> Dictionary:
 	if line.mode == TransitNetwork.METRO or not line.has("path_points") or line.path_points.size() < 2:
@@ -63,19 +60,14 @@ static func _time(region, line: Dictionary, surveyed: Dictionary) -> Dictionary:
 			total = clock
 			clock = Vector2.ZERO
 		for step in steps:
-			# On a right of way it runs at the way's own speed, out of traffic.
-			var own: bool = step.way >= 0 and lanes.way_class[step.way] == Roads.TRANSITWAY
-			var pace: float = (lanes.way_speed[step.way] if step.way >= 0 else NO_STREET_KMH / 3.6) * (1.0 if own else mode.street_pace) * 60.0 # metres a minute
+			var pace: float = (lanes.way_speed[step.way] if step.way >= 0 else NO_STREET_KMH / 3.6) * mode.street_pace * 60.0 # metres a minute
 			for stop in run.stops:
 				# A closed run's last way goes on over the start.
 				var at: float = stop[0] if stop[0] >= steps[0].from or not run.closed else stop[0] + run.length
 				if at >= step.from and (at < step.to or (step == steps[-1] and at <= step.to + 0.01)):
-					row[stop[1]] = clock + (Vector2(0.0, (at - step.from) / pace) if own else Vector2((at - step.from) / pace, 0.0))
+					row[stop[1]] = clock + Vector2((at - step.from) / pace, 0.0)
 					clock.y += mode.stop_seconds / 60.0
-			if own:
-				clock.y += (step.to - step.from) / pace
-			else:
-				clock.x += (step.to - step.from) / pace
+			clock.x += (step.to - step.from) / pace
 			if step.way >= 0 and (run.closed or step != steps[-1]):
 				clock.y += Delays.usual_seconds(lanes, step.way) / 60.0
 	rows.append(row)

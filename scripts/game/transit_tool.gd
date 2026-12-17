@@ -28,18 +28,12 @@ const TransitNetwork = preload("res://scripts/simulation/transit_network.gd")
 const TripChoices = preload("res://scripts/simulation/trip_choices.gd")
 const FlowTrace = preload("res://scripts/game/flow_trace.gd")
 const StopSites = preload("res://scripts/simulation/stop_sites.gd")
-const Transitways = preload("res://scripts/simulation/transitways.gd")
-const Streets = preload("res://scripts/simulation/transit_streets.gd")
 const LineStrip = preload("res://scripts/ui/line_strip.gd")
 const TransitGlyph = preload("res://scripts/ui/transit_glyph.gd")
 
 const STOPS = "stops"
 const LINE = "line"
 const REMOVE = "remove"
-const WAY = "way"
-## Drawing a right of way: a click this near a street's centre line ends it
-## there (or, the first, starts it there).
-const WAY_JOIN_KM = 0.012
 const PICK_PIXELS = 16.0
 ## A tool tile in the drawer.
 const TILE = Vector2(64, 60)
@@ -88,14 +82,6 @@ var construction_buttons: Dictionary = {}
 var stops_button: Button
 var draw_button: Button
 var remove_button: Button
-var way_button: Button
-## The right of way being drawn: its clicks (km), whether it has reached a
-## street at its far end, what building it would take, and its city.
-var way_clicks: Array = []
-var way_done := false
-var way_plan: Dictionary = {}
-var way_city := -1
-var way_sent := false # building it (RoadRebuild runs on a worker)
 var headway_input: SpinBox
 var options: HBoxContainer # the new line's frequency
 var hint_label: Label
@@ -140,10 +126,7 @@ func _ready() -> void:
 	draw_button = _icon_button(TransitGlyph.LINE, "New line: click stops in order (a street with no stop gets a new one); click the first one again to close a loop")
 	draw_button.toggled.connect(func(on: bool): start() if on else cancel())
 	tasks.add_child(draw_button)
-	way_button = _icon_button(TransitGlyph.WAY, "Right of way: draw a busway or tramway of its own from a street to a street, across blocks; buildings in its way are cleared")
-	way_button.toggled.connect(func(on: bool): start_way() if on else cancel())
-	tasks.add_child(way_button)
-	remove_button = _icon_button(TransitGlyph.REMOVE, "Remove: click a stop to remove it (lines that stop there go on without it), or a right of way no line uses")
+	remove_button = _icon_button(TransitGlyph.REMOVE, "Remove stops: click a stop to remove it (lines that stop there go on without it)")
 	remove_button.toggled.connect(func(on: bool): start_removing() if on else cancel())
 	tasks.add_child(remove_button)
 	# Metro: how the next station or leg is built, on the same row.
@@ -255,10 +238,6 @@ func _choose_mode(mode_name: String) -> void:
 		mode_buttons[key].set_pressed_no_signal(key == mode)
 	# A line connects stops of one mode: start it over.
 	_clear_line()
-	way_button.disabled = mode == TransitNetwork.METRO
-	if task == WAY and mode == TransitNetwork.METRO:
-		cancel()
-		return
 	_replan()
 
 
@@ -287,7 +266,6 @@ func _begin(new_task: String) -> void:
 	stops_button.set_pressed_no_signal(task == STOPS)
 	draw_button.set_pressed_no_signal(task == LINE)
 	remove_button.set_pressed_no_signal(task == REMOVE)
-	way_button.set_pressed_no_signal(task == WAY)
 	_replan()
 
 
@@ -300,15 +278,10 @@ func cancel() -> void:
 	stops_button.set_pressed_no_signal(false)
 	draw_button.set_pressed_no_signal(false)
 	remove_button.set_pressed_no_signal(false)
-	way_button.set_pressed_no_signal(false)
 	_replan()
 
 
 func _clear_line() -> void:
-	way_clicks.clear()
-	way_done = false
-	way_plan = {}
-	way_city = -1
 	stop_ids.clear()
 	points.clear()
 	segments.clear()
@@ -343,16 +316,11 @@ func add_point(world: Vector2) -> void:
 		_click_stops(world)
 	elif task == REMOVE:
 		var picked: int = TransitNetwork.stop_near(host.region, world, _pick_km(), mode, _px_km())
-		var way_id: int = Transitways.near(host.region, world, maxf(_pick_km(), 0.006)) if picked < 0 else -1
 		if picked >= 0:
 			remove_stop(picked)
-		elif way_id >= 0:
-			remove_way(way_id)
 		else:
-			plan_error = "Click a %s stop or a right of way to remove it." % mode.to_lower()
+			plan_error = "Click a %s stop to remove it." % mode.to_lower()
 			_refresh_controls()
-	elif task == WAY:
-		_click_way(world)
 	else:
 		_click_line(world)
 
@@ -585,120 +553,6 @@ static func without_stop(region, line: Dictionary, stop_id: int) -> Dictionary:
 
 func start_removing() -> void:
 	_begin(REMOVE)
-
-
-# --- Rights of way --------------------------------------------------------------
-
-func start_way() -> void:
-	if mode == TransitNetwork.METRO:
-		_choose_mode(TransitNetwork.BUS)
-	_begin(WAY)
-
-
-## Where a click lands on a street (or right of way) for a right of way's end:
-## {point, city_id} on its centre line, or {}.
-func _way_end_at(world: Vector2) -> Dictionary:
-	var city_id: int = Streets.city_at(host.region, world) if way_city < 0 else way_city
-	if city_id < 0:
-		return {}
-	var hit: Dictionary = Streets.snap(Streets.graph(host.region, city_id, Streets.ALL), world, maxf(WAY_JOIN_KM, _pick_km() * 0.6))
-	if hit.is_empty():
-		return {}
-	return {"point": hit.point, "city_id": city_id}
-
-
-## The path the right of way would take through its clicks and `more`.
-func way_path(more: Array = []) -> PackedVector2Array:
-	return Transitways.path_for(mode, way_clicks + more)
-
-
-## A click while drawing a right of way: the first on a street starts it, a
-## click off the streets bends it, one on a street ends it there.
-func _click_way(world: Vector2) -> void:
-	plan_error = ""
-	if way_sent:
-		return
-	if way_done:
-		plan_error = "It reaches a street. Enter builds it; Backspace takes the end back."
-		_refresh_controls()
-		return
-	var end: Dictionary = _way_end_at(world)
-	if way_clicks.is_empty():
-		if end.is_empty():
-			plan_error = "Start a right of way on a street: click its middle."
-		else:
-			way_city = int(end.city_id)
-			way_clicks.append(end.point)
-		_replan()
-		return
-	if not end.is_empty() and Vector2(end.point).distance_to(way_clicks[-1]) > Transitways.MIN_KM * 0.5:
-		way_clicks.append(end.point)
-		way_done = true
-	else:
-		way_clicks.append(world)
-	_replan()
-
-
-## What building the drawn right of way would take (once it reaches a street).
-func _plan_way() -> void:
-	way_plan = {}
-	if not way_done or way_clicks.size() < 2:
-		return
-	way_plan = Transitways.preview(host.region, mode, way_path(), way_city)
-	if not way_plan.ok:
-		plan_error = String(way_plan.reason)
-
-
-## Build it: on the region-edit worker (RoadRebuild), as roads are; undone as
-## they are.
-func build_way() -> bool:
-	if way_plan.is_empty() or not way_plan.ok or way_sent or host.region == null:
-		return false
-	var treasury: float = host.region.jurisdictions[host.region.city_jurisdiction_ids[way_city]].treasury
-	if not host.region.dev_mode and treasury < float(way_plan.cost):
-		plan_error = "Not enough money: it costs $%s." % _count(way_plan.cost)
-		_refresh_controls()
-		return false
-	way_sent = true
-	host.edit_region({"kind": "transitway", "mode": mode, "points": way_path(), "city_id": way_city, "day_key": host._current_day_key()})
-	_refresh_controls()
-	return true
-
-
-## Remove a right of way (on the region-edit worker, undoable). Refused while
-## a line runs on it or a stop stands on it.
-func remove_way(way_id: int) -> void:
-	var way: Dictionary = Transitways.find(host.region, way_id)
-	if way.is_empty():
-		return
-	var using: Array = Transitways.lines_on(host.region, way)
-	if not using.is_empty():
-		plan_error = "%s runs on this right of way: remove or reroute the line first." % using[0].name
-		_refresh_controls()
-		return
-	plan_error = ""
-	way_sent = true
-	host.edit_region({"kind": "transitway_remove", "id": way_id})
-	_refresh_controls()
-
-
-## The region-edit worker is done with a right of way (built, removed or
-## refused).
-func way_edited(result: Dictionary) -> void:
-	way_sent = false
-	if result.get("edit_failed", false):
-		plan_error = String(result.get("reason", "It could not be built."))
-	elif String(result.get("edit_kind", "")) == "transitway":
-		var outcome: Dictionary = result.get("edit_outcome", {})
-		_clear_line()
-		plan_error = ""
-		_built_note = "Built: %s m of %s for $%s%s." % [roundi(float(outcome.get("km", 0.0)) * 1000.0), "tramway" if String(outcome.get("way", {}).get("mode", "")) == TransitNetwork.TRAM else "busway", _count(float(outcome.get("cost", 0.0))), (", %d homes and %d jobs moved out of its way" % [int(outcome.homes), int(outcome.jobs)]) if int(outcome.get("homes", 0)) + int(outcome.get("jobs", 0)) > 0 else ""]
-	else:
-		plan_error = ""
-	_replan()
-
-
-var _built_note := ""
 
 
 func _click_line(world: Vector2) -> void:
@@ -981,9 +835,6 @@ func _strip_rows() -> Array:
 func hover(world: Vector2, ghost: bool = true) -> void:
 	if not drawing or host.region == null or (ghost and not grab_kind.is_empty()):
 		return
-	if task == WAY:
-		_hover_way(world)
-		return
 	var at := Vector2(NAN, NAN)
 	var travel := Vector2.ZERO
 	var line_task: bool = task == LINE
@@ -1019,18 +870,6 @@ func hover(world: Vector2, ghost: bool = true) -> void:
 	host.map_view.queue_redraw()
 
 
-## Drawing a right of way: a marker where a click would start or end it on a
-## street, and the way so far run on to the pointer.
-func _hover_way(world: Vector2) -> void:
-	var end: Dictionary = {} if way_done else _way_end_at(world)
-	host.map_view.transit_hover_point = end.point if not end.is_empty() else Vector2(NAN, NAN)
-	host.map_view.transit_hover_travel = Vector2.ZERO
-	host.map_view.transit_hover_stop = -1
-	if not way_clicks.is_empty() and not way_done:
-		host.map_view.transit_ghost_path = way_path([end.point if not end.is_empty() else world])
-	host.map_view.queue_redraw()
-
-
 ## The way the line would take from its last stop to `target` (km; NAN:
 ## none), routed again only when the target moves a few metres.
 func _ghost_to(target: Vector2) -> void:
@@ -1042,14 +881,6 @@ func _ghost_to(target: Vector2) -> void:
 
 
 func remove_last_point() -> void:
-	if task == WAY:
-		if not way_clicks.is_empty():
-			way_clicks.pop_back()
-		way_done = false
-		way_plan = {}
-		plan_error = ""
-		_replan()
-		return
 	if task != LINE:
 		return
 	if loop:
@@ -1066,8 +897,6 @@ func remove_last_point() -> void:
 func _replan() -> void:
 	planned = {}
 	preview = {}
-	if task == WAY and host != null and host.region != null:
-		_plan_way()
 	if task == LINE and points.size() >= 2 and host != null and host.region != null:
 		var result: Dictionary = TransitNetwork.plan_line(host.region, mode, points, loop, headway_input.value, segments, stop_ids)
 		if result.ok:
@@ -1126,8 +955,6 @@ static func _shares(modes: Vector3) -> Vector3:
 
 
 func build() -> bool:
-	if task == WAY:
-		return build_way()
 	if planned.is_empty() or host.region == null:
 		return false
 	var line: Dictionary = planned.duplicate(true)
@@ -1201,11 +1028,7 @@ func _sync_map() -> void:
 	host.map_view.transit_draft_line = planned
 	host.map_view.transit_selected_stop = selected_stop
 	host.map_view.transit_editing_line = editing_line_id if drawing and task == LINE else -1
-	if task == WAY:
-		# The right of way drawn so far (to the pointer, while it is open).
-		host.map_view.transit_ghost_path = way_path() if way_clicks.size() >= 2 else PackedVector2Array()
-		ghost_key = null
-	elif not drawing or task != LINE or loop or points.is_empty() or (ghost_key != null and (ghost_key[0] is String or ghost_key[0] != points[points.size() - 1])):
+	if not drawing or task != LINE or loop or points.is_empty() or (ghost_key != null and (ghost_key[0] is String or ghost_key[0] != points[points.size() - 1])):
 		host.map_view.transit_ghost_path = PackedVector2Array()
 		ghost_key = null
 	if not drawing:
@@ -1218,13 +1041,13 @@ func _refresh_controls() -> void:
 	if build_button == null:
 		return
 	# A loop builds when it closes; a line run back and forth needs telling.
-	build_button.visible = (task == LINE and stop_ids.size() >= 2) or (task == WAY and way_done)
+	build_button.visible = task == LINE and stop_ids.size() >= 2
 	options.visible = task == LINE
-	build_button.text = "Save line" if editing_line_id >= 0 else ("Build right of way" if task == WAY else "Build line")
+	build_button.text = "Save line" if editing_line_id >= 0 else "Build line"
 	var strip_rows: Array = _strip_rows() if task == LINE and host != null and host.region != null else []
 	var strip_color: String = String(TransitNetwork.find_line(host.region, editing_line_id).get("color", "26363c")) if editing_line_id >= 0 else "26363c"
 	strip.show_line(strip_rows, Color(strip_color), loop)
-	build_button.disabled = (planned.is_empty() and task != WAY) or (task == WAY and (way_sent or not way_plan.get("ok", false)))
+	build_button.disabled = planned.is_empty()
 	var metro: bool = mode == TransitNetwork.METRO
 	construction_row.visible = metro and drawing
 	construction_label.text = "New station" if task == STOPS else "Next leg"
@@ -1238,10 +1061,8 @@ func _refresh_controls() -> void:
 				placed += 1
 	if not plan_error.is_empty():
 		hint_label.text = plan_error
-	elif task == WAY:
-		hint_label.text = _way_hint()
 	elif task == REMOVE:
-		hint_label.text = "Click a %s stop to remove it; the lines that stop there go on without it. Click a right of way no line uses to remove it (no refund; its land can be built on again). Undo puts either back. Escape stops removing." % mode.to_lower()
+		hint_label.text = "Click a %s stop to remove it; the lines that stop there go on without it (Undo puts it back). Escape stops removing." % mode.to_lower()
 	elif task == STOPS:
 		hint_label.text = "Click %s to place %s ($%s each)%s; click a stop to select it. %d placed." % ["a street", _stop_word(true), _count(TransitNetwork.stop_cost(mode, construction)), "" if mode == TransitNetwork.METRO else " on the side you click (traffic keeps right; give a loop a stop on each side where it comes back the same way; hold Shift to place it exactly there, not opposite a stop just across)", placed]
 	elif task == LINE and editing_line_id >= 0:
@@ -1256,8 +1077,8 @@ func _refresh_controls() -> void:
 	else:
 		hint_label.text = "New line: click stops or streets in order. Place stops lays out stops ahead.%s" % (" Metro lines may cross into neighboring cities." if metro else "")
 	_refresh_stop_box()
-	preview_label.text = _way_text() if task == WAY else _preview_text()
-	preview_label.visible = not preview.is_empty() or (task == WAY and way_plan.get("ok", false))
+	preview_label.text = _preview_text()
+	preview_label.visible = not preview.is_empty()
 	refresh_lines()
 
 
@@ -1283,35 +1104,6 @@ func _refresh_stop_box() -> void:
 			built += ", " + _kind_word(String(site.kind))
 	stop_label.text = "%s (%s)\n%s" % [stop.name, built, "Served by " + ", ".join(names) if not names.is_empty() else "No line stops here yet"]
 	remove_stop_button.tooltip_text = "Remove this stop; the lines that stop here go on without it" if not serving.is_empty() else "Remove this stop"
-
-
-func _way_word() -> String:
-	return "tramway" if mode == TransitNetwork.TRAM else "busway"
-
-
-func _way_hint() -> String:
-	if way_sent:
-		return "Clearing the land and building the %s…" % _way_word()
-	if way_clicks.is_empty():
-		var note: String = _built_note
-		_built_note = ""
-		return ("%s\n" % note if not note.is_empty() else "") + "Right of way: a %s for %s alone, with stops beside it. Click a street to start it, click off the streets to bend it, and click a street to end it; it crosses the streets between at grade. Escape cancels." % [_way_word(), "trams" if mode == TransitNetwork.TRAM else "buses"]
-	if not way_done:
-		return "Click off the streets to bend it, a street to end it there. Backspace takes back the last click; Escape cancels."
-	return "It reaches a street. Enter builds it; Backspace takes the end back."
-
-
-## What building the drawn right of way takes.
-func _way_text() -> String:
-	if not way_plan.get("ok", false):
-		return ""
-	var land: Dictionary = way_plan.land
-	var moved: String = ""
-	if int(way_plan.homes) + int(way_plan.jobs) > 0:
-		moved = "\n[color=#c0503f]In its way: %s homes and %s jobs, moved out and paid off.[/color]" % [_count(way_plan.homes), _count(way_plan.jobs)]
-	return "[b]%s[/b], %d m, %d street crossing%s at grade\nBuilding $%s • land and compensation $%s\n[b]Cost $%s[/b]%s\nLines of its mode take it where it saves them time; it is out of traffic but at its crossings." % [
-		_way_word().capitalize(), roundi(float(way_plan.km) * 1000.0), int(way_plan.crossings), "" if int(way_plan.crossings) == 1 else "s",
-		_count(way_plan.build_cost), _count(float(land.cost)), _count(way_plan.cost), moved]
 
 
 func _preview_text() -> String:

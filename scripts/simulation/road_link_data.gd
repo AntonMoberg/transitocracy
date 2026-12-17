@@ -4,9 +4,6 @@ const ARTERIAL = "Arterial"
 const HIGHWAY = "Highway"
 const COLLECTOR = "Collector"
 const LOCAL = "Local"
-## A right of way of buses or trams alone (Transitways): never a road link,
-## only a class of the transit graph and the traffic lanes.
-const TRANSITWAY = "Transitway"
 const RURAL = COLLECTOR
 const CONSTRUCTION_COSTS = {HIGHWAY: 1800000.0, ARTERIAL: 600000.0, COLLECTOR: 200000.0, LOCAL: 120000.0}
 const UPKEEP_COSTS = {HIGHWAY: 600.0, ARTERIAL: 200.0, COLLECTOR: 50.0, LOCAL: 40.0}

@@ -12,9 +12,6 @@ const CLEARANCE_KM = 0.005
 const PARCEL_BUFFER_KM = 0.0055
 const COLLECTOR_WIDTH_KM = 0.0125
 const LOCAL_WIDTH_KM = 0.011
-## A bus or tram right of way (Transitways): two lanes or tracks, and room
-## for a platform each side.
-const TRANSITWAY_WIDTH_KM = 0.014
 const ParcelGeometry = preload("res://scripts/simulation/parcel_geometry.gd")
 const Geography = preload("res://scripts/simulation/state_geography.gd")
 const NeighborhoodSpatialIndex = preload("res://scripts/simulation/neighborhood_spatial_index.gd")
@@ -31,8 +28,6 @@ static func width_for(road_class: String) -> float:
 			return COLLECTOR_WIDTH_KM
 		"Local":
 			return LOCAL_WIDTH_KM
-		"Transitway":
-			return TRANSITWAY_WIDTH_KM
 	return ARTERIAL_WIDTH_KM
 
 
@@ -153,17 +148,15 @@ static func preview(region, points: PackedVector2Array, road_class: String, surf
 		var through_edges := PackedInt32Array()
 		if neighborhood.street_layout != null:
 			for surface_path in paths:
-				# A right of way takes only the blocks it crosses; a road
-				# re-parcels a block's depth beside it too.
-				for block_id in (_affected_blocks(neighborhood.street_layout, clearance_masks) if road_class == "Transitway" else _redevelopment_blocks(neighborhood.street_layout, surface_path, road_class, clearance_masks)):
+				for block_id in _redevelopment_blocks(neighborhood.street_layout, surface_path, road_class, clearance_masks):
 					if not block_ids.has(block_id):
 						block_ids.append(block_id)
 				if road_class == "Highway":
 					for edge_id in _bridge_edges(neighborhood.street_layout, surface_path, clearance_masks):
 						if not bridge_edges.has(edge_id):
 							bridge_edges.append(edge_id)
-				elif road_class == "Arterial" or road_class == "Transitway":
-					for edge_id in (_crossing_edges(neighborhood.street_layout, surface_path, clearance_masks) if road_class == "Transitway" else _arterial_through_edges(neighborhood.street_layout, surface_path, clearance_masks)):
+				elif road_class == "Arterial":
+					for edge_id in _arterial_through_edges(neighborhood.street_layout, surface_path, clearance_masks):
 						if not through_edges.has(edge_id):
 							through_edges.append(edge_id)
 		local_bridge_cost += float(bridge_edges.size()) * 3000000.0
@@ -249,10 +242,6 @@ static func apply_to_new_neighborhood(region, neighborhood, timings:Dictionary={
 			if reservation["road_class"] == "Highway" and reservation["bounds"].intersects(neighborhood.street_layout.bounds):
 				highway_masks.append_array(reservation["clearance_masks"])
 		for reservation in region.road_reservations:
-			if reservation["road_class"] == "Transitway" and reservation["bounds"].intersects(neighborhood.street_layout.bounds):
-				for edge_id in _crossing_edges(neighborhood.street_layout, reservation["points"], reservation["clearance_masks"]):
-					if not preserved.has(edge_id):
-						preserved.append(edge_id)
 			if reservation["road_class"] == "Arterial" and reservation["bounds"].intersects(neighborhood.street_layout.bounds):
 				var kept: PackedInt32Array = _arterial_through_edges(neighborhood.street_layout, reservation["points"], reservation["clearance_masks"])
 				kept.append_array(_arterial_meeting_edges(neighborhood.street_layout, reservation["points"]))
@@ -266,7 +255,7 @@ static func apply_to_new_neighborhood(region, neighborhood, timings:Dictionary={
 				parcel_masks.append_array(reservation.get("parcel_masks", reservation["masks"]))
 		_rebuild_blocks(neighborhood, affected, _local_masks(parcel_masks,neighborhood.street_layout.bounds.grow(.15)), -1)
 		for reservation in region.road_reservations:
-			if reservation["bounds"].intersects(neighborhood.street_layout.bounds) and reservation["road_class"] != "Transitway":
+			if reservation["bounds"].intersects(neighborhood.street_layout.bounds):
 				_rebuild_streets(neighborhood, reservation["points"], reservation["road_class"], reservation.get("clearance_masks", reservation["masks"]))
 	timings["land_geometry"]=Time.get_ticks_usec()-started
 	started=Time.get_ticks_usec()
@@ -545,47 +534,6 @@ static func _arterial_through_edges(layout, points: PackedVector2Array, masks: A
 		chosen.append(int(option["edge_id"]))
 		local_stations.append(station)
 	return chosen
-
-
-## Streets a bus or tram right of way crosses: every local street or
-## collector over it at a fair angle whose ends lie outside its land; they
-## stay open and cross it at grade.
-static func _crossing_edges(layout, points: PackedVector2Array, masks: Array[PackedVector2Array]) -> PackedInt32Array:
-	var chosen := PackedInt32Array()
-	if layout == null:
-		return chosen
-	for edge_id in range(layout.edges.size()):
-		if layout.closed_edges.has(edge_id) or layout.classes[edge_id] not in ["Local", "Collector"]:
-			continue
-		var path: PackedVector2Array = layout.edge_paths.get(edge_id, PackedVector2Array())
-		if path.is_empty():
-			var edge: Vector2 = layout.edges[edge_id]
-			path = PackedVector2Array([layout.nodes[int(edge.x)], layout.nodes[int(edge.y)]])
-		if _point_inside_masks(path[0], masks) or _point_inside_masks(path[-1], masks):
-			continue
-		var crosses := false
-		for segment in range(1, path.size()):
-			for route_segment in range(1, points.size()):
-				if Geometry2D.segment_intersects_segment(path[segment - 1], path[segment], points[route_segment - 1], points[route_segment]) != null:
-					crosses = absf((path[segment] - path[segment - 1]).normalized().dot((points[route_segment] - points[route_segment - 1]).normalized())) < cos(deg_to_rad(35.0))
-		if crosses:
-			chosen.append(edge_id)
-	return chosen
-
-
-## Re-parcel the blocks a right of way cleared (RoadLand.apply's impact) round
-## its land at once: it opens the day it is built, and its streets stay.
-static func rebuild_cleared(region, points: PackedVector2Array, road_class: String, impact: Dictionary, open_day: int) -> void:
-	for item in impact.get("neighborhoods", []):
-		var neighborhood = region.neighborhoods[int(item["id"])]
-		if neighborhood.street_layout == null or item.get("block_ids", PackedInt32Array()).is_empty():
-			continue
-		var parcel_masks: Array[PackedVector2Array] = []
-		for reservation in region.road_reservations:
-			if reservation["bounds"].intersects(neighborhood.street_layout.bounds):
-				parcel_masks.append_array(reservation.get("parcel_masks", reservation["masks"]))
-		_rebuild_blocks(neighborhood, item.get("block_ids", PackedInt32Array()), parcel_masks, open_day)
-		_recalculate_neighborhood(region, neighborhood)
 
 
 static func _layout_edge_intersects_masks(layout, edge_id: int, masks: Array[PackedVector2Array]) -> bool:

@@ -63,7 +63,7 @@ static func usual_seconds(lanes, way: int) -> float:
 
 ## What the streets are and how built-up around; the player's choices come on top (_key).
 static func _streets_key(region) -> int:
-	var parts: Array = [region.generation_seed, region.road_geometry_revision, region.road_links.size(), Junctions.busy_cells(region, range(region.neighborhoods.size())), load("res://scripts/simulation/transitways.gd").revision(region)]
+	var parts: Array = [region.generation_seed, region.road_geometry_revision, region.road_links.size(), Junctions.busy_cells(region, range(region.neighborhoods.size()))]
 	for link in region.road_links:
 		parts.append(link.id)
 		parts.append(link.lanes_per_direction)
@@ -149,8 +149,6 @@ static func _build(region, old_cities: Dictionary, same_streets: bool) -> Dictio
 				value[way % 2] += minutes
 				usual_minutes[source[1]] = value
 				continue
-			if source[0] != 1:
-				continue # a right of way: no car waits there
 			if not result.local.has(source[1]):
 				var edges := PackedFloat32Array()
 				edges.resize(region.neighborhoods[source[1]].street_layout.edges.size())

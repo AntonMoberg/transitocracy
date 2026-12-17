@@ -2463,12 +2463,6 @@ func _draw_transit(pen) -> void:
 	var ribbon: float = clampf(1.5 + zoom * 0.35, 2.0, 6.0)
 	# With the world hidden the 3D view draws lines, stops and the draft line.
 	if not world_hidden:
-		# Rights of way under the lines: a tramway green, a busway red.
-		for way in region.transitways:
-			var screen := PackedVector2Array()
-			for point in way.points:
-				screen.append(_world_to_screen(point))
-			pen.draw_polyline(screen, Color("6f9a58") if String(way.mode) == TransitNetwork.TRAM else Color("b5655a"), ribbon + 3.0, true)
 		for line in region.transit_lines:
 			if int(line.id) != transit_editing_line:
 				_draw_transit_line(pen, line, Color(String(line.color)), ribbon, false)

@@ -8,8 +8,6 @@ const PeopleLayer = preload("res://scripts/ui/people_layer.gd")
 const Lanes = preload("res://scripts/simulation/traffic_lanes.gd")
 const Section = preload("res://scripts/simulation/street_cross_section.gd")
 const Roads = preload("res://scripts/simulation/road_link_data.gd")
-## Ways bikes keep off: highways, and buses' and trams' rights of way.
-const NOT_RIDDEN := [Roads.HIGHWAY, Roads.TRANSITWAY]
 
 const MAX_BIKES := 600
 const SPEED := Vector2(3.6, 5.2) # m/s
@@ -154,10 +152,10 @@ func _choose(track):
 	var lanes = layer.lanes
 	var node: int = lanes.way_to[track.way]
 	var way: int = layer._pick_way(node, lanes.node_in[node].find(track.way)) if layer.node_turns[node] != null else -1
-	if way < 0 or lanes.way_class[way] in NOT_RIDDEN or way == track.way ^ 1:
-		var options: Array = lanes.node_out[node].filter(func(other: int) -> bool: return not lanes.way_class[other] in NOT_RIDDEN and other != track.way ^ 1)
+	if way < 0 or lanes.way_class[way] == Roads.HIGHWAY or way == track.way ^ 1:
+		var options: Array = lanes.node_out[node].filter(func(other: int) -> bool: return lanes.way_class[other] != Roads.HIGHWAY and other != track.way ^ 1)
 		if options.is_empty():
-			options = lanes.node_out[node].filter(func(other: int) -> bool: return not lanes.way_class[other] in NOT_RIDDEN)
+			options = lanes.node_out[node].filter(func(other: int) -> bool: return lanes.way_class[other] != Roads.HIGHWAY)
 		if options.is_empty():
 			return null
 		way = options[rng.randi() % options.size()]
