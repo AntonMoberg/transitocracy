@@ -19,13 +19,14 @@ extends RefCounted
 ##
 ## Each mode has its own right of way:
 ## - Bus runs along any street (local ones included) and slows in road congestion.
-## - Tram runs on arterials and collectors, laying tracks where no tram runs yet;
+## - Tram runs on any street (local ones too), laying tracks where no tram runs yet;
 ##   it shares the street with cars, so congestion slows it a little.
 ## - Metro runs straight between stations, in tunnel or on a viaduct per leg; it
 ##   ignores traffic and may continue into neighboring cities.
 
 const Streets = preload("res://scripts/simulation/transit_streets.gd")
 const Times = preload("res://scripts/simulation/transit_times.gd")
+const Section = preload("res://scripts/simulation/street_cross_section.gd")
 
 const BUS = "Bus"
 const TRAM = "Tram"
@@ -78,8 +79,8 @@ const CROSSOVER_STEPS = 8
 const REVERSAL_RAD = deg_to_rad(150.0)
 
 
-## Snap clicked points to the nearest street of one city (local streets included
-## for buses; arterials and collectors for trams) and route the line along
+## Snap clicked points to the nearest street of one city (local streets
+## included) and route the line along
 ## streets between them; metro runs straight between stations and may cross into
 ## neighboring cities. segments gives each metro leg's construction (leg i runs
 ## from stop i to stop i + 1; missing entries are tunnels). Returns
@@ -105,7 +106,7 @@ static func plan_line(region, mode: String, points: Array, loop: bool = false, h
 			return {"ok": false, "reason": "A %s line stays within one city; metro can cross city limits." % mode.to_lower()}
 		var stop: Dictionary = Streets.snap(Streets.graph(region, stop_city, _street_kind(mode)), point)
 		if stop.is_empty():
-			return {"ok": false, "reason": "Tram stops must be on an arterial or collector." if mode == TRAM else "Stops must be on a street in a city."}
+			return {"ok": false, "reason": "Stops must be on a street in a city."}
 		if not stop_ids.is_empty():
 			# Placed stops: two across the street from each other share a
 			# point, so only the same stop twice is refused.
@@ -137,7 +138,7 @@ static func plan_line(region, mode: String, points: Array, loop: bool = false, h
 		else:
 			piece = Streets.route(street_graph, stops[leg], stops[to_index], true)
 		if piece.is_empty():
-			return {"ok": false, "reason": "No %s connects stops %d and %d." % ["arterial or collector" if mode == TRAM else "street", leg + 1, to_index + 1]}
+			return {"ok": false, "reason": "No street connects stops %d and %d." % [leg + 1, to_index + 1]}
 		for index in range(1, piece.points.size()):
 			path_points.append(piece.points[index])
 		turnbacks.append_array(piece.get("turnbacks", []))
@@ -174,8 +175,28 @@ static func plan_line(region, mode: String, points: Array, loop: bool = false, h
 	return {"ok": true, "line": line}
 
 
-static func _street_kind(mode: String) -> String:
-	return Streets.MAIN if mode == TRAM else Streets.ALL
+## The way a line of `mode` would take from one point to another (the leg
+## a draft line would add up to the pointer), with its corners rounded;
+## empty where no street of the mode connects them. Metro runs straight.
+static func ghost_leg(region, mode: String, from_point: Vector2, to_point: Vector2) -> PackedVector2Array:
+	if mode == METRO:
+		return PackedVector2Array([from_point, to_point])
+	var city_id: int = Streets.city_at(region, from_point)
+	if city_id < 0:
+		return PackedVector2Array()
+	var street_graph: Dictionary = Streets.graph(region, city_id, _street_kind(mode))
+	var from_stop: Dictionary = Streets.snap(street_graph, from_point)
+	var to_stop: Dictionary = Streets.snap(street_graph, to_point)
+	if from_stop.is_empty() or to_stop.is_empty():
+		return PackedVector2Array()
+	var piece: Dictionary = Streets.route(street_graph, from_stop, to_stop, true)
+	if piece.is_empty():
+		return PackedVector2Array()
+	return rounded_path(piece.points, mode)
+
+
+static func _street_kind(_mode: String) -> String:
+	return Streets.ALL # buses and trams alike run on any street
 
 
 ## Where a stop placed at this point would go: {point, city_id} or {}.
@@ -347,12 +368,90 @@ static func _terminus_reach(side: int) -> float:
 
 ## The lane a line drives in: `path` moved `offset_km` right of travel, laid
 ## out at its termini as lane_layout says.
-static func lane_path(line: Dictionary, path: PackedVector2Array, offset_km: float) -> PackedVector2Array:
+## With `region`, a tram's lane moves out to the kerb lane where its street
+## has no parking lane (tram_spread).
+static func lane_path(line: Dictionary, path: PackedVector2Array, offset_km: float, region = null) -> PackedVector2Array:
+	var tram: bool = region != null and String(line.get("mode", "")) == TRAM
+	if tram:
+		path = tram_lane_points(region, path)
 	var layout: Dictionary = lane_layout(line, path)
 	var points: PackedVector2Array = layout.points
+	var spread: PackedFloat32Array = tram_spread(region, points) if tram else PackedFloat32Array()
 	var result := PackedVector2Array()
 	for index in range(points.size()):
-		result.append(points[index] + travel_normal(points, index) * offset_km * float(layout.place[index]))
+		var out: float = spread[index] if tram else 1.0
+		result.append(points[index] + travel_normal(points, index) * offset_km * float(layout.place[index]) * out)
+	return result
+
+
+## Trams run in the outer lane of a street with two or more lanes each way
+## and no parking lane (a smaller street widened): there is no room for an
+## island, and a stop never widens the street, so they stop at the kerb.
+## Elsewhere they keep to the inner lane.
+static func tram_kerb_lane(road_class: String, lanes: int) -> bool:
+	return road_class != "Highway" and lanes >= 2 and Section.parking(road_class, lanes) <= 0.0
+
+
+## Over this much of a street a tram's track moves between lanes (km).
+const LANE_CHANGE_KM = 0.012
+## The inner lane's track, from the centre line (km).
+const TRAM_TRACK_KM = 0.00175
+
+
+## The streets where trams run in the outer lane: [points, lanes] per road.
+static func _kerb_lane_roads(region) -> Array:
+	var result: Array = []
+	for link in region.road_links:
+		if link.points.size() >= 2 and tram_kerb_lane(String(link.road_class), int(link.lanes_per_direction)):
+			result.append([link.points, int(link.lanes_per_direction)])
+	return result
+
+
+## A tram's path with points LANE_CHANGE_KM in from both ends of each long
+## stretch, so its track can move between lanes over that much where its
+## street changes (tram_spread). Unchanged where no street needs it.
+static func tram_lane_points(region, path: PackedVector2Array) -> PackedVector2Array:
+	if region == null or _kerb_lane_roads(region).is_empty() or path.size() < 2:
+		return path
+	var result := PackedVector2Array([path[0]])
+	for index in range(1, path.size()):
+		var a: Vector2 = path[index - 1]
+		var b: Vector2 = path[index]
+		var length: float = a.distance_to(b)
+		if length > LANE_CHANGE_KM * 3.0:
+			result.append(a.move_toward(b, LANE_CHANGE_KM))
+			result.append(b.move_toward(a, LANE_CHANGE_KM))
+		result.append(b)
+	return result
+
+
+## How far out each point's track lies, as a multiple of the inner lane's
+## offset: 1, or out in the kerb lane along a street where trams run there
+## (tram_kerb_lane). Points are tested along the way they travel.
+static func tram_spread(region, points: PackedVector2Array) -> PackedFloat32Array:
+	var result := PackedFloat32Array()
+	result.resize(points.size())
+	result.fill(1.0)
+	if region == null:
+		return result
+	var roads: Array = _kerb_lane_roads(region)
+	if roads.is_empty():
+		return result
+	for index in range(points.size()):
+		var along: Vector2 = (points[mini(points.size() - 1, index + 1)] - points[maxi(0, index - 1)]).normalized()
+		for road in roads:
+			var road_points: PackedVector2Array = road[0]
+			var found := false
+			for k in range(1, road_points.size()):
+				var segment: Vector2 = road_points[k] - road_points[k - 1]
+				if segment.length() <= 0.0 or absf(segment.normalized().dot(along)) < 0.95:
+					continue
+				if points[index].distance_to(Geometry2D.get_closest_point_to_segment(points[index], road_points[k - 1], road_points[k])) < 0.003:
+					found = true
+					break
+			if found:
+				result[index] = (TRAM_TRACK_KM + Section.LANE_M * 0.001 * float(int(road[1]) - 1)) / TRAM_TRACK_KM
+				break
 	return result
 
 
@@ -655,6 +754,38 @@ static func add_line(region, line: Dictionary, day_key: int) -> Dictionary:
 	if not region.dev_mode and stored.city_id >= 0:
 		region.jurisdictions[region.city_jurisdiction_ids[stored.city_id]].treasury -= build_cost(stored)
 	return stored
+
+
+## What reshaping a built line into `line` costs: a tram pays for its new
+## track only (plan_line counts the line's own as laid), others for what the
+## new line costs beyond the old.
+static func edit_cost(old: Dictionary, line: Dictionary) -> float:
+	if old.is_empty():
+		return build_cost(line)
+	if String(line.mode) == TRAM:
+		return build_cost(line)
+	return maxf(0.0, build_cost(line) - build_cost(old))
+
+
+## Put `line` (as plan_line gives it) in place of the built line `line_id`,
+## keeping its name, colour, fare and opening day. `charge`: take
+## edit_cost from the city. Returns what was charged.
+static func replace_line(region, line_id: int, line: Dictionary, charge: bool = true) -> float:
+	for index in range(region.transit_lines.size()):
+		var old: Dictionary = region.transit_lines[index]
+		if int(old.id) != line_id:
+			continue
+		var stored: Dictionary = line.duplicate(true)
+		for field in ["id", "name", "color", "fare", "opened_day"]:
+			if old.has(field):
+				stored[field] = old[field]
+		var cost: float = edit_cost(old, stored) if charge and not region.dev_mode and int(stored.city_id) >= 0 else 0.0
+		region.transit_lines[index] = stored
+		region.transit_revision += 1
+		if cost > 0.0:
+			region.jurisdictions[region.city_jurisdiction_ids[stored.city_id]].treasury -= cost
+		return cost
+	return 0.0
 
 
 static func remove_line(region, line_id: int) -> bool:

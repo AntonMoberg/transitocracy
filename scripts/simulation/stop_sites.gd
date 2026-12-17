@@ -1,0 +1,398 @@
+extends RefCounted
+## How a bus or tram stop meets its street: the stretch of street a stop
+## takes over (its "site"), shared by the City view, parked cars and the
+## cars' lanes so they all agree on where the platform is.
+##
+## A site is one side of a stop, the side its vehicles keep right on; a stop
+## served both ways (a line that runs back and forth) has one each side.
+## Kinds:
+## - BULB: the sidewalk is built out across the parking lane to the travel
+##   lane for the platform's length, tapering back to the kerb at its ends.
+##   Buses and trams halt in their lane beside it.
+## - ISLAND: a tram on a street of two or more lanes each way runs in the
+##   inner lane, so its platform is a refuge island beside that lane. The
+##   lanes outside it swing out by the island's width: into the parking lane
+##   where there is one, else the street widens there.
+## - KERB: a bus on a street with no parking lane halts at the kerb in its
+##   lane; the stop is a painted box and a shelter on the sidewalk.
+##
+## A bus stop beside a tram stop (same side, within SHARE_M) shares the tram's
+## platform: its site is marked `shared` with the tram's kind, nothing of its
+## own is built, and buses halt in the tram's lane at the island.
+##
+## Distances along and across the street are metres; points are km, as the
+## region's. `right` points from the street's centre to the site's side.
+
+const Section = preload("res://scripts/simulation/street_cross_section.gd")
+const Roads = preload("res://scripts/simulation/road_link_data.gd")
+const Streets = preload("res://scripts/simulation/transit_streets.gd")
+
+const BULB := "bulb"
+const ISLAND := "island"
+const KERB := "kerb"
+## Where a bulb would cover a driveway or a lot's entrance: nothing is built;
+## the parking is cleared along the stop and riders board from the kerb
+## across it (a bus or tram halts in its lane beside it).
+const STREET := "street"
+const Driveways = preload("res://scripts/ui/driveways.gd")
+const ParkingLots = preload("res://scripts/ui/parking_lots.gd")
+## A lot's entrance keeps this much kerb clear either side of its middle (m);
+## a drive says its own.
+const LOT_ENTRANCE_CLEAR_M := 4.0
+## Platform length, by mode: as long as the vehicle (TransitFleet's
+## TRAM_LENGTH and BUS_LENGTH).
+const PLATFORM_M := {"Bus": 12.0, "Tram": 30.0}
+## A bulb's ends slope from its edge back to the kerb over this length.
+const BULB_TAPER_M := 4.0
+## An island's ends come to a point over this length.
+const NOSE_M := 3.0
+## The lanes beside an island swing out over this length, each end (it may
+## start back across a junction: only the platform keeps clear of one).
+const LANE_TAPER_M := 15.0
+## An island is as wide as a parking lane, so the lanes beside it swing
+## into the parking lane and the kerb stays where it is.
+const ISLAND_M := Section.PARKING_M
+## A bus stop this close to a tram stop's site on the same side shares it (m);
+## a new stop this close to one of the other mode is placed on it (SNAP_M),
+## and one this close to one of its own across the street mirrors it
+## (MIRROR_M: only near-misses, so stops can still be staggered on purpose).
+const SHARE_M := 16.0
+const SNAP_M := 30.0
+const MIRROR_M := 8.0
+## A stop's street is looked for this close to the stop (km).
+const LINK_REACH_KM := 0.004
+## The inner lane's outer edge, from the centre line (m).
+const INNER_EDGE_M := 0.35 + Section.LANE_M
+
+
+## The kind of site a stop of `mode` gets on a street of this class and lanes.
+static func kind_for(mode: String, road_class: String, lanes: int) -> String:
+	# An island only where the lanes outside it swing into the parking lane:
+	# a stop never widens the street. Without parking, trams run in the
+	# kerb lane there (TransitNetwork.tram_kerb_lane) and stop at the kerb.
+	if mode == "Tram" and lanes >= 2 and Section.parking(road_class, lanes) > 0.0:
+		return ISLAND
+	return BULB if Section.parking(road_class, lanes) > 0.0 else KERB
+
+
+## Travel lanes each way of the street at a point: the nearest main road of
+## the class, or 1 for a local street.
+static func lanes_at(region, point: Vector2, road_class: String) -> int:
+	if road_class == Roads.LOCAL:
+		return 1
+	var best := LINK_REACH_KM
+	var lanes := 1
+	for link in region.road_links:
+		if link.road_class != road_class or link.points.size() < 2:
+			continue
+		var points: PackedVector2Array = link.points
+		for index in range(1, points.size()):
+			var distance: float = point.distance_to(Geometry2D.get_closest_point_to_segment(point, points[index - 1], points[index]))
+			if distance < best:
+				best = distance
+				lanes = int(link.lanes_per_direction)
+	return lanes
+
+
+## Stops of the city served both ways: those of a line that runs back and forth.
+static func both_ways(region) -> Dictionary:
+	var result: Dictionary = {}
+	for line in region.transit_lines:
+		if not bool(line.get("loop", false)):
+			for stop_id in line.get("stop_ids", []):
+				result[int(stop_id)] = true
+	return result
+
+
+## Every bus and tram stop site in a city.
+static func for_city(region, city_id: int) -> Array:
+	var result: Array = []
+	var twice: Dictionary = both_ways(region)
+	for stop in region.transit_stops:
+		if int(stop.city_id) != city_id or not PLATFORM_M.has(String(stop.mode)):
+			continue
+		var road_class: String = String(stop.get("road_class", Roads.LOCAL))
+		var lanes: int = lanes_at(region, stop.point, road_class)
+		var side: int = int(stop.get("side", 1))
+		for sign in ([side, -side] if twice.has(int(stop.id)) else [side]):
+			var one: Dictionary = site(stop, lanes, sign)
+			if String(one.kind) == BULB and _covers_entrance(one, entrances(region, city_id)):
+				one.kind = STREET
+			result.append(one)
+	_share(result)
+	return result
+
+
+## Where drives and lots' entrances meet the city's streets: [mouth (km, at
+## the block's edge), out (unit, towards the street), clear (m, half the
+## kerb kept clear)] each; read once until the city's buildings change.
+static func entrances(region, city_id: int) -> Array:
+	var key_parts: Array = [region.road_geometry_revision, city_id]
+	for id in region.cities[city_id]["neighborhood_ids"]:
+		var neighborhood = region.neighborhoods[id]
+		key_parts.append([neighborhood.buildings.size(), neighborhood.building_model_version, neighborhood.development_plan.completed_phase if neighborhood.development_plan != null else -1])
+	var key: int = hash(key_parts)
+	var cache: Dictionary = region.get_meta("stop_entrances") if region.has_meta("stop_entrances") else {}
+	if cache.get(city_id, {}).get("key", 0) == key:
+		return cache[city_id].entrances
+	var found: Array = []
+	for id in region.cities[city_id]["neighborhood_ids"]:
+		var neighborhood = region.neighborhoods[id]
+		if neighborhood.street_layout == null:
+			continue
+		for parking in ParkingLots.for_neighborhood(neighborhood):
+			for entrance in parking.entrances:
+				found.append([entrance.at, entrance.out, LOT_ENTRANCE_CLEAR_M])
+		for drive in Driveways.for_neighborhood(neighborhood):
+			found.append([drive.entrance.at, drive.entrance.out, float(drive.entrance.clear)])
+	cache[city_id] = {"key": key, "entrances": found}
+	region.set_meta("stop_entrances", cache)
+	return found
+
+
+## Whether a bulb at `site` would cover one of `entrances` on its side: a
+## mouth just behind its kerb, facing the street, within the bulb's length.
+static func _covers_entrance(site: Dictionary, entrances: Array) -> bool:
+	var reach: float = float(site.half_m) + BULB_TAPER_M
+	for entrance in entrances:
+		var away: Vector2 = (Vector2(entrance[0]) - Vector2(site.point)) * 1000.0
+		var out_m: float = away.dot(site.right)
+		if out_m < float(site.kerb_m) - 1.0 or out_m > float(site.kerb_m) + 12.0:
+			continue
+		if Vector2(entrance[1]).dot(-Vector2(site.right)) < 0.7:
+			continue
+		if absf(away.dot(site.along)) < reach + float(entrance[2]):
+			return true
+	return false
+
+
+## Whether a new stop at `snapped` would be a street stop for a driveway or
+## lot entrance (on its side; a stop served both ways is checked when built).
+static func street_stop(region, mode: String, snapped: Dictionary) -> bool:
+	if not PLATFORM_M.has(mode) or snapped.is_empty():
+		return false
+	var road_class: String = String(snapped.get("road_class", Roads.LOCAL))
+	var probe: Dictionary = snapped.duplicate()
+	probe.id = -1
+	probe.mode = mode
+	var one: Dictionary = site(probe, lanes_at(region, snapped.point, road_class), int(snapped.get("side", 1)))
+	return String(one.kind) == BULB and _covers_entrance(one, entrances(region, int(snapped.city_id)))
+
+
+## Bus sites beside a tram site on the same side take on its platform.
+static func _share(sites: Array) -> void:
+	for bus in sites:
+		if String(bus.mode) != "Bus":
+			continue
+		for tram in sites:
+			if String(tram.mode) == "Tram" and tram.along.dot(bus.along) > 0.7 and tram.point.distance_to(bus.point) * 1000.0 < SHARE_M:
+				bus.shared = int(tram.stop_id)
+				for field in ["kind", "edge_m", "lanes", "road_class"]:
+					bus[field] = tram[field]
+				break
+
+
+## Where buses halt at a tram's island: [point (km), travel unit] per site.
+static func shared_islands(region, city_id: int) -> Array:
+	var result: Array = []
+	for one in for_city(region, city_id):
+		if one.has("shared") and String(one.kind) == ISLAND:
+			result.append([one.point, one.along])
+	return result
+
+
+## One side of a stop. `sign` +1: right of the street's heading.
+static func site(stop: Dictionary, lanes: int, sign: int) -> Dictionary:
+	var road_class: String = String(stop.get("road_class", Roads.LOCAL))
+	var mode: String = String(stop.mode)
+	var heading := Vector2.from_angle(float(stop.get("heading", 0.0)))
+	var travel: Vector2 = heading * float(sign)
+	var kind: String = kind_for(mode, road_class, lanes)
+	var parking: float = Section.parking(road_class, lanes)
+	var edge_m: float = INNER_EDGE_M if kind == ISLAND else Section.travelway(road_class, lanes) * 0.5
+	return {
+		"stop_id": int(stop.id), "mode": mode, "kind": kind, "point": stop.point,
+		"along": travel, "right": Vector2(-travel.y, travel.x), "sign": sign,
+		"road_class": road_class, "lanes": lanes, "half_m": float(PLATFORM_M[mode]) * 0.5,
+		# Where the platform's edge meets the vehicle, and the kerb.
+		"edge_m": edge_m, "kerb_m": Section.carriageway(road_class, lanes) * 0.5,
+		"parking_m": parking,
+		# An island on a street with no parking lane widens it this much.
+	}
+
+
+## A point of the site: `along_m` ahead of the stop, `out_m` from the centre
+## line towards its side.
+static func at(site: Dictionary, along_m: float, out_m: float) -> Vector2:
+	return site.point + (site.along * along_m + site.right * out_m) * 0.001
+
+
+## The raised part, as a polygon (km): the bulb out to the travel lane, its
+## paving across the verge to the sidewalk, or the island.
+static func platform(site: Dictionary) -> PackedVector2Array:
+	var half: float = site.half_m
+	match String(site.kind):
+		BULB:
+			var back: float = site.kerb_m + Section.verge(site.road_class)
+			var reach: float = half + BULB_TAPER_M
+			return PackedVector2Array([at(site, -reach, back), at(site, -reach, site.kerb_m), at(site, -half, site.edge_m), at(site, half, site.edge_m), at(site, reach, site.kerb_m), at(site, reach, back)])
+		ISLAND:
+			var inner: float = site.edge_m
+			var outer: float = inner + ISLAND_M
+			var middle: float = (inner + outer) * 0.5
+			return PackedVector2Array([at(site, -half - NOSE_M, middle), at(site, -half, inner), at(site, half, inner), at(site, half + NOSE_M, middle), at(site, half, outer), at(site, -half, outer)])
+	return PackedVector2Array()
+
+
+## The stretch of kerb (and parking lane) the site takes over, as a zone for
+## ParkedCars.in_zones: [kerb point, unit towards the centre, half length,
+## reach] (km, unit, m, m); empty where it leaves the parking lane alone.
+static func kerb_zone(site: Dictionary) -> Array:
+	if float(site.parking_m) <= 0.0 or site.has("shared"):
+		return []
+	var half: float
+	match String(site.kind):
+		BULB:
+			half = site.half_m + BULB_TAPER_M
+		ISLAND:
+			half = site.half_m + NOSE_M + LANE_TAPER_M
+		STREET:
+			half = site.half_m + 1.0
+		_:
+			return []
+	return [at(site, 0.0, site.kerb_m), -Vector2(site.right), half, float(site.parking_m) + 1.0]
+
+
+## How the lanes beside an island swing out: [stop point (km), travel unit,
+## platform half length incl. noses (m), shift (m), taper (m)]; empty for
+## other sites.
+static func lane_jog(site: Dictionary) -> Array:
+	if String(site.kind) != ISLAND or site.has("shared"):
+		return []
+	return [site.point, site.along, float(site.half_m) + NOSE_M, ISLAND_M, LANE_TAPER_M]
+
+
+## The lane jogs of a city's islands, and a key that changes with them.
+static func lane_jogs(region, city_id: int) -> Array:
+	var result: Array = []
+	for one in for_city(region, city_id):
+		var jog: Array = lane_jog(one)
+		if not jog.is_empty():
+			result.append(jog)
+	return result
+
+
+## The stop a new stop of `mode` at `snapped` lines up with, the nearest
+## within SNAP_M on the same street and its line: one of the other platform
+## mode (bus <-> tram), on either side, whose platform a bus shares; or one
+## of its own mode across the street (its vehicles going the other way)
+## within MIRROR_M, so the pair mirror each other. {} if none.
+static func partner(region, mode: String, snapped: Dictionary) -> Dictionary:
+	if not PLATFORM_M.has(mode) or snapped.is_empty():
+		return {}
+	var other: String = "Tram" if mode == "Bus" else "Bus"
+	var heading := Vector2.from_angle(float(snapped.get("heading", 0.0)))
+	var travel: Vector2 = heading * signf(float(snapped.get("side", 1)))
+	var best: Dictionary = {}
+	var best_m: float = SNAP_M
+	for stop in region.transit_stops:
+		if int(stop.city_id) != int(snapped.city_id) or String(stop.get("road_class", Roads.LOCAL)) != String(snapped.get("road_class", Roads.LOCAL)):
+			continue
+		var reach: float = SNAP_M
+		if String(stop.mode) == mode:
+			reach = MIRROR_M
+			var stop_travel: Vector2 = Vector2.from_angle(float(stop.get("heading", 0.0))) * signf(float(stop.get("side", 1)))
+			if stop_travel.dot(travel) >= 0.0:
+				continue # the same side: too close, not a mirror
+		elif String(stop.mode) != other:
+			continue
+		var away: Vector2 = (stop.point - snapped.point) * 1000.0
+		var parallel: float = absf(Vector2.from_angle(float(stop.get("heading", 0.0))).dot(heading))
+		if parallel > 0.95 and absf(away.cross(heading)) < 1.0 and away.length() < minf(best_m, reach):
+			best_m = away.length()
+			best = stop
+	return best
+
+
+## `snapped` moved onto `stop` (partner): its point and heading, keeping the
+## side its vehicles travel on.
+static func onto(snapped: Dictionary, stop: Dictionary) -> Dictionary:
+	var travel: Vector2 = Vector2.from_angle(float(snapped.get("heading", 0.0))) * float(snapped.get("side", 1))
+	var heading: float = float(stop.get("heading", 0.0))
+	var moved: Dictionary = snapped.duplicate()
+	moved.point = stop.point
+	moved.heading = heading
+	moved.side = 1 if Vector2.from_angle(heading).dot(travel) >= 0.0 else -1
+	return moved
+
+
+## How far along the street a stop's platform reaches either side of it (m),
+## its sloped or pointed ends included: two on the same side must keep this
+## far apart between them.
+static func reach_m(mode: String, road_class: String, lanes: int) -> float:
+	if not PLATFORM_M.has(mode):
+		return 0.0
+	var half: float = float(PLATFORM_M[mode]) * 0.5
+	match kind_for(mode, road_class, lanes):
+		BULB:
+			half += BULB_TAPER_M
+		ISLAND:
+			half += NOSE_M
+	return half
+
+
+## How much of a street a stop of `mode` needs either side of it, clear of
+## a junction's mouth (km): its platform and its ends. (An island's lanes
+## swing out round it over LANE_TAPER_M, which may start in the junction.)
+static func room_needed_km(mode: String, road_class: String, lanes: int) -> float:
+	return reach_m(mode, road_class, lanes) * 0.001
+
+
+## How far a junction's mouth reaches up a street from its middle (m): the
+## widest street crossing it, its crosswalk standing off that street's kerb
+## and the stretch kept clear past it (as StreetDetailGeometry paints them),
+## and a metre to spare. A street's own dead end has no crosswalk.
+const CROSSWALK_CLEAR_M := 0.3 + 3.0 + 1.5 + 1.0
+
+static func _mouth_m(region, street_graph: Dictionary, node_id: int, heading: Vector2) -> float:
+	var node: Vector2 = street_graph.points[node_id]
+	var widest := 0.0
+	for edge_id in street_graph.adjacency[node_id]:
+		var edge: Dictionary = street_graph.edges[edge_id]
+		var path: PackedVector2Array = edge.path
+		var out: Vector2 = (path[1] - path[0]) if int(edge.a) == node_id else (path[-2] - path[-1])
+		if out.length() <= 0.0 or absf(out.normalized().dot(heading)) > 0.95:
+			continue # the stop's own street, going on through
+		var road_class: String = String(edge.get("class", Roads.LOCAL))
+		var lanes: int = lanes_at(region, node + out.normalized() * 0.01, road_class)
+		var half: float = Section.carriageway(road_class, lanes) * 0.5 + Section.KERB_M
+		# At a slant the crossing street's kerb is further up this one.
+		var sine: float = maxf(0.3, absf(out.normalized().cross(heading)))
+		widest = maxf(widest, half / sine)
+	return widest + CROSSWALK_CLEAR_M if widest > 0.0 else 2.0
+
+
+## How much of its street a snapped stop has clear on its nearer side (km):
+## from the stop to the mouth of the nearest junction (_mouth_m), or to the
+## street's end, measured on the city's full street graph.
+static func junction_room_km(region, snapped: Dictionary) -> float:
+	var street_graph: Dictionary = Streets.graph(region, int(snapped.city_id), Streets.ALL)
+	var heading := Vector2.from_angle(float(snapped.get("heading", 0.0)))
+	var point: Vector2 = snapped.point
+	var room := INF
+	var across_km: float = (Section.carriageway(String(snapped.get("road_class", Roads.LOCAL)), 3) * 0.5 + 4.0) * 0.001
+	for node_id in range(street_graph.points.size()):
+		# Where a street just goes on (two edges meeting) is no junction.
+		if street_graph.adjacency[node_id].size() == 2:
+			continue
+		var away: Vector2 = street_graph.points[node_id] - point
+		if absf(away.x) > 0.08 or absf(away.y) > 0.08:
+			continue
+		if absf(away.cross(heading)) < across_km:
+			var mouth_m: float = _mouth_m(region, street_graph, node_id, heading)
+			# Where streets only run on along this one (pieces of it
+			# meeting), nothing crosses: no junction. A street's end is.
+			if mouth_m <= 2.0 and street_graph.adjacency[node_id].size() > 1:
+				continue
+			room = minf(room, absf(away.dot(heading)) - mouth_m * 0.001)
+	return room

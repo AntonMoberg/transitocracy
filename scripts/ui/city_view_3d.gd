@@ -13,8 +13,11 @@ extends SubViewportContainer
 ## shows the same casings, sidewalks, junction pads, centre and lane lines, stop
 ## lines and crosswalks, plus street names lying on the road when close in.
 ##
-## Controls: drag to pan, right- or middle-drag (or Q/E) to rotate, wheel to zoom
-## towards the pointer, WASD/arrows to pan, Home to face north.
+## The camera is the City level's only one: straight down through an
+## orthographic lens (the top view), or tilted. The 2D map (RegionMap) lies on
+## top as the tool layer in both: it takes the input, steers this camera
+## (pan_screen, zoom_at, rotate_by, look_at_km) and draws its tools through
+## it (world_at, screen_of). WASD/arrows pan here, Q/E turn, Home faces north.
 
 const Roads = preload("res://scripts/simulation/road_link_data.gd")
 const Section = preload("res://scripts/simulation/street_cross_section.gd")
@@ -25,6 +28,7 @@ const StreetDetail = preload("res://scripts/ui/street_detail_geometry.gd")
 const TransitNetwork = preload("res://scripts/simulation/transit_network.gd")
 const LocalTraffic = preload("res://scripts/simulation/local_street_traffic.gd")
 const TransitStreets = preload("res://scripts/simulation/transit_streets.gd")
+const StopSites = preload("res://scripts/simulation/stop_sites.gd")
 const TrafficLayer = preload("res://scripts/ui/traffic_layer.gd")
 const ParkedCars = preload("res://scripts/ui/parked_cars.gd")
 const PeopleLayer = preload("res://scripts/ui/people_layer.gd")
@@ -47,9 +51,6 @@ void fragment() {
 """
 const TRAFFIC_LIFT = 0.32
 const TRAFFIC_NO_DATA = Color("647687")
-
-signal point_clicked(world_km: Vector2, double_click: bool)
-signal point_hovered(world_km: Vector2, screen_position: Vector2)
 
 const PITCH = deg_to_rad(55.0) # camera angle below the horizon, fixed
 const FOV = 40.0
@@ -119,6 +120,9 @@ var foot_traffic := FootTraffic.new()
 var parked_node # ParkedCars: cars in the kerbside bays
 var red_kerbs_node: Node3D # in parked_node: no parking where buses and trams turn
 var red_kerbs_key := 0
+var lane_jogs_source := 0
+var lane_jogs_hash := 0
+var lane_jogs: Array = [] # StopSites.lane_jogs, for the lane lines round islands
 var street_zones: Array = [] # lots' entrances: no parking marks there (ParkedCars.in_zones)
 var street_zones_key := 0
 var signs_node # JunctionSigns: signs, traffic lights and stop lines
@@ -139,25 +143,24 @@ const INFO_LIFT = 0.35
 const STOP_GREY = Color("8a979c")
 const LANE_OFFSET_M = 1.75 # centre of the right-hand lane
 const BUS_BAY = Color("e7d27a")
+const PLATFORM_COLOR = Color("c9ccc6")
+const DIMMED_LINE = Color("d5dadc")
+const TACTILE_COLOR = Color("e8d36a")
 const TRACK_BED = Color("8f979e")
 const RAIL_COLOR = Color("4a5055")
 const INFO_ALPHA = 0.4
 const PILLAR_SPACING_M = 60.0
 
-## Top-down: the City level's map view. The camera looks straight down with an
-## orthographic lens and follows the 2D map's camera, which handles input and
-## draws the tools on top; ground points line up exactly with the map's.
+## Top-down: the camera looks straight down with an orthographic lens as
+## tall as the tilted view's ground at the same distance, so switching keeps
+## the place and scale.
 var top_down := false
 var ortho_size_m := 1000.0
-var dragging := false
-var rotating := false
-var pressed_at := Vector2.ZERO
-var moved := false
 
 
 func _ready() -> void:
 	stretch = true
-	mouse_filter = Control.MOUSE_FILTER_STOP
+	mouse_filter = Control.MOUSE_FILTER_IGNORE # the 2D map on top takes the input
 	focus_mode = Control.FOCUS_CLICK
 	viewport = SubViewport.new()
 	viewport.msaa_3d = Viewport.MSAA_4X
@@ -189,14 +192,18 @@ func _ready() -> void:
 	var world_environment := WorldEnvironment.new()
 	world_environment.environment = environment
 	world.add_child(world_environment)
-	for key in ["static", "roads", "buildings", "transit", "info"]:
+	for key in ["static", "roads", "buildings", "transit", "info", "pointer"]:
 		var material := StandardMaterial3D.new()
 		material.vertex_color_use_as_albedo = true
 		material.vertex_color_is_srgb = true
 		material.cull_mode = BaseMaterial3D.CULL_DISABLED
 		material.roughness = 0.95
-		if key in ["transit", "info"]:
+		if key in ["transit", "info", "pointer"]:
 			material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		if key == "pointer":
+			# What the pointer points at shows through buildings in front.
+			material.no_depth_test = true
+			material.render_priority = 2
 		if key == "info":
 			material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 			material.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
@@ -225,9 +232,7 @@ func show_city(new_city_id: int, center_km: Vector2, view_width_km: float) -> vo
 	target = _to_metres(center_km)
 	# A tilted view loses detail towards the horizon, so open a little closer than
 	# the map's width would suggest.
-	distance = clampf(0.75 * view_width_km * 1000.0 / (2.0 * tan(deg_to_rad(FOV) * 0.5) * _aspect()), MIN_DISTANCE, max_distance)
-	if top_down:
-		_follow_map()
+	distance = clampf(view_width_km * 1000.0 / (2.0 * tan(deg_to_rad(FOV) * 0.5) * _aspect()), MIN_DISTANCE, max_distance)
 	visible = true
 	set_process(true)
 	_refresh_content(true)
@@ -236,26 +241,34 @@ func show_city(new_city_id: int, center_km: Vector2, view_width_km: float) -> vo
 
 func set_top_down(on: bool) -> void:
 	top_down = on
-	mouse_filter = Control.MOUSE_FILTER_IGNORE if on else Control.MOUSE_FILTER_STOP
-	if on:
-		_follow_map()
-	else:
+	if not on:
 		camera.projection = Camera3D.PROJECTION_PERSPECTIVE
-	if labels_node != null:
-		labels_node.visible = not on
 	_update_camera()
 
 
-## Copy the 2D map's camera: the ground at its centre, its scale and rotation.
-func _follow_map() -> void:
-	if map == null or map.size.y <= 0.0:
-		return
-	var pixels_per_km: float = map._map_scale() * map.view_zoom
-	target = _to_metres(map._screen_to_world(map.size * 0.5))
-	yaw = map.map_rotation
-	ortho_size_m = size.y / maxf(0.000001, pixels_per_km) * 1000.0
-	# The equivalent perspective distance drives detail and line widths.
-	distance = ortho_size_m / (2.0 * tan(deg_to_rad(FOV) * 0.5))
+## Look at `center_km` from far enough to show `width_km` across.
+func look_at_km(center_km: Vector2, width_km: float) -> void:
+	target = _to_metres(center_km)
+	distance = clampf(width_km * 1000.0 / (2.0 * tan(deg_to_rad(FOV) * 0.5) * _aspect()), MIN_DISTANCE, max_distance)
+	_clamp_target()
+	_update_camera()
+
+
+## Drag the ground under `from` to `to` (screen positions).
+func pan_screen(from: Vector2, to: Vector2) -> void:
+	target += _ground_at(from) - _ground_at(to)
+	_clamp_target()
+	_update_camera()
+
+
+## Screen pixels per km of ground at the centre of the view (exact from above).
+func pixels_per_km() -> float:
+	return size.y / maxf(0.000001, 2.0 * distance * tan(deg_to_rad(FOV) * 0.5) / 1000.0)
+
+
+## Whether a closer or further view is allowed (zoom_at's limits).
+func at_zoom_limit(factor: float) -> bool:
+	return (factor > 1.0 and distance <= MIN_DISTANCE * 1.001) or (factor < 1.0 and distance >= max_distance * 0.999)
 
 
 func hide_view() -> void:
@@ -264,7 +277,7 @@ func hide_view() -> void:
 
 
 ## The ground point at the centre of the view and the width of ground shown
-## there, for handing the camera back to the 2D map.
+## there.
 func view_center_km() -> Vector2:
 	return _to_km(target)
 
@@ -340,6 +353,7 @@ func _update_camera() -> void:
 	if top_down:
 		var look_down := Vector3(target.x, 0.0, target.y)
 		var north: Vector2 = Vector2(0.0, -1.0).rotated(-yaw)
+		ortho_size_m = 2.0 * distance * tan(deg_to_rad(FOV) * 0.5)
 		camera.projection = Camera3D.PROJECTION_ORTHOGONAL
 		camera.size = ortho_size_m
 		camera.position = look_down + Vector3.UP * 4000.0
@@ -404,54 +418,6 @@ func _clamp_target() -> void:
 	target = target.clamp(limits.position, limits.end)
 
 
-func _gui_input(event: InputEvent) -> void:
-	if event is InputEventMouseButton:
-		var button := event as InputEventMouseButton
-		match button.button_index:
-			MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN:
-				if button.pressed:
-					zoom_at(button.position, 1.18 if button.button_index == MOUSE_BUTTON_WHEEL_UP else 1.0 / 1.18)
-				accept_event()
-			MOUSE_BUTTON_LEFT:
-				if button.pressed:
-					dragging = true
-					moved = false
-					pressed_at = button.position
-					if button.double_click:
-						point_clicked.emit(world_at(button.position), true)
-						dragging = false
-						moved = true
-				else:
-					if dragging and not moved:
-						point_clicked.emit(world_at(button.position), false)
-					dragging = false
-				accept_event()
-			MOUSE_BUTTON_RIGHT, MOUSE_BUTTON_MIDDLE:
-				rotating = button.pressed
-				accept_event()
-	elif event is InputEventMouseMotion:
-		var motion := event as InputEventMouseMotion
-		if rotating:
-			rotate_by(-motion.relative.x * 0.006)
-		elif dragging:
-			if moved or motion.position.distance_to(pressed_at) > 4.0:
-				moved = true
-				var before: Vector2 = _ground_at(motion.position - motion.relative)
-				var after: Vector2 = _ground_at(motion.position)
-				target += before - after
-				_clamp_target()
-				_update_camera()
-		else:
-			point_hovered.emit(world_at(motion.position), motion.position)
-	elif event is InputEventPanGesture:
-		var pan_gesture := event as InputEventPanGesture
-		target += Vector2(pan_gesture.delta.x, pan_gesture.delta.y).rotated(-yaw) * distance * 0.01
-		_clamp_target()
-		_update_camera()
-	elif event is InputEventMagnifyGesture:
-		zoom_at((event as InputEventMagnifyGesture).position, (event as InputEventMagnifyGesture).factor)
-
-
 func _keyboard_motion(delta: float) -> void:
 	var focus: Control = get_viewport().gui_get_focus_owner()
 	if focus is LineEdit or focus is TextEdit or focus is SpinBox:
@@ -486,17 +452,14 @@ func _keyboard_motion(delta: float) -> void:
 func _process(delta: float) -> void:
 	if not visible or host == null or host.region == null or city_id < 0:
 		return
-	if top_down:
-		_follow_map()
-		_update_camera()
-	elif get_viewport().gui_get_focus_owner() == self or get_global_rect().has_point(get_viewport().get_mouse_position()):
+	if get_global_rect().has_point(get_viewport().get_mouse_position()):
 		_keyboard_motion(delta)
 	check_timer -= delta
 	if check_timer <= 0.0:
 		check_timer = 0.5
 		_refresh_content(false)
 	var step: int = roundi(log(distance / 2000.0) / log(2.0))
-	var key: int = hash([host.region.transit_revision, host.region.transit_lines.size(), city_id, step])
+	var key: int = hash([host.region.transit_revision, host.region.transit_lines.size(), host.region.road_geometry_revision, city_id, step, map != null and map.transit_drawing and map.transit_task == "line", map.transit_editing_line if map != null else -1])
 	if key != transit_key:
 		line_scale_step = step
 		transit_key = key
@@ -678,7 +641,8 @@ func _build_streets() -> void:
 	var source: Dictionary = _detail_source()
 	if source.is_empty():
 		return
-	var key: String = "%d:%d:%d" % [source.epoch, city_id, source.features.size()]
+	var jogs_key: int = _lane_jogs_key(host.region) if host != null and host.region != null else 0
+	var key: String = "%d:%d:%d:%d" % [source.epoch, city_id, source.features.size(), jogs_key]
 	if key == street_key or street_thread != null:
 		return
 	street_key = key
@@ -689,7 +653,7 @@ func _build_streets() -> void:
 		ids.append_array(MapGeometry.query(source, reach, layer))
 	street_thread = Thread.new()
 	street_thread_key = key
-	street_thread.start(_street_batches.bind(source, ids, street_zones), Thread.PRIORITY_LOW)
+	street_thread.start(_street_batches.bind(source, ids, street_zones, lane_jogs.duplicate(true)), Thread.PRIORITY_LOW)
 
 
 ## The street worker calls back into this view: let it finish before the
@@ -715,7 +679,7 @@ func _finish_street_thread(discard: bool) -> void:
 
 
 ## Worker: geometry for the given features, in batches of a few thousand.
-func _street_batches(source: Dictionary, ids: Array, zones: Array = []) -> Array:
+func _street_batches(source: Dictionary, ids: Array, zones: Array = [], jogs: Array = []) -> Array:
 	var started: int = Time.get_ticks_msec()
 	var batches: Array = []
 	var batch := Batch.new()
@@ -744,6 +708,11 @@ func _street_batches(source: Dictionary, ids: Array, zones: Array = []) -> Array
 				feature.points = mark
 			elif ParkedCars.in_zones(near, middle / maxf(1.0, points.size())):
 				continue # a lot's entrance crosses the kerb here
+		if not jogs.is_empty() and feature.layer == "street_details" and ":lane:" in String(feature.get("identity", "")):
+			var swung: PackedVector2Array = jogged_line(points, jogs)
+			if swung != points:
+				feature = feature.duplicate()
+				feature.points = swung
 		_street_feature(batch, feature)
 		count += 1
 		if count % 4000 == 0:
@@ -753,6 +722,50 @@ func _street_batches(source: Dictionary, ids: Array, zones: Array = []) -> Array
 	timings["street_worker"] = Time.get_ticks_msec() - started
 	timings["street_features"] = ids.size()
 	return batches
+
+
+## A lane line swung out round the tram islands beside it, as the lanes are
+## (TrafficLanes._jogged): the lines outside an island's inner lane, on its
+## side of the street, move out by its width, eased over the taper at each
+## end; unchanged (the same array) where no island is near.
+static func jogged_line(points: PackedVector2Array, jogs: Array) -> PackedVector2Array:
+	var near: Array = []
+	for jog in jogs:
+		var reach: float = (float(jog[2]) + float(jog[4]) + 5.0) * 0.001
+		var at: Vector2 = jog[0]
+		for index in range(1, points.size()):
+			if at.distance_to(Geometry2D.get_closest_point_to_segment(at, points[index - 1], points[index])) < reach + 0.02:
+				near.append(jog)
+				break
+	if near.is_empty():
+		return points
+	# Points every 2.5 m, so the swing is smooth.
+	var dense := PackedVector2Array([points[0]])
+	for index in range(1, points.size()):
+		var a: Vector2 = points[index - 1]
+		var b: Vector2 = points[index]
+		var steps: int = maxi(1, ceili(a.distance_to(b) / 0.0025))
+		for step in range(1, steps + 1):
+			dense.append(a.lerp(b, float(step) / float(steps)))
+	var result := PackedVector2Array()
+	var moved := false
+	for point in dense:
+		var shift := Vector2.ZERO
+		for jog in near:
+			var along: Vector2 = jog[1]
+			var right := Vector2(-along.y, along.x)
+			var lateral_m: float = (point - Vector2(jog[0])).dot(right) * 1000.0
+			# Only lines on the island's side, outside its inner lane.
+			if lateral_m < StopSites.INNER_EDGE_M - 0.5 or lateral_m > 20.0:
+				continue
+			var away_m: float = absf((point - Vector2(jog[0])).dot(along)) * 1000.0 - float(jog[2])
+			var ease: float = 1.0 if away_m <= 0.0 else smoothstep(float(jog[4]), 0.0, away_m)
+			if ease > 0.0:
+				shift += right * float(jog[3]) * ease * 0.001
+		if shift != Vector2.ZERO:
+			moved = true
+		result.append(point + shift)
+	return result if moved else points
 
 
 ## A stall's T mark (StreetDetail._t_mark's points) near lots' entrances
@@ -833,7 +846,6 @@ func _place_street_names() -> void:
 	labels_key = key
 	var node := Node3D.new()
 	node.name = "StreetNames"
-	node.visible = not top_down # the map draws street names from above
 	_replace("labels_node", node)
 	if not close:
 		return
@@ -928,13 +940,10 @@ func _build_main_roads(region) -> Node3D:
 func _build_transit(region) -> Node3D:
 	var node := Node3D.new()
 	node.name = "Transit"
+	var drafting: bool = map != null and map.transit_drawing and map.transit_task == "line"
 	var colors: Dictionary = {}
 	var headings: Dictionary = {}
-	var both_ways: Dictionary = {}
 	for line in region.transit_lines:
-		if not bool(line.get("loop", false)):
-			for stop_id in line.get("stop_ids", []):
-				both_ways[int(stop_id)] = true
 		for index in range(line.get("stop_ids", []).size()):
 			var stop_id: int = int(line.stop_ids[index])
 			if not colors.has(stop_id):
@@ -946,23 +955,32 @@ func _build_transit(region) -> Node3D:
 					headings[stop_id] = (other - stop_points[index]).angle()
 		if not TransitNetwork.line_cities(line).has(city_id):
 			continue
-		_add_line(node, line, Color(String(line.color)), 1.2)
+		# Drawing a new line, the others step back.
+		var color := Color(String(line.color))
+		if drafting:
+			color = color.lerp(DIMMED_LINE, 0.45)
+		# A line being reshaped is drawn as the draft.
+		if not drafting or int(line.id) != map.transit_editing_line:
+			_add_line(node, line, color, 1.2, drafting)
 		if line.mode == TransitNetwork.TRAM:
 			_add_rails(node, line)
 	var stops := Batch.new()
 	for stop in region.transit_stops:
-		if int(stop.city_id) == city_id:
-			var color: Color = colors.get(int(stop.id), STOP_GREY)
-			var heading: float = headings.get(int(stop.id), float(stop.heading))
-			_add_stop(stops, stop, color, heading, int(stop.get("side", 1)))
-			# A line running both ways stops on the far side too.
-			if both_ways.has(int(stop.id)) and stop.mode != TransitNetwork.METRO:
-				_add_stop(stops, stop, color, heading, -int(stop.get("side", 1)))
+		if int(stop.city_id) == city_id and stop.mode == TransitNetwork.METRO:
+			_add_stop(stops, stop, colors.get(int(stop.id), STOP_GREY), headings.get(int(stop.id), float(stop.heading)), int(stop.get("side", 1)))
+	# Bus and tram stops as part of the street (StopSites): a line running
+	# both ways stops on the far side too; a bus stop sharing a tram's
+	# platform has nothing of its own.
+	for site in StopSites.for_city(region, city_id):
+		if not site.has("shared"):
+			_add_site(stops, site, colors.get(int(site.stop_id), STOP_GREY))
 	_add_mesh(node, stops, "buildings", true)
 	return node
 
 
-func _add_line(node: Node3D, line: Dictionary, color: Color, lift: float) -> void:
+## `ticks_close`: up close too, bar its stops (they are street furniture
+## there otherwise), as while a line is being drawn.
+func _add_line(node: Node3D, line: Dictionary, color: Color, lift: float, ticks_close: bool = false) -> void:
 	var ribbon := Batch.new()
 	var path: PackedVector2Array = line.path_points
 	var mode: String = String(line.get("mode", TransitNetwork.BUS))
@@ -989,14 +1007,46 @@ func _add_line(node: Node3D, line: Dictionary, color: Color, lift: float) -> voi
 		if direction < 0:
 			points.reverse()
 		# A loop laid out at its termini: one track past the platform.
-		var lane: PackedVector2Array = TransitNetwork.lane_path(line, points, offset_m / 1000.0) if loop else _offset_path(points, offset_m)
+		var lane: PackedVector2Array
+		if loop:
+			lane = TransitNetwork.lane_path(line, points, offset_m / 1000.0, host.region if close and host != null else null)
+		elif close and mode == TransitNetwork.TRAM and host != null:
+			# Up close a tram's stripe follows its track into the kerb lane.
+			var tram_points: PackedVector2Array = TransitNetwork.tram_lane_points(host.region, points)
+			lane = _spread_path(tram_points, offset_m, TransitNetwork.tram_spread(host.region, tram_points), 0.0)
+		else:
+			lane = _offset_path(points, offset_m)
 		_ribbon(ribbon, lane, width_m, height, color)
 		_lane_arrows(ribbon, lane, (40.0 if close else 70.0 * scale), width_m * (1.0 if close else 0.8), height + 0.03 * (1.0 if close else scale), Color.WHITE)
+	if not close:
+		_stop_ticks(ribbon, line, color, loop, offset_m, width_m, height)
+	elif ticks_close:
+		_stop_ticks(ribbon, line, color, loop, offset_m, maxf(width_m, 4.0 * _metres_per_pixel()), height + 0.3)
 	if not close and line.get("stop_ids", []).is_empty():
 		for stop in line.stop_points:
 			_disc(ribbon, stop, 9.0 * scale, (lift + 0.3) * scale, Color.WHITE)
 			_disc(ribbon, stop, 6.0 * scale, (lift + 0.4) * scale, color)
 	_add_mesh(node, ribbon, "transit")
+
+
+## Where a line stops, a bar across its strokes, white in a casing of the
+## line's colour, as on a transit map: across both directions for a line
+## that runs back and forth, out to its own side for a loop.
+func _stop_ticks(batch: Batch, line: Dictionary, color: Color, loop: bool, offset_m: float, width_m: float, height: float) -> void:
+	if host == null or host.region == null:
+		return
+	for stop_id in line.get("stop_ids", []):
+		var stop: Dictionary = TransitNetwork.find_stop(host.region, int(stop_id))
+		if stop.is_empty() or not stop.has("side"):
+			continue
+		var travel: Vector2 = TransitNetwork.travel_vector(stop)
+		var right := Vector2(-travel.y, travel.x)
+		var reach: float = offset_m + width_m * 0.9
+		var from: Vector2 = stop.point - right * (width_m * 0.6 if loop else reach) / 1000.0
+		var to: Vector2 = stop.point + right * reach / 1000.0
+		_ribbon(batch, PackedVector2Array([from, to]), width_m * 1.9, height + 0.04, color.darkened(0.15), PackedFloat32Array(), true)
+		var inset: Vector2 = (to - from).normalized() * width_m * 0.3 / 1000.0
+		_ribbon(batch, PackedVector2Array([from + inset, to - inset]), width_m * 1.1, height + 0.06, Color.WHITE, PackedFloat32Array(), false)
 
 
 ## Flat chevrons every spacing_m metres along a path, pointing along it.
@@ -1033,15 +1083,19 @@ func _add_rails(node: Node3D, line: Dictionary) -> void:
 		path = path.duplicate()
 		path.append(path[0])
 	var batch := Batch.new()
+	var region = host.region if host != null else null
+	path = TransitNetwork.tram_lane_points(region, path)
 	var layout: Dictionary = TransitNetwork.lane_layout(line, path)
 	var points: PackedVector2Array = layout.points
+	# Out in the kerb lane where the street has no parking lane.
+	var spread: PackedFloat32Array = TransitNetwork.tram_spread(region, points)
 	var near: PackedByteArray = layout.near
 	var tips: PackedInt32Array = TransitNetwork.reversals(points)
 	# Each point's track centre: `place` is by travel_normal (at a reversal,
 	# the way in), so the tip lies on the same track from either side.
 	var centres := PackedVector2Array()
 	for index in range(points.size()):
-		centres.append(points[index] + TransitNetwork.travel_normal(points, index) * 1.75 * float(layout.place[index]) / 1000.0)
+		centres.append(points[index] + TransitNetwork.travel_normal(points, index) * 1.75 * float(layout.place[index]) * spread[index] / 1000.0)
 	# Runs between reversals; each split into the double track and, by a
 	# terminus, the tram's own track only.
 	var start := 0
@@ -1056,10 +1110,11 @@ func _add_rails(node: Node3D, line: Dictionary) -> void:
 				break
 			var piece: PackedVector2Array = points.slice(first, index + 1)
 			if not terminus:
-				_ribbon(batch, piece, 6.4, 0.125, TRACK_BED)
+				var piece_spread: PackedFloat32Array = spread.slice(first, index + 1)
 				for track in [-1.75, 1.75]:
+					_ribbon(batch, _spread_path(piece, track, piece_spread, 0.0), 3.5, 0.125, TRACK_BED, PackedFloat32Array(), false)
 					for rail in [-0.72, 0.72]:
-						_ribbon(batch, _offset_path(piece, track + rail), 0.16, 0.135, RAIL_COLOR, PackedFloat32Array(), false)
+						_ribbon(batch, _spread_path(piece, track, piece_spread, rail), 0.16, 0.135, RAIL_COLOR, PackedFloat32Array(), false)
 				continue
 			# The bed follows the track, through the crossover too: from either
 			# way the two make the parallel tracks and the S between them.
@@ -1077,6 +1132,15 @@ func _add_rails(node: Node3D, line: Dictionary) -> void:
 
 
 ## A polyline moved sideways by offset_m (positive = right of travel).
+## `path` moved `track_m` times each point's spread (TransitNetwork.tram_spread)
+## right of travel, then `extra_m` more: a tram track or one of its rails.
+func _spread_path(path: PackedVector2Array, track_m: float, spread: PackedFloat32Array, extra_m: float) -> PackedVector2Array:
+	var result := PackedVector2Array()
+	for index in range(path.size()):
+		result.append(path[index] + TransitNetwork.travel_normal(path, index) * (track_m * spread[index] + extra_m) / 1000.0)
+	return result
+
+
 func _offset_path(path: PackedVector2Array, offset_m: float) -> PackedVector2Array:
 	var result := PackedVector2Array()
 	var count: int = path.size()
@@ -1096,8 +1160,59 @@ func _offset_path(path: PackedVector2Array, offset_m: float) -> PackedVector2Arr
 	return result
 
 
-## One placed stop as street furniture: a bus shelter with a painted bay, a
-## tram platform with shelter, a metro entrance or an elevated station.
+## A bus or tram stop where it meets the street (StopSites): a sidewalk
+## bulb across the parking lane, a refuge island beside the tram's lane with
+## a crossing to the kerb, a street stop (where a drive is in the way: the
+## parking lane cleared and painted, a pole at the kerb), or a painted box at
+## the kerb; each with a shelter (or pole) in the line colour.
+func _add_site(batch: Batch, site: Dictionary, color: Color) -> void:
+	var along: Vector2 = site.along
+	var right: Vector2 = site.right
+	var half: float = site.half_m
+	var tram: bool = String(site.mode) == TransitNetwork.TRAM
+	match String(site.kind):
+		StopSites.BULB:
+			var top: float = 0.3 if tram else 0.2
+			_prism(batch, StopSites.platform(site), top, SIDEWALK_COLOR.darkened(0.04) if not tram else PLATFORM_COLOR, 0.08)
+			# The edge the doors open onto.
+			_ribbon(batch, PackedVector2Array([StopSites.at(site, -half, site.edge_m + 0.35), StopSites.at(site, half, site.edge_m + 0.35)]), 0.5, top + 0.01, TACTILE_COLOR, PackedFloat32Array(), false)
+			_shelter(batch, StopSites.at(site, 0.0, site.kerb_m - 0.3), along, right, color, top)
+		StopSites.ISLAND:
+			var inner: float = site.edge_m
+			var outer: float = inner + StopSites.ISLAND_M
+			_prism(batch, StopSites.platform(site), 0.3, PLATFORM_COLOR, 0.08)
+			_ribbon(batch, PackedVector2Array([StopSites.at(site, -half, inner + 0.35), StopSites.at(site, half, inner + 0.35)]), 0.5, 0.31, TACTILE_COLOR, PackedFloat32Array(), false)
+			# A railing along the cars' side, open at the crossing end.
+			_box(batch, StopSites.at(site, 2.0, outer - 0.15), along, half * 2.0 - 4.0, 0.08, 0.3, 1.2, Color("6d7478"))
+			_shelter(batch, StopSites.at(site, 0.0, (inner + outer) * 0.5 - 0.2), along, right, color, 0.3)
+			# A zebra from the island's tail across the outer lanes to the kerb.
+			var kerb: float = site.kerb_m
+			var stripe: float = outer + 0.4
+			while stripe < kerb - 0.3:
+				_ribbon(batch, PackedVector2Array([StopSites.at(site, -half + 0.5, stripe), StopSites.at(site, -half + 3.5, stripe)]), 0.5, 0.145, StreetDetail.PAINT_COLOR, PackedFloat32Array(), false)
+				stripe += 1.0
+		StopSites.STREET:
+			# A drive is in the way of a bulb: the parking lane is cleared
+			# along the stop, its kerb red and a box painted where riders
+			# step off, with a pole at the kerb in place of a shelter.
+			var kerb: float = site.kerb_m
+			var lane_in: float = kerb - float(site.parking_m) + 0.3
+			var box := PackedVector2Array([StopSites.at(site, -half, lane_in), StopSites.at(site, half, lane_in), StopSites.at(site, half, kerb - 0.2), StopSites.at(site, -half, kerb - 0.2), StopSites.at(site, -half, lane_in)])
+			_ribbon(batch, box, 0.2, 0.145, BUS_BAY, PackedFloat32Array(), false)
+			_ribbon(batch, PackedVector2Array([StopSites.at(site, -half - 1.0, kerb - 0.1), StopSites.at(site, half + 1.0, kerb - 0.1)]), 0.25, 0.15, StreetDetail.NO_PARKING_COLOR, PackedFloat32Array(), false)
+			var pole: Vector2 = StopSites.at(site, half - 0.5, kerb + 0.5)
+			_box(batch, pole, along, 0.12, 0.12, 0.0, 2.9, Color("6d7478"))
+			_box(batch, pole, along, 0.06, 0.7, 2.2, 2.9, color)
+		_:
+			# The bus halts in the kerb lane: a box painted there.
+			var lane_in: float = site.edge_m - Section.LANE_M + 0.3
+			var lane_out: float = site.edge_m - 0.3
+			var box := PackedVector2Array([StopSites.at(site, -half, lane_in), StopSites.at(site, half, lane_in), StopSites.at(site, half, lane_out), StopSites.at(site, -half, lane_out), StopSites.at(site, -half, lane_in)])
+			_ribbon(batch, box, 0.2, 0.145, BUS_BAY, PackedFloat32Array(), false)
+			_shelter(batch, StopSites.at(site, 0.0, site.kerb_m + Section.walk_middle(site.road_class)), along, right, color)
+
+
+## A metro station: its entrance at the kerb, or an elevated station.
 func _add_stop(batch: Batch, stop: Dictionary, color: Color, heading: float, side_sign: int = 1) -> void:
 	var at: Vector2 = stop.point
 	var road_class: String = String(stop.get("road_class", Roads.LOCAL))
@@ -1107,14 +1222,6 @@ func _add_stop(batch: Batch, stop: Dictionary, color: Color, heading: float, sid
 	var curb_m: float = Section.carriageway(road_class) * 0.5
 	var walk_m: float = curb_m + Section.walk_middle(road_class)
 	match String(stop.mode):
-		TransitNetwork.BUS:
-			_box(batch, at + side * (curb_m - 1.6) / 1000.0, along, 13.0, 3.0, 0.155, 0.165, BUS_BAY)
-			_shelter(batch, at + side * walk_m / 1000.0, along, side, color)
-		TransitNetwork.TRAM:
-			var platform: Vector2 = at + side * (curb_m + 1.2) / 1000.0
-			_box(batch, platform, along, 26.0, 2.8, 0.0, 0.35, Color("c9ccc6"))
-			_box(batch, platform + side * 1.3 / 1000.0, along, 26.0, 0.2, 0.35, 0.4, Color("f2f2ec"))
-			_shelter(batch, platform, along, side, color, 0.35)
 		TransitNetwork.METRO:
 			if String(stop.get("construction", "")) == TransitNetwork.ELEVATED:
 				var deck := Vector2.from_angle(heading)
@@ -1264,7 +1371,7 @@ func _sync_cars(delta: float) -> void:
 	cars_node.visible = true
 	cars_node.road_sample = map._road_sample
 	cars_node.local_districts = map.live_traffic_state.local_districts if map.live_traffic_state != null else {}
-	cars_node.sync_streets(region, city_id, city_bounds.grow(0.5), origin_km, hash([city_id, region.generation_seed, TransitStreets._revision(region)]))
+	cars_node.sync_streets(region, city_id, city_bounds.grow(0.5), origin_km, hash([city_id, region.generation_seed, TransitStreets._revision(region), _lane_jogs_key(region)]))
 	var source: Dictionary = _detail_source()
 	if cars_node.lanes != null and not source.is_empty():
 		if signs_node == null:
@@ -1282,6 +1389,18 @@ func _sync_cars(delta: float) -> void:
 		parked_node.view_camera = camera
 		parked_node.traffic_on = cars_node.parking != null and cars_node.fresh
 	cars_node.advance(delta if host.playing else 0.0)
+
+
+## Changes when the lanes beside tram islands swing differently
+## (StopSites.lane_jogs), worked out again only when stops, lines or roads
+## change.
+func _lane_jogs_key(region) -> int:
+	var source: int = hash([region.transit_revision, region.transit_lines.size(), region.road_geometry_revision, city_id])
+	if source != lane_jogs_source:
+		lane_jogs_source = source
+		lane_jogs = StopSites.lane_jogs(region, city_id)
+		lane_jogs_hash = hash(lane_jogs)
+	return lane_jogs_hash
 
 
 ## People and cyclists: the sidewalks once the crosswalks are known, and the
@@ -1566,7 +1685,7 @@ func _sync_draft() -> void:
 	if map == null:
 		return
 	var hover: Vector2 = map.transit_hover_point
-	var key: int = hash([map.transit_drawing, map.transit_draft_points, map.transit_draft_line.get("length_km", 0.0), map.transit_draft_line.get("segments", []), map.transit_draft_line.get("mode", ""), map.transit_draft_line.get("path_points", PackedVector2Array()).size(), hover, map.transit_selected_stop, map.transit_mode, map.transit_hover_stop, line_scale_step, top_down, host.region.transit_revision if host != null and host.region != null else 0])
+	var key: int = hash([map.transit_drawing, map.transit_draft_points, map.transit_draft_line.get("length_km", 0.0), map.transit_draft_line.get("segments", []), map.transit_draft_line.get("mode", ""), map.transit_draft_line.get("path_points", PackedVector2Array()).size(), hover, map.transit_selected_stop, map.transit_mode, map.transit_hover_stop, map.transit_hover_travel, map.transit_ghost_path, line_scale_step, top_down, host.region.transit_revision if host != null and host.region != null else 0])
 	if key == draft_key:
 		return
 	draft_key = key
@@ -1574,8 +1693,16 @@ func _sync_draft() -> void:
 	node.name = "Draft"
 	if map.transit_drawing:
 		if not map.transit_draft_line.is_empty():
-			_add_line(node, map.transit_draft_line, Color("26363c"), 1.6)
-		# Markers only when tilted: the top view has the map's own above it.
+			_add_line(node, map.transit_draft_line, Color("26363c"), 1.6, true)
+		if map.transit_ghost_path.size() >= 2:
+			# The way on to the pointer, dashed.
+			var ghost := Batch.new()
+			var ghost_m: float = maxf(3.0, 5.0 * _metres_per_pixel())
+			var lift: float = 1.7 * maxf(1.0, _line_scale())
+			_dashes(ghost, map.transit_ghost_path, ghost_m + 2.0 * _metres_per_pixel(), lift, Color.WHITE, ghost_m * 3.5)
+			_dashes(ghost, map.transit_ghost_path, ghost_m, lift + 0.05, Color("26363c"), ghost_m * 3.5)
+			_add_mesh(node, ghost, "transit")
+		# The markers, from above or tilted alike (the map draws none here).
 		var marks := Batch.new()
 		var scale: float = _line_scale()
 		var px_km: float = view_width_km() / maxf(1.0, size.x)
@@ -1599,11 +1726,34 @@ func _sync_draft() -> void:
 				# Snapped to a stop: a ring round it.
 				_disc(marks, hover, 14.0 * scale, 2.2 * scale, Color("287b88"))
 				_disc(marks, hover, 10.5 * scale, 2.25 * scale, Color.WHITE)
-			_disc(marks, hover, 10.0 * scale, 2.3 * scale, Color("287b88"))
-			_disc(marks, hover, 6.0 * scale, 2.4 * scale, Color.WHITE)
-		if not top_down:
-			_add_mesh(node, marks, "transit")
+				_disc(marks, hover, 10.0 * scale, 2.3 * scale, Color("287b88"))
+				_disc(marks, hover, 6.0 * scale, 2.4 * scale, Color.WHITE)
+			else:
+				var pointer := Batch.new()
+				_side_marker(pointer, hover, map.transit_hover_travel, px_km, scale)
+				_add_mesh(node, pointer, "pointer")
+		_add_mesh(node, marks, "transit")
 	_replace("draft_node", node)
+
+
+## Where a click places a new stop: a small ring at the kerb of the side
+## under the pointer (where the stop will be drawn, TransitNetwork.stop_marker)
+## and an arrow for the way its vehicles will travel. Metro (no side): on the
+## point itself.
+func _side_marker(batch: Batch, point: Vector2, travel: Vector2, px_km: float, scale: float) -> void:
+	var color := Color("287b88")
+	var at: Vector2 = point
+	if travel != Vector2.ZERO:
+		travel = travel.normalized()
+		at += Vector2(-travel.y, travel.x) * maxf(TransitNetwork.STOP_KERB_KM, TransitNetwork.STOP_SIDE_PX * px_km)
+	var radius: float = 4.5 * scale
+	_disc(batch, at, radius, 1.9 * scale, color)
+	_disc(batch, at, radius * 0.5, 2.0 * scale, Color.WHITE)
+	if travel != Vector2.ZERO:
+		var base: Vector2 = at + travel * (radius + 1.0 * scale) * 0.001
+		var tip: Vector2 = base + travel * 4.5 * scale * 0.001
+		var across: Vector2 = Vector2(-travel.y, travel.x) * 3.2 * scale * 0.001
+		_flat_polygon(batch, PackedVector2Array([base - across, tip, base + across]), 1.9 * scale, color)
 
 
 ## Roads under construction, and the road being drawn: its queued segments
@@ -1694,6 +1844,11 @@ func _dashes(batch: Batch, path: PackedVector2Array, width_m: float, height: flo
 			_ribbon(batch, PackedVector2Array([a.lerp(b, offset / length_m), a.lerp(b, dash_end / length_m)]), width_m, height, color, PackedFloat32Array(), false)
 			offset += spacing_m
 		travelled += length_m
+
+
+## Ground metres a screen pixel spans at the view's centre.
+func _metres_per_pixel() -> float:
+	return view_width_km() * 1000.0 / maxf(1.0, size.x)
 
 
 ## 1 up close; doubles with each doubling of camera distance past 2 km.

@@ -32,8 +32,7 @@ const TransitFleet = preload("res://scripts/ui/transit_fleet.gd")
 const ParkingLots = preload("res://scripts/ui/parking_lots.gd")
 const Driveways = preload("res://scripts/ui/driveways.gd")
 const Spots = preload("res://scripts/ui/parked_car_spots.gd")
-const TransitNetwork = preload("res://scripts/simulation/transit_network.gd")
-const Section = preload("res://scripts/simulation/street_cross_section.gd")
+const StopSites = preload("res://scripts/simulation/stop_sites.gd")
 
 ## About the US average, all vehicles per resident: a town where people need a
 ## car. Could follow the transit on offer later.
@@ -51,8 +50,6 @@ const LOT_SHARE := 0.8
 const LOT_HEIGHT := 0.08
 ## Bays further than this from any building stay empty (parks, open country).
 const BUILDING_CELL_KM := 0.04
-const BUS_CLEAR_KM := 0.0095 # a bus bay takes the stalls it covers
-const TRAM_CLEAR_KM := 0.0165
 ## A parked car: half its length and width, askew as they stand.
 const CAR_HALF := Vector2(2.75, 1.05)
 const CORNER_MARGIN_M := 0.3
@@ -209,22 +206,14 @@ static func _buildings(region, city_id: int) -> Dictionary:
 	return cells
 
 
-## Kerb places kept clear for stops: [point, reach km].
+## The kerb bus and tram stops take over (StopSites.kerb_zone): zones as
+## lots' entrances make, so no car parks there and no stall is painted.
 static func _stops(region, city_id: int) -> Array:
-	var both_ways: Dictionary = {}
-	for line in region.transit_lines:
-		if not bool(line.get("loop", false)):
-			for stop_id in line.get("stop_ids", []):
-				both_ways[int(stop_id)] = true
 	var result: Array = []
-	for stop in region.transit_stops:
-		if int(stop.city_id) != city_id or stop.mode == TransitNetwork.METRO:
-			continue
-		var along := Vector2.from_angle(float(stop.heading))
-		var reach: float = TRAM_CLEAR_KM if stop.mode == TransitNetwork.TRAM else BUS_CLEAR_KM
-		var kerb: float = (Section.carriageway(String(stop.get("road_class", "Local"))) * 0.5 - Section.PARKING_M * 0.5) * 0.001
-		for side in ([1, -1] if both_ways.has(int(stop.id)) else [int(stop.get("side", 1))]):
-			result.append([stop.point + Vector2(-along.y, along.x) * kerb * side, reach])
+	for site in StopSites.for_city(region, city_id):
+		var zone: Array = StopSites.kerb_zone(site)
+		if not zone.is_empty():
+			result.append(zone)
 	return result
 
 
@@ -259,7 +248,7 @@ static func _lay_out(bays: Array, districts: Array, buildings: Dictionary, stops
 		for dx in range(-1, 2):
 			for dy in range(-1, 2):
 				built = built or buildings.has(cell + Vector2i(dx, dy))
-		if not built or stops.any(func(stop: Array) -> bool: return at.distance_to(stop[0]) < stop[1]):
+		if not built:
 			continue
 		var home := -1
 		var nearest := INF
@@ -296,6 +285,7 @@ static func _lay_out(bays: Array, districts: Array, buildings: Dictionary, stops
 							kerb = minf(kerb, out)
 			if kerb < INF:
 				zones.append([entrance.at, entrance.out, float(entrance.get("clear", ENTRANCE_CLEAR_M.x)), kerb + 2.0])
+	zones.append_array(stops)
 	var zone_cells: Dictionary = {}
 	for zone in zones:
 		var cell := Vector2i((Vector2(zone[0]) / ZONE_CELL_KM).floor())

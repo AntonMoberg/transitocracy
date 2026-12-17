@@ -14,6 +14,7 @@ const Roads = preload("res://scripts/simulation/road_link_data.gd")
 const Section = preload("res://scripts/simulation/street_cross_section.gd")
 const RoadGraph = preload("res://scripts/simulation/road_graph.gd")
 const Junctions = preload("res://scripts/simulation/junction_types.gd")
+const StopSites = preload("res://scripts/simulation/stop_sites.gd")
 
 const MERGE_M := 2.5 # street ends this close are one junction
 const TEE_M := 2.0 # an end this close to another street's line joins it there
@@ -90,6 +91,9 @@ var way_class := PackedStringArray()
 var way_speed := PackedFloat32Array() # free speed, m/s
 var way_length := PackedFloat32Array()
 var way_tracks: Array = [] # way -> [Track], from the centre line out
+## way -> its lanes' swings around tram islands (StopSites.lane_jog):
+## [station (m along the way), half length, shift, taper], lanes 1 and up.
+var way_jogs: Array = []
 var way_source := PackedInt32Array()
 ## Where each street's traffic comes from: [0, link index, link id] or
 ## [1, neighborhood id, edge id]. A way takes direction `way % 2` of it.
@@ -116,6 +120,7 @@ var _curves: Dictionary = {}
 ## The streets of the city, ready for `build`.
 static func collect(region, city_id: int, reach: Rect2) -> Array:
 	var result: Array = []
+	var jogs: Array = StopSites.lane_jogs(region, city_id)
 	for index in range(region.road_links.size()):
 		var link = region.road_links[index]
 		if link.points.size() < 2 or not reach.intersects(_bounds(link.points)):
@@ -123,7 +128,7 @@ static func collect(region, city_id: int, reach: Rect2) -> Array:
 		var stations := PackedFloat32Array()
 		for junction in link.junctions:
 			stations.append(float(junction["station_km"]) * 1000.0)
-		result.append({"key": "r%d" % link.id, "path": link.points, "class": link.road_class, "lanes": link.lanes_per_direction, "speed": RoadGraph.link_speed_kmh(region, link) / 3.6, "source": [0, index, link.id], "stations": stations, "separated": link.road_class == Roads.HIGHWAY})
+		result.append({"key": "r%d" % link.id, "path": link.points, "class": link.road_class, "lanes": link.lanes_per_direction, "speed": RoadGraph.link_speed_kmh(region, link) / 3.6, "source": [0, index, link.id], "stations": stations, "separated": link.road_class == Roads.HIGHWAY, "jogs": _jogs_on(link.points, jogs) if link.lanes_per_direction >= 2 else []})
 	for neighborhood_id in region.cities[city_id]["neighborhood_ids"]:
 		var neighborhood = region.neighborhoods[neighborhood_id]
 		var layout = neighborhood.street_layout
@@ -172,7 +177,7 @@ func _build(streets: Array, origin_km: Vector2, driven: bool) -> void:
 				cuts.append(station)
 		cuts.append(street.length)
 		for index in range(1, cuts.size()):
-			_add_street(street, _cut(street.line, cuts[index - 1], cuts[index]), index - 1, lookup)
+			_add_street(street, _cut(street.line, cuts[index - 1], cuts[index]), index - 1, lookup, cuts[index - 1])
 	for way in range(way_from.size()):
 		if driven:
 			_lay_tracks(way)
@@ -236,7 +241,7 @@ func apply_choices(choices: Array, origin_km: Vector2) -> void:
 ## junctions and who goes first there: no lanes to drive in.
 func controlled(choices: Array, origin_km: Vector2):
 	var result = get_script().new()
-	for field in ["node_points", "node_out", "node_in", "way_from", "way_to", "way_class", "way_length", "way_speed", "way_tracks", "way_source", "sources", "node_automatic", "node_arms", "node_control", "node_main", "node_chosen", "node_offset", "way_control", "way_phase"]:
+	for field in ["node_points", "node_out", "node_in", "way_from", "way_to", "way_class", "way_length", "way_speed", "way_tracks", "way_jogs", "way_source", "sources", "node_automatic", "node_arms", "node_control", "node_main", "node_chosen", "node_offset", "way_control", "way_phase"]:
 		result.set(field, get(field))
 	result.apply_choices(choices, origin_km)
 	return result
@@ -504,7 +509,7 @@ func _node(point: Vector2, lookup: Dictionary) -> int:
 	return node_points.size() - 1
 
 
-func _add_street(street: Dictionary, line: PackedVector2Array, part: int, lookup: Dictionary) -> void:
+func _add_street(street: Dictionary, line: PackedVector2Array, part: int, lookup: Dictionary, from_m: float = 0.0) -> void:
 	var length: float = _length(line)
 	var a: int = _node(line[0], lookup)
 	var b: int = _node(line[-1], lookup)
@@ -523,6 +528,13 @@ func _add_street(street: Dictionary, line: PackedVector2Array, part: int, lookup
 		var path: PackedVector2Array = line.duplicate()
 		if direction == 1:
 			path.reverse()
+		var jogs: Array = []
+		for jog in street.get("jogs", []):
+			var station: float = float(jog[0]) - from_m
+			if int(jog[1]) != direction or station < -float(jog[2]) - float(jog[4]) or station > length + float(jog[2]) + float(jog[4]):
+				continue
+			jogs.append([station if direction == 0 else length - station, jog[2], jog[3], jog[4]])
+		way_jogs.append(jogs)
 		var tracks: Array = []
 		for lane in range(maxi(1, int(street.lanes))):
 			var track := Track.new()
@@ -540,7 +552,75 @@ func _lay_tracks(way: int) -> void:
 	var highway: bool = way_class[way] == Roads.HIGHWAY
 	for track in way_tracks[way]:
 		var offset: float = (1.5 if highway else 0.35) + (Section.HIGHWAY_LANE_M if highway else Section.LANE_M) * (track.lane + 0.5)
-		track.set_points(_offset(_cut(track.points, start, finish), offset))
+		var line: PackedVector2Array = _cut(track.points, start, finish)
+		if track.lane > 0 and not way_jogs[way].is_empty():
+			track.set_points(_jogged(line, offset, way_jogs[way], start))
+		else:
+			track.set_points(_offset(line, offset))
+
+
+## Where the islands of `jogs` (StopSites.lane_jogs) lie on a street's path
+## (km): [station (m), 0 if their vehicles travel along the path else 1,
+## half length, shift, taper].
+static func _jogs_on(path: PackedVector2Array, jogs: Array) -> Array:
+	var result: Array = []
+	for jog in jogs:
+		var point: Vector2 = jog[0]
+		var along := 0.0
+		for index in range(1, path.size()):
+			var a: Vector2 = path[index - 1]
+			var b: Vector2 = path[index]
+			var length: float = a.distance_to(b)
+			var closest: Vector2 = Geometry2D.get_closest_point_to_segment(point, a, b)
+			if length > 0.0 and point.distance_to(closest) < StopSites.LINK_REACH_KM:
+				var direction: int = 0 if (b - a).dot(jog[1]) >= 0.0 else 1
+				result.append([(along + a.distance_to(closest)) * 1000.0, direction, jog[2], jog[3], jog[4]])
+				break
+			along += length
+	return result
+
+
+## A lane `offset` to the right of `line`, swung out further by the jogs
+## ([station, half, shift, taper], stations less `start`): eased over each
+## taper, points added along it so the swing is smooth.
+static func _jogged(line: PackedVector2Array, offset: float, jogs: Array, start: float) -> PackedVector2Array:
+	var marks: Array = []
+	for jog in jogs:
+		var middle: float = float(jog[0]) - start
+		var half: float = jog[1]
+		var taper: float = jog[3]
+		for side in [-1.0, 1.0]:
+			var step := 0.0
+			while step <= taper:
+				marks.append(middle + side * (half + step))
+				step += 2.5
+	marks.sort()
+	var points := PackedVector2Array()
+	var stations := PackedFloat32Array()
+	var along := 0.0
+	var mark := 0
+	for index in range(line.size()):
+		if index > 0:
+			var a: Vector2 = line[index - 1]
+			var length: float = a.distance_to(line[index])
+			while mark < marks.size() and marks[mark] < along + length:
+				if marks[mark] > along and length > 0.0 and marks[mark] - stations[-1] > 0.01:
+					points.append(a.lerp(line[index], (marks[mark] - along) / length))
+					stations.append(marks[mark])
+				mark += 1
+			along += length
+		while index == 0 and mark < marks.size() and marks[mark] <= 0.0:
+			mark += 1
+		points.append(line[index])
+		stations.append(along)
+	var offsets := PackedFloat32Array()
+	for station in stations:
+		var extra := 0.0
+		for jog in jogs:
+			var away: float = absf(station - (float(jog[0]) - start)) - float(jog[1])
+			extra += float(jog[2]) * (1.0 if away <= 0.0 else smoothstep(float(jog[3]), 0.0, away))
+		offsets.append(offset + extra)
+	return _offset(points, offset, offsets)
 
 
 ## How far from the junction a way's lanes end: clear of the streets across it.
@@ -650,8 +730,9 @@ static func _cut(line: PackedVector2Array, start: float, finish: float) -> Packe
 	return result
 
 
-## A line moved to the right of travel, corners mitred.
-static func _offset(line: PackedVector2Array, offset: float) -> PackedVector2Array:
+## A line moved to the right of travel, corners mitred; `offsets`, if
+## given, per point.
+static func _offset(line: PackedVector2Array, offset: float, offsets: PackedFloat32Array = PackedFloat32Array()) -> PackedVector2Array:
 	var result := PackedVector2Array()
 	for index in range(line.size()):
 		var before: Vector2 = (line[index] - line[index - 1]).normalized() if index > 0 else Vector2.ZERO
@@ -661,7 +742,7 @@ static func _offset(line: PackedVector2Array, offset: float) -> PackedVector2Arr
 		var along: Vector2 = (before + after).normalized()
 		if along == Vector2.ZERO:
 			along = before
-		var reach: float = offset / maxf(0.5, along.dot(before))
+		var reach: float = (offsets[index] if not offsets.is_empty() else offset) / maxf(0.5, along.dot(before))
 		result.append(line[index] + Vector2(-along.y, along.x) * reach)
 	return result
 

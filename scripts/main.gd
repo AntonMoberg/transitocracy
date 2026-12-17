@@ -285,7 +285,7 @@ func _exit_tree() -> void:
 func _process(delta: float) -> void:
 	var process_started: int = Time.get_ticks_usec()
 	_poll_generation()
-	_turn_map_with_keys(delta)
+	_map_keys(delta)
 	_poll_road_rebuild()
 	_pump_road_draws()
 	_poll_development_job()
@@ -516,10 +516,11 @@ func _build_interface() -> void:
 	transit_tool = TransitTool.new()
 	transit_tool.host = self
 	hud.slots.Transit.add_child(transit_tool)
+	hud.add_side_panel("Transit").add_child(transit_tool.info)
 	map_view.transit_point_added.connect(transit_tool.add_point)
 	map_view.transit_hovered.connect(transit_tool.hover)
-	city_view.point_clicked.connect(_on_city_view_clicked)
-	city_view.point_hovered.connect(_on_city_view_hovered)
+	# Drawing or editing a line, its stops and stretches are dragged.
+	map_view.grab_target = transit_tool
 	view_toggle = Button.new()
 	view_toggle.toggle_mode = true
 	view_toggle.focus_mode = Control.FOCUS_NONE
@@ -888,8 +889,6 @@ func _build_hud_map_controls() -> void:
 
 
 func _on_hud_section(value: String) -> void:
-	if value in ["Roads", "Zoning"] and city_tilted:
-		set_3d_view(false)
 	if value != "Transit" and transit_tool.drawing:
 		transit_tool.cancel()
 	_on_map_mode_selected(2 if value=="Zoning" else 0)
@@ -3573,8 +3572,6 @@ func _on_transit_changed() -> void:
 
 ## Kilometres per screen pixel in the view showing, for picking stops by click.
 func transit_pick_km() -> float:
-	if city_view != null and city_tilted:
-		return city_view.view_width_km() / maxf(1.0, city_view.size.x)
 	return 1.0 / maxf(0.001, map_view._map_scale() * map_view.zoom)
 
 
@@ -3816,27 +3813,11 @@ func set_3d_view(on: bool) -> void:
 	if on == city_tilted:
 		return
 	city_tilted = on
-	if on:
-		if hud.section in ["Roads", "Zoning"] and not junction_tool.visible:
-			hud.select_section("")
-		var center: Vector2 = map_view._screen_to_world(map_view.size * 0.5)
-		var width_km: float = map_view.size.x / maxf(0.001, map_view._map_scale() * map_view.zoom)
-		city_view.yaw = map_view.map_rotation
-		city_view.set_top_down(false)
-		city_view.show_city(region.city_jurisdiction_ids.find(levels.area_id), center, width_km)
-		map_view.visible = false
-		view_toggle.text = "Top view"
-	else:
-		var center: Vector2 = city_view.view_center_km()
-		var width_km: float = city_view.view_width_km()
-		map_view.visible = true
-		view_toggle.text = "3D view"
-		map_view.set_map_rotation(city_view.yaw)
-		if width_km > 0.0:
-			var wanted: float = map_view.size.x / maxf(0.001, width_km * map_view._map_scale())
-			map_view._set_camera(center, clampf(wanted, map_view.zoom_min, map_view.zoom_max))
-			map_view.refresh_static()
-		city_view.set_top_down(true)
+	# One camera: the same place, scale and heading, tilted or from above.
+	city_view.set_top_down(not on)
+	map_view._sync_view()
+	map_view.refresh_static()
+	view_toggle.text = "Top view" if on else "3D view"
 	hover_card.hide()
 	hover_card_area_id = -1
 
@@ -3849,6 +3830,7 @@ func _sync_city_renderer(bounds: Rect2) -> void:
 		if city_tilted:
 			set_3d_view(false)
 		city_view.hide_view()
+		map_view.camera_3d = null
 		map_view.set_world_hidden(false)
 		return
 	var city_id: int = region.city_jurisdiction_ids.find(levels.area_id)
@@ -3856,59 +3838,34 @@ func _sync_city_renderer(bounds: Rect2) -> void:
 		city_view.set_top_down(not city_tilted)
 		city_view.show_city(city_id, bounds.get_center(), maxf(bounds.size.x, bounds.size.y))
 	city_view.set_top_down(not city_tilted)
+	map_view.camera_3d = city_view
 	map_view.set_world_hidden(true)
 
 
-func _on_city_view_clicked(world: Vector2, double_click: bool) -> void:
-	if region == null:
-		return
-	if transit_tool.drawing:
-		if double_click:
-			transit_tool.build()
-		else:
-			transit_tool.add_point(world)
-		return
-	if junction_tool.visible:
-		junction_tool.click(world)
-		return
-	if map_view._drawing_roads():
-		_on_road_draw_clicked(world, _city_view_tolerance_km(world))
-		return
-	var area_id: int = levels.area_at(world)
-	if double_click:
-		_on_area_activated(area_id)
-	elif area_id >= 0:
-		_on_jurisdiction_selected(area_id)
-
-
-func _on_city_view_hovered(world: Vector2, screen_position: Vector2) -> void:
-	if region == null:
-		return
-	if transit_tool.drawing:
-		transit_tool.hover(world)
-		return
-	if junction_tool.visible:
-		junction_tool.hover(world)
-		return
-	if map_view._drawing_roads():
-		road_draw.hover(region, world, _city_view_tolerance_km(world))
-		return
-	_on_area_hovered(levels.area_at(world), screen_position)
-
-
-## The road tool's snapping reach in the tilted view: 14 px on the ground.
-func _city_view_tolerance_km(world: Vector2) -> float:
-	var screen: Vector2 = city_view.screen_of(world)
-	return maxf(0.005, city_view.world_at(screen + Vector2(14, 0)).distance_to(world))
-
-
-## Q/E turn the 2D map and Home faces north again (the 3D view handles its own).
-func _turn_map_with_keys(delta: float) -> void:
-	if region == null or not map_view.visible or main_menu.visible:
-		return
+## The 2D map's keys, as in the 3D view (which handles its own): WASD or the
+## arrows move it, Q/E turn it and Home faces north again.
+func _map_keys(delta: float) -> void:
+	if region == null or not map_view.visible or main_menu.visible or map_view.camera_3d != null:
+		return # (at City level the 3D view's camera takes the keys itself)
 	var focus: Control = get_viewport().gui_get_focus_owner()
 	if focus is LineEdit or focus is TextEdit or focus is SpinBox:
 		return
+	if Input.is_key_pressed(KEY_CTRL) or Input.is_key_pressed(KEY_META):
+		return # Ctrl+S saves
+	var step := Vector2.ZERO
+	if Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP):
+		step.y -= 1.0
+	if Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN):
+		step.y += 1.0
+	if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT):
+		step.x -= 1.0
+	if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT):
+		step.x += 1.0
+	if step != Vector2.ZERO:
+		# About as fast as the 3D view: most of a screen's height a second.
+		map_view.pan -= step.normalized() * map_view.size.y * 0.9 * delta
+		map_view._sync_view()
+		map_view.refresh_dynamic()
 	var turn := 0.0
 	if Input.is_key_pressed(KEY_Q):
 		turn += 1.0
