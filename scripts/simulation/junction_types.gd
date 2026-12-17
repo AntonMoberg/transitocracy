@@ -37,7 +37,17 @@ const DESCRIPTION := {
 	SIGNALS: "Traffic lights share the junction between the roads.",
 	INTERCHANGE: "Grade-separated ramps.",
 }
-const RANK := {Roads.LOCAL: 0, Roads.COLLECTOR: 1, Roads.ARTERIAL: 2, Roads.HIGHWAY: 3}
+## A right of way's end joining a street ranks below the street; where it
+## crosses one (two of its arms) it goes first (rank_of).
+const RANK := {Roads.LOCAL: 0, Roads.COLLECTOR: 1, Roads.ARTERIAL: 2, Roads.HIGHWAY: 3, Roads.TRANSITWAY: -1}
+const CROSSING_RANK := 4
+
+
+## A street's rank at a junction where `classes` meet.
+static func rank_of(road_class: String, classes: Array) -> int:
+	if road_class == Roads.TRANSITWAY and classes.count(Roads.TRANSITWAY) >= 2:
+		return CROSSING_RANK
+	return int(RANK.get(road_class, 0))
 ## How busy the surroundings of a junction are, by the fabric (UrbanFabric) of
 ## the blocks at it: the centre, streets of flats and row houses, or suburbs.
 enum {QUIET, BUILT_UP, CENTRE}
@@ -124,6 +134,14 @@ static func space_lights(wanted: Array) -> Array[bool]:
 
 ## The control where streets of these classes meet (lights: before spacing).
 static func control(classes: Array, level: int) -> String:
+	var ways: int = classes.count(Roads.TRANSITWAY)
+	if ways >= 2 and classes.size() > ways:
+		# A right of way across a street: lights where it crosses a main road
+		# or another right of way, else the street stops for it.
+		return SIGNALS if classes.has(Roads.ARTERIAL) or ways >= 3 else STOP
+	if ways > 0:
+		# Its end joining a street: it waits as a side street would.
+		classes = classes.map(func(one: String) -> String: return Roads.LOCAL if one == Roads.TRANSITWAY else one)
 	var busy: bool = level == CENTRE
 	var arms: int = classes.size()
 	if arms < 3 or classes.has(Roads.HIGHWAY):

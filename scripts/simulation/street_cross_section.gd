@@ -12,7 +12,7 @@ const HIGHWAY_LANE_M := 3.6
 
 
 static func parking(road_class:String, lanes:int=1) -> float:
-	if road_class=="Highway": return 0.0
+	if road_class=="Highway" or road_class=="Transitway": return 0.0
 	if road_class!="Arterial" and lanes>=2: return 0.0 # the parking lane became a travel lane
 	return PARKING_M
 
@@ -31,6 +31,7 @@ static func max_lanes(road_class:String) -> int:
 	match road_class:
 		"Highway": return 5
 		"Arterial": return 3
+		"Transitway": return 1
 	return 2
 
 
@@ -43,7 +44,7 @@ static func widening(road_class:String, lanes:int=1) -> float:
 
 ## The paved walk, behind the verge.
 static func sidewalk(road_class:String) -> float:
-	return 0.0 if road_class=="Highway" else 1.5
+	return 0.0 if road_class=="Highway" or road_class=="Transitway" else 1.5
 
 
 ## The land in front of the lots along a street kept for its widening, each

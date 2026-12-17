@@ -2323,6 +2323,15 @@ func _on_road_build_pressed() -> void:
 	_start_region_edit({"kind":"road","preview":pending_road_preview.duplicate(true),"day_key":_current_day_key()})
 
 
+## A change to the region's land from another tool (a right of way): run on
+## the region-edit worker as a road is, undone the same way.
+func edit_region(request: Dictionary) -> void:
+	if _region_snapshot_busy() or road_rebuild_thread != null:
+		deferred_region_edits.append(func() -> void: edit_region(request))
+		return
+	_start_region_edit(request)
+
+
 func _start_region_edit(request:Dictionary) -> void:
 	var worker:=Thread.new()
 	var task:=Callable(RoadRebuild,"edit").bind(region,traffic_state,calendar_clock.unix_seconds,flow_profile,request)
@@ -2442,6 +2451,8 @@ func _poll_road_rebuild() -> void:
 		road_draw.finish_sent()
 		var failures: Array = result.get("edit_outcome",{}).get("failures",[])
 		road_draw_notice = "" if failures.is_empty() else "%d segment%s not built: %s" % [failures.size(), "s" if failures.size() != 1 else "", failures[0].reason]
+	if String(result.get("edit_kind","")).begins_with("transitway") and result.get("edit_failed",false):
+		transit_tool.way_edited(result)
 	if result.get("edit_failed",false):
 		_update_road_status()
 		road_status_label.text=result.reason
@@ -2486,8 +2497,11 @@ func _poll_road_rebuild() -> void:
 	if edit_kind == "place_district":
 		_update_district_ghost()
 		district_status.text = "District placed. Its streets open as the town grows."
-	if edit_kind in ["road", "road_segments", "parks", "join_city", "place_district", "fill_gap"]:
+	if edit_kind in ["road", "road_segments", "parks", "join_city", "place_district", "fill_gap", "transitway", "transitway_remove"]:
 		undo_stack.push_region(_edit_label(result), old_data["region"], traffic_state.day_key)
+	if edit_kind.begins_with("transitway"):
+		_on_transit_changed()
+		transit_tool.way_edited(result)
 	if levels.area_id >= region.jurisdictions.size() or not levels.can_enter(levels.area_id) and levels.area_id != levels.home_area():
 		levels.reset()
 	_refresh_navigation()
@@ -3428,6 +3442,10 @@ func _edit_label(result: Dictionary) -> String:
 			if outcome.has("project"):
 				return "Fund %s" % str(outcome.project.kind).to_lower()
 			return "Road change"
+		"transitway":
+			return "Build %s" % ("tramway" if String(outcome.get("way", {}).get("mode", "")) == "Tram" else "busway")
+		"transitway_remove":
+			return "Remove right of way"
 		"place_district":
 			return "Place district"
 		"fill_gap":

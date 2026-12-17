@@ -5,6 +5,9 @@ extends SceneTree
 const UiFixture = preload("res://tests/ui_fixture.gd")
 const TransitLineSmoke = preload("res://tests/transit_line_smoke.gd")
 const TransitNetwork = preload("res://scripts/simulation/transit_network.gd")
+const WaysSmoke = preload("res://tests/transitways_smoke.gd")
+const Ways = preload("res://scripts/simulation/transitways.gd")
+const Streets = preload("res://scripts/simulation/transit_streets.gd")
 var failures := 0
 var game
 
@@ -206,6 +209,56 @@ func _run() -> void:
 		_check(TransitNetwork.find_stop(region, int(lone.id)).is_empty(), "a stop no line uses is removed")
 	_press_key(KEY_ESCAPE)
 	_check(not tool.drawing and not tool.remove_button.button_pressed, "Escape stops removing")
+
+	# Right of way: click a street, bend it off the streets, click a street;
+	# Enter builds it on the region-edit worker, as roads are; Undo takes it
+	# away; the Remove tool removes it.
+	var ends: Array = WaysSmoke.shortcut(main.region, city_id)
+	_check(not ends.is_empty(), "the town has a short cut for a right of way")
+	if not ends.is_empty():
+		tool._choose_mode(TransitNetwork.TRAM)
+		tool.way_button.button_pressed = true
+		_check(tool.drawing and tool.task == tool.WAY, "the Right of way tile starts drawing one")
+		var bend: Vector2 = (Vector2(ends[0]) + Vector2(ends[1])) * 0.5
+		main.map_view.transit_point_added.emit(Vector2(ends[0]) + Vector2(0.002, 0.0).rotated((Vector2(ends[1]) - Vector2(ends[0])).angle() + PI * 0.5))
+		_check(tool.way_clicks.size() == 1 and Vector2(tool.way_clicks[0]).distance_to(ends[0]) < 0.003, "a click on a street starts it there, on the street's middle")
+		main.map_view.transit_hovered.emit(bend)
+		_check(main.map_view.transit_ghost_path.size() >= 2, "the way so far runs on to the pointer")
+		main.map_view.transit_point_added.emit(bend)
+		_check(tool.way_clicks.size() == 2 and not tool.way_done or Streets.snap(Streets.graph(main.region, city_id), bend, tool.WAY_JOIN_KM).size() > 0, "a click off the streets bends it")
+		if not tool.way_done:
+			main.map_view.transit_point_added.emit(ends[1])
+		_check(tool.way_done and tool.way_plan.get("ok", false) and tool.build_button.visible, "a click on a street ends it, and it is priced (%s)" % tool.plan_error)
+		_check("Cost $" in tool.preview_label.text, "the panel says what it costs")
+		var ways_before: int = main.region.transitways.size()
+		main.region.jurisdictions[city_area].treasury = 1.0e9
+		_press_key(KEY_ENTER)
+		var deadline: int = Time.get_ticks_msec() + 120000
+		while main.region.transitways.size() == ways_before and Time.get_ticks_msec() < deadline:
+			await process_frame
+		await _settle()
+		_check(main.region.transitways.size() == ways_before + 1, "Enter builds it (%s)" % tool.plan_error)
+		_check(tool.way_clicks.is_empty() and not tool.way_sent and "Built:" in tool.hint_label.text, "the tool is ready for the next, saying what was built (%s)" % tool.hint_label.text)
+		await _capture(main, "transit_right_of_way")
+		main._undo()
+		deadline = Time.get_ticks_msec() + 120000
+		while main.region.transitways.size() != ways_before and Time.get_ticks_msec() < deadline:
+			await process_frame
+		_check(main.region.transitways.size() == ways_before, "Undo takes it away again")
+		# Built again, then removed with the Remove tool.
+		main.region.jurisdictions[city_area].treasury = 1.0e9
+		main.edit_region({"kind": "transitway", "mode": TransitNetwork.TRAM, "points": Ways.path_for(TransitNetwork.TRAM, ends), "city_id": city_id, "day_key": main._current_day_key()})
+		deadline = Time.get_ticks_msec() + 120000
+		while main.region.transitways.size() == ways_before and Time.get_ticks_msec() < deadline:
+			await process_frame
+		await _settle()
+		tool.start_removing()
+		main.map_view.transit_point_added.emit(Ways._point_at(main.region.transitways[-1].points, Ways.length_km(main.region.transitways[-1].points) * 0.5))
+		deadline = Time.get_ticks_msec() + 120000
+		while main.region.transitways.size() != ways_before and Time.get_ticks_msec() < deadline:
+			await process_frame
+		_check(main.region.transitways.size() == ways_before, "the Remove tool removes a right of way no line uses (%s)" % tool.plan_error)
+		tool.cancel()
 	if failures == 0:
 		print("Transit UI smoke checks passed.")
 	quit(1 if failures > 0 else 0)

@@ -15,6 +15,7 @@ const Section = preload("res://scripts/simulation/street_cross_section.gd")
 const RoadGraph = preload("res://scripts/simulation/road_graph.gd")
 const Junctions = preload("res://scripts/simulation/junction_types.gd")
 const StopSites = preload("res://scripts/simulation/stop_sites.gd")
+const Transitways = preload("res://scripts/simulation/transitways.gd")
 
 const MERGE_M := 2.5 # street ends this close are one junction
 const TEE_M := 2.0 # an end this close to another street's line joins it there
@@ -140,6 +141,14 @@ static func collect(region, city_id: int, reach: Rect2) -> Array:
 			var ends: Vector2 = layout.edges[edge_id]
 			var path: PackedVector2Array = layout.edge_paths.get(edge_id, PackedVector2Array([layout.nodes[int(ends.x)], layout.nodes[int(ends.y)]]))
 			result.append({"key": "l%d:%d" % [neighborhood_id, edge_id], "path": path, "class": Roads.LOCAL, "lanes": 1, "speed": RoadGraph.free_speed_kmh(Roads.LOCAL) / 3.6, "source": [1, neighborhood_id, edge_id], "stations": PackedFloat32Array(), "separated": layout.grade_separated_edges.has(edge_id)})
+	# Buses' and trams' rights of way, cut where streets cross them: ways no
+	# car is sent down (they carry no traffic: source [2, its id]).
+	var count := 0
+	for piece in Transitways.pieces(region, city_id):
+		if not reach.intersects(_bounds(piece.path)):
+			continue
+		result.append({"key": "t%d:%d" % [piece.id, count], "path": piece.path, "class": Roads.TRANSITWAY, "lanes": 1, "speed": float(Transitways.SPEED_KMH[piece.mode]) / 3.6, "source": [2, piece.id], "stations": PackedFloat32Array(), "separated": false})
+		count += 1
 	return result
 
 
@@ -334,7 +343,8 @@ func _control_node(node: int, control: String, arms: Array, wanted: Vector2 = Ve
 	var best := -INF
 	for a in range(arms.size()):
 		for b in range(a + 1, arms.size()):
-			var ranks: int = Junctions.RANK[arms[a].class] + Junctions.RANK[arms[b].class]
+			var classes: Array = arms.map(func(arm: Dictionary) -> String: return arm.class)
+			var ranks: int = Junctions.rank_of(arms[a].class, classes) + Junctions.rank_of(arms[b].class, classes)
 			var score: float = ranks * 4.0 - arms[a].direction.dot(arms[b].direction) * 3.0 + minf(1.0, (arms[a].length + arms[b].length) / 500.0)
 			if wanted != Vector2.ZERO:
 				score = absf(arms[a].direction.dot(wanted)) + absf(arms[b].direction.dot(wanted)) - arms[a].direction.dot(arms[b].direction)

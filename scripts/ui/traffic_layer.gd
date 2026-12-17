@@ -24,6 +24,7 @@ extends MultiMeshInstance3D
 ## the simulated rate, so cars stand in line; a queue longer than its street
 ## carries on into the streets that feed it.
 
+const Roads = preload("res://scripts/simulation/road_link_data.gd")
 const Lanes = preload("res://scripts/simulation/traffic_lanes.gd")
 const LocalTraffic = preload("res://scripts/simulation/local_street_traffic.gd")
 const Junctions = preload("res://scripts/simulation/junction_types.gd")
@@ -371,7 +372,7 @@ func _read_street(way: int) -> void:
 			sample = road_sample.call(index, region.road_links[index])
 			if not is_finite(sample.x):
 				sample = Vector4.ZERO
-	else:
+	elif source[0] == 1:
 		var record: Dictionary = local_districts.get(source[1], {})
 		if not record.is_empty() and int(source[2]) < record.queues.size():
 			var rate: Vector2 = LocalTraffic.edge_rate(record, source[2])
@@ -1118,7 +1119,7 @@ func _route_to(target: int) -> PackedInt32Array:
 				step = came[step]
 			return route
 		for before in lanes.node_in[lanes.way_from[way]]:
-			if came.has(before) or before / 2 == way / 2 or lanes.way_tracks[before].is_empty():
+			if came.has(before) or before / 2 == way / 2 or lanes.way_tracks[before].is_empty() or lanes.way_class[before] == Roads.TRANSITWAY:
 				continue
 			came[before] = way
 			queue.append(before)

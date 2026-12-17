@@ -28,6 +28,7 @@ const StreetDetail = preload("res://scripts/ui/street_detail_geometry.gd")
 const TransitNetwork = preload("res://scripts/simulation/transit_network.gd")
 const LocalTraffic = preload("res://scripts/simulation/local_street_traffic.gd")
 const TransitStreets = preload("res://scripts/simulation/transit_streets.gd")
+const Transitways = preload("res://scripts/simulation/transitways.gd")
 const StopSites = preload("res://scripts/simulation/stop_sites.gd")
 const TrafficLayer = preload("res://scripts/ui/traffic_layer.gd")
 const ParkedCars = preload("res://scripts/ui/parked_cars.gd")
@@ -147,6 +148,11 @@ const PLATFORM_COLOR = Color("c9ccc6")
 const DIMMED_LINE = Color("d5dadc")
 const TACTILE_COLOR = Color("e8d36a")
 const TRACK_BED = Color("8f979e")
+## Rights of way (Transitways): a tramway's grassed bed, a busway's red paving.
+const TRAMWAY_GRASS = Color("8fae73")
+const BUSWAY_PAVING = Color("b5655a")
+## Rails laid in the road this far (km) either side of a crossing's middle.
+const CROSSING_RAILS_KM = 0.013
 const RAIL_COLOR = Color("4a5055")
 const INFO_ALPHA = 0.4
 const PILLAR_SPACING_M = 60.0
@@ -964,6 +970,11 @@ func _build_transit(region) -> Node3D:
 			_add_line(node, line, color, 1.2, drafting)
 		if line.mode == TransitNetwork.TRAM:
 			_add_rails(node, line)
+	var ways := Batch.new()
+	for way in region.transitways:
+		if int(way.city_id) == city_id:
+			_add_transitway(ways, way)
+	_add_mesh(node, ways, "roads")
 	var stops := Batch.new()
 	for stop in region.transit_stops:
 		if int(stop.city_id) == city_id and stop.mode == TransitNetwork.METRO:
@@ -976,6 +987,33 @@ func _build_transit(region) -> Node3D:
 			_add_site(stops, site, colors.get(int(site.stop_id), STOP_GREY))
 	_add_mesh(node, stops, "buildings", true)
 	return node
+
+
+## A bus or tram right of way: its bed between low kerbs, under the streets
+## it crosses; a tramway grassed with its double track on it, a busway paved
+## red with a line between its lanes.
+func _add_transitway(batch: Batch, way: Dictionary) -> void:
+	var points: PackedVector2Array = way.points
+	var tram: bool = String(way.mode) == TransitNetwork.TRAM
+	var width: float = Section.carriageway(Roads.TRANSITWAY)
+	_ribbon(batch, points, width + 2.0 * Section.verge(Roads.TRANSITWAY), 0.06, TRAMWAY_GRASS.darkened(0.08) if tram else SIDEWALK_COLOR, PackedFloat32Array(), false)
+	_ribbon(batch, points, width, 0.08, TRAMWAY_GRASS if tram else BUSWAY_PAVING, PackedFloat32Array(), false)
+	if tram:
+		for track in [-1.75, 1.75]:
+			_ribbon(batch, _offset_path(points, track), 2.6, 0.09, TRACK_BED, PackedFloat32Array(), false)
+			for rail in [-0.72, 0.72]:
+				_ribbon(batch, _offset_path(points, track + rail), 0.16, 0.1, RAIL_COLOR, PackedFloat32Array(), false)
+		# Across the streets it crosses at grade the rails lie in the road.
+		var region = host.region if host != null else null
+		if region != null:
+			var total: float = Transitways.length_km(points)
+			for station in Transitways.crossings(points, Transitways.street_paths(region, int(way.city_id))):
+				var across: PackedVector2Array = Transitways.slice(points, maxf(0.0, station - CROSSING_RAILS_KM), minf(total, station + CROSSING_RAILS_KM))
+				for track in [-1.75, 1.75]:
+					for rail in [-0.72, 0.72]:
+						_ribbon(batch, _offset_path(across, track + rail), 0.16, 0.2, RAIL_COLOR, PackedFloat32Array(), false)
+	else:
+		_ribbon(batch, points, 0.15, 0.085, StreetDetail.PAINT_COLOR, PackedFloat32Array(), false)
 
 
 ## `ticks_close`: up close too, bar its stops (they are street furniture
@@ -1191,6 +1229,12 @@ func _add_site(batch: Batch, site: Dictionary, color: Color) -> void:
 			while stripe < kerb - 0.3:
 				_ribbon(batch, PackedVector2Array([StopSites.at(site, -half + 0.5, stripe), StopSites.at(site, -half + 3.5, stripe)]), 0.5, 0.145, StreetDetail.PAINT_COLOR, PackedFloat32Array(), false)
 				stripe += 1.0
+		StopSites.SIDE:
+			# On a right of way: a platform beside the lane, on its own land.
+			var edge: float = site.edge_m
+			_prism(batch, StopSites.platform(site), 0.3, PLATFORM_COLOR, 0.06)
+			_ribbon(batch, PackedVector2Array([StopSites.at(site, -half, edge + 0.35), StopSites.at(site, half, edge + 0.35)]), 0.5, 0.31, TACTILE_COLOR, PackedFloat32Array(), false)
+			_shelter(batch, StopSites.at(site, 0.0, edge + StopSites.SIDE_M - 0.9), along, right, color, 0.3)
 		StopSites.STREET:
 			# A drive is in the way of a bulb: the parking lane is cleared
 			# along the stop, its kerb red and a box painted where riders

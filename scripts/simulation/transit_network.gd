@@ -195,8 +195,9 @@ static func ghost_leg(region, mode: String, from_point: Vector2, to_point: Vecto
 	return rounded_path(piece.points, mode)
 
 
-static func _street_kind(_mode: String) -> String:
-	return Streets.ALL # buses and trams alike run on any street
+static func _street_kind(mode: String) -> String:
+	# Any street, and the rights of way of the mode.
+	return mode if mode == BUS or mode == TRAM else Streets.ALL
 
 
 ## Where a stop placed at this point would go: {point, city_id} or {}.
@@ -602,6 +603,10 @@ static func new_track_km(region, path: PackedVector2Array, loop: bool = false, i
 	for line in region.transit_lines:
 		if line.mode == TRAM and int(line.id) != ignore_line_id:
 			tracks.append(line.path_points)
+	# A tramway is built with its track.
+	for way in region.transitways:
+		if String(way.mode) == TRAM:
+			tracks.append(way.points)
 	var points: PackedVector2Array = path
 	if loop and path.size() > 1:
 		points = path.duplicate()
