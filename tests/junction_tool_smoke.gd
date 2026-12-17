@@ -23,7 +23,7 @@ func _run() -> void:
 	var region = main.region
 	main._navigate_to(region.city_jurisdiction_ids[region.start_city_id])
 	main._on_hud_section("Roads")
-	main._choose_hud_tool(8)
+	main._choose_hud_tool(5)
 	var tool = main.junction_tool
 	var view = main.city_view
 	_check(tool.visible and not main.road_build_button.visible, "the tool shows its choices instead of Build")
@@ -97,7 +97,7 @@ func _run() -> void:
 	_check(not tool.selected_km.is_finite() and tool.visible, "Esc first lets go of the junction")
 	main.set_3d_view(true)
 	_check(tool.visible and main.hud.section == "Roads", "the tool carries over to the 3D view")
-	main._on_road_tool_selected(2)
+	main._on_road_tool_selected(1)
 	_check(not tool.visible, "another tool puts it away")
 	print("Signs & lights tool: %s" % ("PASS" if failures == 0 else "%d FAILED" % failures))
 	quit(failures)

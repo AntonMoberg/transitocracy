@@ -198,7 +198,7 @@ static func travelway(street: String, lanes: int = 1) -> float:
 	return of(street, lanes).travelway
 
 
-## Most lanes each way a road may be widened to (RoadPlanner.widen_preview).
+## Most lanes each way a road of this class may have.
 static func max_lanes(road_class: String) -> int:
 	match road_class:
 		"Highway": return 5

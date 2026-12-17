@@ -19,9 +19,13 @@ func _run() -> void:
 	main.dev_mode_enabled = true
 	main.region.dev_mode = true
 	main._on_map_mode_selected(0)
-	main._on_road_tool_selected(2)
-	if main.road_tool_selector.get_item_text(main.road_tool_selector.selected) != "Arterial" or not main.road_draw_selector.visible or main.road_build_button.visible:
-		errors.append("The arterial tool must show drawing modes and no Build button")
+	main._on_road_tool_selected(1)
+	if main.road_tool_selector.get_item_text(main.road_tool_selector.selected) != "Road" or not main.road_draw_selector.visible or main.road_build_button.visible or not main.section_tool.visible:
+		errors.append("The Road tool must show its design, drawing modes and no Build button")
+	# The Arterial preset draws an ordinary arterial.
+	main.section_tool.use_preset(preload("res://scripts/simulation/street_cross_section.gd").preset_id("Arterial", 2), "Arterial")
+	if main.road_draw.road_class != "Arterial" or main.road_draw.section != "":
+		errors.append("The Arterial preset must draw an arterial of its usual section: %s %s" % [main.road_draw.road_class, main.road_draw.section])
 	var origin_id: int = _edge_node(main.region)
 	if origin_id < 0:
 		return _finish(["No arterial junction to start from"])

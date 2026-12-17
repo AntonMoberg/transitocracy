@@ -18,7 +18,9 @@ func _run() -> void:
 	main.playing = false
 	var preview: Dictionary = {}
 	for link in main.region.road_links:
-		preview = RoadPlanner.widen_preview(main.region, link.id, main._current_day_key())
+		if link.road_class != "Collector":
+			continue
+		preview = RoadPlanner.link_preview(main.region, link.from_node_id, link.to_node_id, "Arterial", PackedVector2Array(), main._current_day_key())
 		if preview.get("ok", false) and int(preview["cost"]) > 0:
 			break
 	_check(preview.get("ok", false), "A road project must be available for the budget check.")

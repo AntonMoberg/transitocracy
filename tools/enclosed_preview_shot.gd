@@ -16,7 +16,8 @@ func _run() -> void:
 	var main = await Fixture.attach(self)
 	main.playing = false
 	main._on_map_mode_selected(0)
-	main._on_road_tool_selected(2)
+	main._on_road_tool_selected(1)
+	main.section_tool.use_preset(preload("res://scripts/simulation/street_cross_section.gd").preset_id("Arterial", 2), "Arterial")
 	var region = main.region
 	var town: Rect2 = InfillSmoke._built_bounds(region, region.start_city_id)
 	var frame := Rect2()

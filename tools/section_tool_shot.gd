@@ -24,7 +24,18 @@ func _run() -> void:
 			break
 	main._navigate_to(region.city_jurisdiction_ids[city_id])
 	main._on_hud_section("Roads")
-	main._choose_hud_tool(9)
+	# Roads › Road: designing a tram avenue, its tram track selected.
+	main._choose_hud_tool(1)
+	var designer = main.section_tool
+	designer.use_preset(designer.preset_list()[3][2], designer.preset_list()[3][1])
+	designer.selected = 1
+	designer._refresh()
+	for frame in range(30):
+		await process_frame
+	await RenderingServer.frame_post_draw
+	root.get_texture().get_image().save_png("user://road_tool.png")
+	print("saved road_tool (%s)" % designer.draft())
+	main._choose_hud_tool(6)
 	main._on_road_link_clicked(collector.id, collector.points[0])
 	var tool = main.section_tool
 	var kinds: Array = tool.strips.map(func(strip: Array) -> String: return strip[0])

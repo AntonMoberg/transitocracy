@@ -94,28 +94,6 @@ static func _single_preview(region, from_id: int, to_id: int, road_class: String
 	return {"ok": true, "kind": RoadProjectData.NEW_LINK, "from": from_id, "to": to_id, "end_position": end_position, "draw_mode": draw_mode, "road_class": road_class, "section": section, "lanes": lanes, "waypoints": waypoints.duplicate(), "points": points, "length_km": length, "construction_cost": construction_cost, "structure_cost": structure_cost, "terrain_impact": terrain_impact, "land_impact": land_impact, "crossings": crossings, "cost": cost, "days": days, "open_day_key": day_key + days, "owner_id": region.road_owner_for_points(points, road_class)}
 
 
-static func widen_preview(region, link_id: int, day_key: int) -> Dictionary:
-	if BuildPlan.reserved(region,link_id): return {"ok":false,"reason":"Finish construction on the shared road before widening it."}
-	var index: int = RoadGraph.link_index(region, link_id)
-	if index < 0:
-		return {"ok": false, "reason": "Select an open road."}
-	var link = region.road_links[index]
-	if link.managed_neighborhood_id >= 0:
-		return {"ok": false, "reason": "This street is managed by its neighborhood development plan."}
-	if link.section != "" and not link.section.begins_with("@"):
-		return {"ok": false, "reason": "This road has its own section: change its lanes with the Street section tool."}
-	var maximum: int = preload("res://scripts/simulation/street_cross_section.gd").max_lanes(link.road_class)
-	if link.lanes_per_direction >= maximum:
-		return {"ok": false, "reason": "This road is already at its lane limit."}
-	for project in region.road_projects:
-		if project.target_link_id == link_id and (project.kind == RoadProjectData.WIDEN or project.kind == RoadProjectData.INTERCHANGE_EXIT):
-			return {"ok": false, "reason": "A project is already under construction on this road."}
-	var cost := roundi(link.length_km * RoadLinkData.construction_cost(link.road_class))
-	var full_days := maxi(45, ceili(20.0 + 4.0 * link.length_km)) if link.road_class == RoadLinkData.HIGHWAY else maxi(14, ceili(7.0 + 2.0 * link.length_km))
-	var days := _construction_days(maxi(7, ceili(float(full_days) * 0.5)))
-	return {"ok": true, "kind": RoadProjectData.WIDEN, "target_link_id": link_id, "cost": cost, "days": days, "open_day_key": day_key + days, "lanes": link.lanes_per_direction + 1, "owner_id": link.owner_jurisdiction_id}
-
-
 static func demolish_preview(region, link_id: int) -> Dictionary:
 	if BuildPlan.reserved(region,link_id): return {"ok":false,"reason":"Finish construction on the shared road before demolishing it."}
 	var index: int = RoadGraph.link_index(region, link_id)
@@ -200,8 +178,6 @@ static func commit(region, preview: Dictionary, day_key: int) -> Dictionary:
 				var choices: Dictionary = {}
 				for crossing in preview.get("crossings", []): choices[crossing["key"]] = crossing["above"]
 				preview = link_preview(region, preview["from"], preview["to"], preview["road_class"], preview.get("waypoints", PackedVector2Array()), day_key, preview.get("draw_mode", RoadRouteBuilder.AUTO), preview.get("end_position", Vector2.ZERO), choices)
-		RoadProjectData.WIDEN:
-			preview = widen_preview(region, preview["target_link_id"], day_key)
 		RoadProjectData.INTERCHANGE_NODE:
 			preview = interchange_preview(region, preview["target_node_id"], -1, Vector2.ZERO, day_key)
 		RoadProjectData.INTERCHANGE_EXIT:
@@ -249,7 +225,7 @@ static func commit(region, preview: Dictionary, day_key: int) -> Dictionary:
 			project.terrain_spans.assign(preview["terrain_impact"]["spans"].duplicate(true))
 			project.terrain_surface_paths.assign(preview["terrain_impact"]["surface_paths"].duplicate(true))
 			project.redevelopment_impact.assign(preview["land_impact"]["neighborhoods"].duplicate(true))
-		RoadProjectData.WIDEN, RoadProjectData.INTERCHANGE_EXIT:
+		RoadProjectData.INTERCHANGE_EXIT:
 			project.target_link_id = preview["target_link_id"]
 			if project.kind == RoadProjectData.INTERCHANGE_EXIT:
 				project.position_km = preview["position_km"]

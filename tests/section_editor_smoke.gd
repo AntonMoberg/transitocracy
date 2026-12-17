@@ -95,7 +95,7 @@ func _run() -> void:
 	# The tool: select, edit, apply on the worker, undo.
 	main._navigate_to(region.city_jurisdiction_ids[city_id])
 	main._on_hud_section("Roads")
-	main._choose_hud_tool(9)
+	main._choose_hud_tool(6)
 	var tool = main.section_tool
 	_check(tool.visible and not main.road_build_button.visible, "the tool shows its editor instead of Build")
 	main._on_road_link_clicked(collector.id, collector.points[0])
@@ -111,11 +111,76 @@ func _run() -> void:
 	var live = main.region.road_links[RoadGraph.link_index(main.region, collector.id)]
 	_check(live.section == bus, "Apply builds it")
 	_check(tool.draft() == bus and tool.apply_button.disabled, "the editor shows the street as built")
+	await _road_tool(main, collector, bus)
 	main._undo()
 	await _rebuilt(main)
 	live = main.region.road_links[RoadGraph.link_index(main.region, collector.id)]
 	_check(live.section == "", "Undo takes it back")
 	_finish()
+
+
+## Roads › Road: the same editor designs the roads drawn. Presets, Copy
+## from road and dragging in the diagram all change what the draw tool draws.
+func _road_tool(main, collector, bus: String) -> void:
+	main._choose_hud_tool(1)
+	var tool = main.section_tool
+	await process_frame
+	_check(tool.visible and tool.mode == tool.DESIGN and main.road_draw_selector.visible, "the Road tool shows the design editor and drawing modes")
+	_check(main.road_draw.road_class == "Collector" and main.road_draw.section == "", "it starts as an ordinary collector")
+	tool.use_preset(Section.transitway(Section.TRAM), "Collector")
+	_check(main.road_draw.section == Section.transitway(Section.TRAM), "the Tramway preset draws a tramway")
+	tool.copy_button.button_pressed = true
+	_check(tool.copying and main.map_view.road_tool == tool.TITLE, "Copy from road lets clicks pick a street")
+	main._on_road_link_clicked(collector.id, collector.points[0])
+	_check(not tool.copying and Section.strips(main.road_draw.section) == Section.strips(bus) and Section.row_m(main.road_draw.section) >= Section.row_m(bus) and main.map_view.road_tool == tool.ROAD, "copying takes the road's section (%s)" % main.road_draw.section)
+	tool.role = "Arterial"
+	tool.use_preset(Section.transitway(Section.BUS), "Collector")
+	tool.role_selector.item_selected.emit(1)
+	_check(tool.design_problem() != "", "an arterial without a car lane is refused")
+	tool.use_preset(Section.preset_id("Collector", 1), "Collector")
+	# Drag the car lane's outer edge a metre out, and the right of way's handle.
+	var frame: Dictionary = tool._frame()
+	var car: int = tool.strips.map(func(strip: Array) -> String: return strip[0]).find(Section.CAR)
+	var edge_x: float = frame.middle + float(tool._spans()[car][1]) * frame.scale
+	var y: float = frame.top + frame.height * 0.5
+	tool._diagram_input(_press(Vector2(edge_x, y), true))
+	tool._diagram_input(_motion(Vector2(edge_x + frame.scale * 1.0, y)))
+	tool._diagram_input(_press(Vector2(edge_x + frame.scale * 1.0, y), false))
+	_check(absf(float(tool.strips[car][1]) - (Section.LANE_M + 1.0)) < 0.06 and tool.selected == car, "dragging a strip's edge resizes it (%.2f m)" % float(tool.strips[car][1]))
+	_check(main.road_draw.section != "" and Section.car_lanes(main.road_draw.section) == 1, "the wider lane is what gets drawn")
+	frame = tool._frame()
+	var row_x: float = frame.middle + tool.row_m * 0.5 * frame.scale
+	var wider: float = tool.row_m + 4.0
+	tool._diagram_input(_press(Vector2(row_x, 6.0), true))
+	tool._diagram_input(_motion(Vector2(frame.middle + wider * 0.5 * frame.scale, 6.0)))
+	tool._diagram_input(_press(Vector2(frame.middle + wider * 0.5 * frame.scale, 6.0), false))
+	_check(absf(tool.row_m - wider) <= 0.5, "dragging the handle widens the right of way (%.1f m)" % tool.row_m)
+	# Clicking a strip selects it; dragging it moves it.
+	frame = tool._frame()
+	var spans: Array = tool._spans()
+	var first_x: float = frame.middle + (float(spans[0][0]) + float(spans[0][1])) * 0.5 * frame.scale
+	var last_x: float = frame.middle + (float(spans[-1][0]) + float(spans[-1][1])) * 0.5 * frame.scale
+	var moved: Array = tool.strips[0]
+	tool._diagram_input(_press(Vector2(first_x, y), true))
+	tool._diagram_input(_motion(Vector2(last_x, y)))
+	tool._diagram_input(_press(Vector2(last_x, y), false))
+	_check(tool.strips[-1] == moved, "dragging a strip moves it")
+	main._choose_hud_tool(6)
+	await process_frame
+
+
+static func _press(at: Vector2, pressed: bool) -> InputEventMouseButton:
+	var event := InputEventMouseButton.new()
+	event.button_index = MOUSE_BUTTON_LEFT
+	event.pressed = pressed
+	event.position = at
+	return event
+
+
+static func _motion(at: Vector2) -> InputEventMouseMotion:
+	var event := InputEventMouseMotion.new()
+	event.position = at
+	return event
 
 
 func _rebuilt(main) -> void:
