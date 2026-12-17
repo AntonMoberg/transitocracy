@@ -30,14 +30,16 @@ const Streets = preload("res://scripts/simulation/transit_streets.gd")
 const BULB := "bulb"
 const ISLAND := "island"
 const KERB := "kerb"
-## Platform length, by mode (a tram is 30 m long, a bus 12 m).
-const PLATFORM_M := {"Bus": 15.0, "Tram": 32.0}
+## Platform length, by mode: as long as the vehicle (TransitFleet's
+## TRAM_LENGTH and BUS_LENGTH).
+const PLATFORM_M := {"Bus": 12.0, "Tram": 30.0}
 ## A bulb's ends slope from its edge back to the kerb over this length.
 const BULB_TAPER_M := 4.0
 ## An island's ends come to a point over this length.
 const NOSE_M := 3.0
-## The lanes beside an island swing out over this length, each end.
-const LANE_TAPER_M := 20.0
+## The lanes beside an island swing out over this length, each end (it may
+## start back across a junction: only the platform keeps clear of one).
+const LANE_TAPER_M := 15.0
 ## An island is as wide as a parking lane, so the lanes beside it swing
 ## into the parking lane and the kerb stays where it is.
 const ISLAND_M := Section.PARKING_M
@@ -270,15 +272,10 @@ static func reach_m(mode: String, road_class: String, lanes: int) -> float:
 
 
 ## How much of a street a stop of `mode` needs either side of it, clear of
-## a junction's mouth (km): its platform and its ends; an island also the
-## first half of the lanes' swing round it.
+## a junction's mouth (km): its platform and its ends. (An island's lanes
+## swing out round it over LANE_TAPER_M, which may start in the junction.)
 static func room_needed_km(mode: String, road_class: String, lanes: int) -> float:
-	if not PLATFORM_M.has(mode):
-		return 0.0
-	var reach: float = reach_m(mode, road_class, lanes)
-	if kind_for(mode, road_class, lanes) == ISLAND:
-		reach += LANE_TAPER_M * 0.5
-	return reach * 0.001
+	return reach_m(mode, road_class, lanes) * 0.001
 
 
 ## How far a junction's mouth reaches up a street from its middle (m): the
@@ -322,5 +319,10 @@ static func junction_room_km(region, snapped: Dictionary) -> float:
 		if absf(away.x) > 0.08 or absf(away.y) > 0.08:
 			continue
 		if absf(away.cross(heading)) < across_km:
-			room = minf(room, absf(away.dot(heading)) - _mouth_m(region, street_graph, node_id, heading) * 0.001)
+			var mouth_m: float = _mouth_m(region, street_graph, node_id, heading)
+			# Where streets only run on along this one (pieces of it
+			# meeting), nothing crosses: no junction. A street's end is.
+			if mouth_m <= 2.0 and street_graph.adjacency[node_id].size() > 1:
+				continue
+			room = minf(room, absf(away.dot(heading)) - mouth_m * 0.001)
 	return room
