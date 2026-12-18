@@ -714,6 +714,19 @@ func _street_batches(source: Dictionary, ids: Array, zones: Array = [], jogs: Ar
 			if swung != points:
 				feature = feature.duplicate()
 				feature.points = swung
+		elif not jogs.is_empty() and String(feature.get("identity", "")).begins_with("arrow:"):
+			# A lane arrow moves with its lane, whole, where the lane swings
+			# out round an island.
+			var centre := Vector2.ZERO
+			for point in points:
+				centre += point
+			var moved: Vector2 = jog_shift(centre / maxf(1.0, points.size()), jogs)
+			if moved != Vector2.ZERO:
+				var shifted := PackedVector2Array()
+				for point in points:
+					shifted.append(point + moved)
+				feature = feature.duplicate()
+				feature.points = shifted
 		_street_feature(batch, feature)
 		count += 1
 		if count % 4000 == 0:
@@ -751,22 +764,28 @@ static func jogged_line(points: PackedVector2Array, jogs: Array) -> PackedVector
 	var result := PackedVector2Array()
 	var moved := false
 	for point in dense:
-		var shift := Vector2.ZERO
-		for jog in near:
-			var along: Vector2 = jog[1]
-			var right := Vector2(-along.y, along.x)
-			var lateral_m: float = (point - Vector2(jog[0])).dot(right) * 1000.0
-			# Only lines on the island's side, outside its inner lane.
-			if lateral_m < StopSites.INNER_EDGE_M - 0.5 or lateral_m > 20.0:
-				continue
-			var away_m: float = absf((point - Vector2(jog[0])).dot(along)) * 1000.0 - float(jog[2])
-			var ease: float = 1.0 if away_m <= 0.0 else smoothstep(float(jog[4]), 0.0, away_m)
-			if ease > 0.0:
-				shift += right * float(jog[3]) * ease * 0.001
+		var shift: Vector2 = jog_shift(point, near)
 		if shift != Vector2.ZERO:
 			moved = true
 		result.append(point + shift)
 	return result if moved else points
+
+
+## How far round the islands of `jogs` what lies at `point` swings out (km):
+## only on an island's side, outside its inner lane, eased over the taper.
+static func jog_shift(point: Vector2, jogs: Array) -> Vector2:
+	var shift := Vector2.ZERO
+	for jog in jogs:
+		var along: Vector2 = jog[1]
+		var right := Vector2(-along.y, along.x)
+		var lateral_m: float = (point - Vector2(jog[0])).dot(right) * 1000.0
+		if lateral_m < StopSites.INNER_EDGE_M - 0.5 or lateral_m > 20.0:
+			continue
+		var away_m: float = absf((point - Vector2(jog[0])).dot(along)) * 1000.0 - float(jog[2])
+		var ease: float = 1.0 if away_m <= 0.0 else smoothstep(float(jog[4]), 0.0, away_m)
+		if ease > 0.0:
+			shift += right * float(jog[3]) * ease * 0.001
+	return shift
 
 
 ## A stall's T mark (StreetDetail._t_mark's points) near lots' entrances
@@ -831,7 +850,7 @@ func _street_feature(street_batch: Batch, feature: Dictionary) -> void:
 					_flat_polygon(street_batch, points, lift, feature.get("color", ROAD_TINT))
 		"street_details":
 			if feature.kind == "block":
-				_fan(street_batch, points, 0.15, feature.get("color", LANE_LINE_COLOR))
+				_fan(street_batch, points, float(feature.get("lift", 0.15)), feature.get("color", LANE_LINE_COLOR))
 			else:
 				var slot: int = feature.get("slot", -7)
 				if slot == -9:

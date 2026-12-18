@@ -62,11 +62,28 @@ func _run() -> void:
 		for node in degree:
 			if degree[node] == 4:
 				shots.append(["local", layout.nodes[node], Vector2.RIGHT])
+				# A painted bike lane on its streets.
+				var local_refs: Array = []
+				for edge_id in range(layout.edges.size()):
+					if int(layout.edges[edge_id].x) == node or int(layout.edges[edge_id].y) == node:
+						local_refs.append({"neighborhood_id": neighborhood.id, "edge_id": edge_id})
+				main.enact_street_policy("bike_lane", {"corridor": local_refs})
+				await _settle(60)
+				var last: Dictionary = region.street_policies[-1]
+				print("local bike lane: %s %s" % [str(local_refs), preload("res://scripts/simulation/street_policies.gd").coverage_text(region, int(last.id))])
 				break
 		if shots.size() >= 2:
 			break
+	# Policy edits wait for background workers, and the streets are then
+	# captured again a little each frame: wait until they are published.
+	var renderer = main.map_view.chunk_renderer
+	for attempt in range(6000):
+		if main.deferred_region_edits.is_empty() and not main._region_snapshot_busy() and renderer.requested_signature == renderer.signature() and not renderer._snapshot_running() and int(renderer.source.get("epoch", -1)) == renderer.epoch:
+			break
+		await process_frame
+	await _settle(60)
 	main.set_3d_view(true)
-	await _settle(20)
+	await _settle(200)
 	var view = main.city_view
 	for shot in shots:
 		view.show_city(city_id, shot[1], 0.07)
@@ -80,6 +97,11 @@ func _run() -> void:
 		view.distance = 14.0
 		view._update_camera()
 		await _shot(shot[0] + "_corner")
+		# The approach along the street to its right, closer.
+		view.look_at_km(shot[1] + Vector2(0.016, -0.004), 0.03)
+		view.distance = 35.0
+		view._update_camera()
+		await _shot(shot[0] + "_approach")
 	# Along the main road's streets away from the junction.
 	if best != null:
 		for offset in [Vector2(0.06, 0.0), Vector2(0.0, 0.06), Vector2(-0.06, 0.0), Vector2(0.0, -0.06)]:
