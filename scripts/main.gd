@@ -123,6 +123,8 @@ var transit_tool
 var junction_tool
 ## The Road tool's class and lanes each way.
 var road_design: HBoxContainer
+## The selected city's or neighbourhood's street policies (StreetPolicies.AREA_CHOICES).
+var street_policy_box: VBoxContainer
 var road_class_selector: OptionButton
 var road_lanes_spin: SpinBox
 ## The active info view (InfoViews), and whether it switched the road traffic colours on.
@@ -867,6 +869,9 @@ func _build_interface() -> void:
 	policy_input.custom_minimum_size.x = 105
 	policy_input.value_changed.connect(_on_policy_changed)
 	jurisdiction_policy_controls.add_child(policy_input)
+	street_policy_box = VBoxContainer.new()
+	street_policy_box.visible = false
+	inspector_controls.add_child(street_policy_box)
 	inspector_controls.add_child(HSeparator.new())
 	open_area_button = Button.new()
 	open_area_button.visible = false
@@ -933,6 +938,10 @@ func _build_hud_map_controls() -> void:
 func _on_hud_section(value: String) -> void:
 	if value != "Transit" and transit_tool.drawing:
 		transit_tool.cancel()
+	# Street policies show on the map while transit is planned.
+	map_view.set_policy_overlay(value == "Transit")
+	if city_view != null:
+		city_view.tooltip_text = " " if value == "Transit" else ""
 	_on_map_mode_selected(2 if value=="Zoning" else 0)
 	_on_road_tool_selected(0)
 	var available: Array = LEVEL_TOOLS.get(levels.level() if region != null else "State", [[], []])[1]
@@ -1234,6 +1243,7 @@ func _on_jurisdiction_selected(area_id: int, show_panel: bool = true) -> void:
 			policy_options = [{"label": "Parking fee", "property": "parking_fee", "max": 50.0, "step": 0.25, "percent": false}]
 	for option in policy_options:
 		policy_selector.add_item(option["label"])
+	_refresh_street_policy_box()
 	state_tax_controls.visible = area.kind == "State"
 	jurisdiction_policy_controls.visible = not policy_options.is_empty()
 	_on_policy_selected(0)
@@ -3623,6 +3633,7 @@ func record_transit_undo(label: String, undo: Callable) -> void:
 func _on_transit_changed() -> void:
 	if StreetPolicies.resolve(region).changed:
 		map_view.refresh_static()
+	_refresh_street_policy_box()
 	TransitNetwork.settle_day(region, region.transit_riders)
 	if traffic_state != null and flow_profile != null:
 		MultiScaleTraffic.refresh_demand(region, flow_profile, traffic_state)
@@ -3670,6 +3681,50 @@ func edit_street_policies(label: String, change: Callable) -> void:
 				region.jurisdictions[index].treasury += float(spent[index])
 			_on_transit_changed(), _current_day_key())
 	_on_transit_changed()
+
+
+## The selected city's or neighbourhood's area policies as checkboxes, each
+## with its coverage.
+func _refresh_street_policy_box() -> void:
+	if street_policy_box == null:
+		return
+	for child in street_policy_box.get_children():
+		street_policy_box.remove_child(child)
+		child.queue_free()
+	var area_id: int = selected_jurisdiction_id
+	var shown: bool = region != null and area_id >= 0 and area_id < region.jurisdictions.size() and region.jurisdictions[area_id].kind in ["City", "Neighborhood"] and _area_joined(area_id)
+	street_policy_box.visible = shown
+	if not shown:
+		return
+	var heading := Label.new()
+	heading.text = "STREETS"
+	heading.add_theme_font_size_override("font_size", 12)
+	heading.add_theme_color_override("font_color", Color("287b88"))
+	street_policy_box.add_child(heading)
+	for choice in StreetPolicies.AREA_CHOICES:
+		var policy: Dictionary = StreetPolicies.area_policy(region, area_id, choice)
+		var box := CheckBox.new()
+		box.text = choice[0]
+		box.focus_mode = Control.FOCUS_NONE
+		box.button_pressed = not policy.is_empty()
+		box.tooltip_text = StreetPolicies.coverage_text(region, int(policy.id)) if not policy.is_empty() else "Fits into each road's right of way; roads are never widened. Paid for by the km when enacted; repealing is free."
+		box.toggled.connect(func(on: bool) -> void:
+			var enacted: Dictionary = StreetPolicies.area_policy(region, area_id, choice)
+			if on and enacted.is_empty():
+				enact_street_policy(choice[1], StreetPolicies.area_scope(area_id, choice))
+			elif not on and not enacted.is_empty():
+				repeal_street_policy(int(enacted.id))
+			_refresh_street_policy_box())
+		street_policy_box.add_child(box)
+
+
+## Whether an area lies in a town that is the player's.
+func _area_joined(area_id: int) -> bool:
+	var current: int = area_id
+	while current >= 0 and region.jurisdictions[current].kind != "City":
+		current = region.jurisdictions[current].parent_id
+	var city_id: int = region.city_jurisdiction_ids.find(current) if current >= 0 else -1
+	return city_id >= 0 and CityUnlocks.is_joined(region, city_id)
 
 
 ## A transit line's priority (StreetPolicies.PRIORITY_*).

@@ -26,6 +26,7 @@ const MapStyle = preload("res://scripts/ui/map_style.gd")
 const MapGeometry = preload("res://scripts/ui/map_geometry.gd")
 const StreetDetail = preload("res://scripts/ui/street_detail_geometry.gd")
 const TransitNetwork = preload("res://scripts/simulation/transit_network.gd")
+const StreetPolicyOverlay = preload("res://scripts/ui/street_policy_overlay.gd")
 const LocalTraffic = preload("res://scripts/simulation/local_street_traffic.gd")
 const TransitStreets = preload("res://scripts/simulation/transit_streets.gd")
 const StopSites = preload("res://scripts/simulation/stop_sites.gd")
@@ -1685,12 +1686,26 @@ func _sync_draft() -> void:
 	if map == null:
 		return
 	var hover: Vector2 = map.transit_hover_point
-	var key: int = hash([map.transit_drawing, map.transit_draft_points, map.transit_draft_line.get("length_km", 0.0), map.transit_draft_line.get("segments", []), map.transit_draft_line.get("mode", ""), map.transit_draft_line.get("path_points", PackedVector2Array()).size(), hover, map.transit_selected_stop, map.transit_mode, map.transit_hover_stop, map.transit_hover_travel, map.transit_ghost_path, line_scale_step, top_down, host.region.transit_revision if host != null and host.region != null else 0])
+	var key: int = hash([map.transit_drawing, map.transit_draft_points, map.transit_draft_line.get("length_km", 0.0), map.transit_draft_line.get("segments", []), map.transit_draft_line.get("mode", ""), map.transit_draft_line.get("path_points", PackedVector2Array()).size(), hover, map.transit_selected_stop, map.transit_mode, map.transit_hover_stop, map.transit_hover_travel, map.transit_ghost_path, line_scale_step, top_down, host.region.transit_revision if host != null and host.region != null else 0, map.policy_overlay, map.policy_items_key if map.policy_overlay else 0, map.policy_draft])
+	if map.policy_overlay:
+		key = hash([key, map.street_policy_items().size(), map.policy_items_key])
 	if key == draft_key:
 		return
 	draft_key = key
 	var node := Node3D.new()
 	node.name = "Draft"
+	if map.policy_overlay:
+		# Street policies: treated roads tinted, gaps dashed.
+		var policies := Batch.new()
+		var width_m: float = maxf(4.0, 6.0 * _metres_per_pixel())
+		for item in map.street_policy_items():
+			if item.gap:
+				_dashes(policies, item.points, width_m, 1.2, item.color, width_m * 3.0)
+			else:
+				_ribbon(policies, item.points, width_m, 1.1, Color(item.color, 0.85))
+		if map.policy_draft.size() >= 2:
+			_ribbon(policies, map.policy_draft, width_m * 1.6, 1.3, StreetPolicyOverlay.COLORS["bike_lane"])
+		_add_mesh(node, policies, "transit")
 	if map.transit_drawing:
 		if not map.transit_draft_line.is_empty():
 			_add_line(node, map.transit_draft_line, Color("26363c"), 1.6, true)
@@ -2779,3 +2794,9 @@ static func _bounds(points: PackedVector2Array) -> Rect2:
 	for point in points:
 		rect = rect.expand(point)
 	return rect
+
+
+func _get_tooltip(at_position: Vector2) -> String:
+	if map == null or not map.policy_overlay:
+		return ""
+	return StreetPolicyOverlay.text_at(map.street_policy_items(), world_at(at_position), 10.0 * _metres_per_pixel() * 0.001)

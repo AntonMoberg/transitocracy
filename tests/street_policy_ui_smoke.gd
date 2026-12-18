@@ -1,0 +1,137 @@
+extends SceneTree
+## Street policies in the running game: a line's Priority choice gives it
+## its own lanes and shows their coverage, Undo takes them back and refunds
+## them; the map marks treated roads and gaps while the Transit drawer is
+## open; the Bike tool draws a corridor and enacts bike lanes along it; a
+## city's inspector enacts and repeals area policies.
+
+const UiFixture = preload("res://tests/ui_fixture.gd")
+const LineSmoke = preload("res://tests/transit_line_smoke.gd")
+const TransitNetwork = preload("res://scripts/simulation/transit_network.gd")
+const Policies = preload("res://scripts/simulation/street_policies.gd")
+const Section = preload("res://scripts/simulation/street_cross_section.gd")
+var errors: Array[String] = []
+
+
+func _initialize() -> void:
+	call_deferred("_run")
+
+
+func _run() -> void:
+	var main = await UiFixture.attach_small(self)
+	main.playing = false
+	var region = main.region
+	var city_id: int = region.start_city_id
+	var city_area: int = region.city_jurisdiction_ids[city_id]
+	main._navigate_to(city_area)
+	await _frames(20)
+	main.hud.select_section("Transit")
+	await _frames(5)
+	_check(main.map_view.policy_overlay, "the Transit drawer shows street policies on the map")
+	var points: Array = LineSmoke.stop_points_across(region, city_id, 6)
+	var plan: Dictionary = TransitNetwork.plan_line(region, TransitNetwork.BUS, points)
+	if not plan.ok:
+		return _finish("no bus line: %s" % plan.reason)
+	var line: Dictionary = TransitNetwork.add_line(region, plan.line, main._current_day_key())
+	main._on_transit_changed()
+	var choice: OptionButton = _priority_choice(main.transit_tool.lines_box)
+	_check(choice != null and choice.selected == 0, "each bus line offers a Priority choice, None to start")
+	if choice == null:
+		return _finish()
+	var treasury: float = region.jurisdictions[city_area].treasury
+	choice.select(1)
+	choice.item_selected.emit(1)
+	await _frames(2)
+	var policy: Dictionary = Policies.line_policy(region, int(line.id))
+	_check(not policy.is_empty() and not policy.options.road_diet, "Own lanes where they fit enacts the line's policy")
+	_check(region.dev_mode or region.jurisdictions[city_area].treasury < treasury, "own lanes are paid for")
+	_check(_text_in(main.transit_tool.lines_box).contains("On "), "the line shows how much of its way has them")
+	_check(not main.map_view.street_policy_items().is_empty(), "the map marks the line's lanes")
+	var bus_links: int = region.road_links.filter(func(link) -> bool: return link.treatments.has(Section.BUS_LANE)).size()
+	_check(bus_links > 0, "roads along the line get bus lanes")
+	var gap_text: String = ""
+	for item in main.map_view.street_policy_items():
+		if item.gap:
+			gap_text = Policies.KIND_NAMES[Section.BUS_LANE]
+			_check(String(item.text).contains("missing here"), "a gap says why in its tooltip (%s)" % item.text)
+			break
+	main._undo()
+	await _frames(2)
+	_check(Policies.line_policy(region, int(line.id)).is_empty(), "Undo takes the priority back")
+	_check(is_equal_approx(region.jurisdictions[city_area].treasury, treasury), "and refunds it")
+	_check(region.road_links.filter(func(link) -> bool: return not link.treatments.is_empty()).is_empty(), "the roads lose their lanes")
+	# The Bike tool: a corridor along the line's way, then painted lanes.
+	var tool = main.transit_tool
+	tool.bike_button.button_pressed = true
+	_check(tool.task == tool.BIKE and tool.bike_row.visible, "the Bike tool takes map clicks")
+	for point in [points[0], points[2]]:
+		main.map_view.transit_point_added.emit(point)
+	_check(tool.bike_corridor.get("ok", false) and main.map_view.policy_draft.size() >= 2, "two clicks draw a corridor along streets (%s)" % tool.bike_corridor.get("reason", ""))
+	tool.bike_kind.select(0)
+	tool.enact_bike()
+	await _frames(2)
+	var bike: Array = region.street_policies.filter(func(one: Dictionary) -> bool: return one.kind == Section.BIKE_LANE and one.scope.has(Policies.CORRIDOR))
+	_check(bike.size() == 1, "Enact makes a corridor bike policy")
+	_check(region.road_links.any(func(link) -> bool: return link.treatments.has(Section.BIKE_LANE)) or region.neighborhoods.any(func(n) -> bool: return n.street_layout != null and not n.street_layout.treatments.is_empty()), "streets along it get bike lanes")
+	tool.cancel()
+	# The city's inspector: area policies as checkboxes.
+	main._on_jurisdiction_selected(city_area)
+	await _frames(2)
+	var box: CheckBox = null
+	for child in main.street_policy_box.get_children():
+		if child is CheckBox and child.text == Policies.AREA_CHOICES[0][0]:
+			box = child
+	_check(main.street_policy_box.visible and box != null, "a city's inspector offers area policies")
+	if box != null:
+		box.button_pressed = true
+		await _frames(2)
+		_check(not Policies.area_policy(region, city_area, Policies.AREA_CHOICES[0]).is_empty(), "ticking one enacts it")
+		var again: CheckBox = null
+		for child in main.street_policy_box.get_children():
+			if child is CheckBox and child.text == Policies.AREA_CHOICES[0][0]:
+				again = child
+		if again != null:
+			again.button_pressed = false
+			await _frames(2)
+		_check(Policies.area_policy(region, city_area, Policies.AREA_CHOICES[0]).is_empty(), "unticking repeals it")
+	main.hud.select_section("")
+	await _frames(2)
+	_check(not main.map_view.policy_overlay, "the marks go when the drawer closes")
+	_finish()
+
+
+func _priority_choice(node: Node) -> OptionButton:
+	for child in node.get_children():
+		if child is OptionButton and child.item_count == 3 and child.get_item_text(1) == "Own lanes where they fit":
+			return child
+		var found: OptionButton = _priority_choice(child)
+		if found != null:
+			return found
+	return null
+
+
+func _text_in(node: Node) -> String:
+	var text := ""
+	for child in node.get_children():
+		if child is Label:
+			text += child.text + "\n"
+		text += _text_in(child)
+	return text
+
+
+func _frames(count: int) -> void:
+	for step in range(count):
+		await process_frame
+
+
+func _finish(fatal: String = "") -> void:
+	if fatal != "":
+		errors.append(fatal)
+	for error in errors:
+		push_error(error)
+	quit(1 if not errors.is_empty() else 0)
+
+
+func _check(ok: bool, message: String) -> void:
+	if not ok:
+		errors.append(message)

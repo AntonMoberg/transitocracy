@@ -47,6 +47,7 @@ signal policy_point_clicked(world_position: Vector2)
 const FlowProfile = preload("res://scripts/simulation/flow_profile.gd")
 const StateGeography = preload("res://scripts/simulation/state_geography.gd")
 const TransitNetwork = preload("res://scripts/simulation/transit_network.gd")
+const StreetPolicyOverlay = preload("res://scripts/ui/street_policy_overlay.gd")
 const JurisdictionData = preload("res://scripts/simulation/jurisdiction_data.gd")
 const ChunkRenderer = preload("res://scripts/ui/map_chunk_renderer.gd")
 const TerrainLayer = preload("res://scripts/ui/map_terrain_layer.gd")
@@ -158,6 +159,12 @@ var transit_draft_stop_ids: Array = []
 var transit_hover_travel := Vector2.ZERO
 ## Drawing a line: the way it would take from its last stop to the pointer (km).
 var transit_ghost_path := PackedVector2Array()
+## Street policies shown (StreetPolicyOverlay): on while the Transit drawer is open.
+var policy_overlay := false
+## A bike corridor being drawn (TransitTool).
+var policy_draft := PackedVector2Array()
+var policy_items: Array = []
+var policy_items_key: int = 0
 ## The built line being reshaped: the draft stands in for it.
 var transit_editing_line := -1
 const TRANSIT_ARROW_SPACING = 70.0
@@ -2463,6 +2470,16 @@ func _draw_transit(pen) -> void:
 	var ribbon: float = clampf(1.5 + zoom * 0.35, 2.0, 6.0)
 	# With the world hidden the 3D view draws lines, stops and the draft line.
 	if not world_hidden:
+		if policy_overlay:
+			for item in street_policy_items():
+				var screen: PackedVector2Array = _screen_polyline(item.points)
+				if item.gap:
+					for index in range(screen.size() - 1):
+						pen.draw_dashed_line(screen[index], screen[index + 1], item.color, ribbon + 2.0, 6.0, true)
+				else:
+					pen.draw_polyline(screen, Color(item.color, 0.8), ribbon + 3.0, true)
+		if policy_draft.size() >= 2:
+			pen.draw_polyline(_screen_polyline(policy_draft), Color(StreetPolicyOverlay.COLORS["bike_lane"], 0.9), ribbon + 4.0, true)
 		for line in region.transit_lines:
 			if int(line.id) != transit_editing_line:
 				_draw_transit_line(pen, line, Color(String(line.color)), ribbon, false)
@@ -4180,3 +4197,26 @@ func _draw_district_ghost(pen) -> void:
 			pen.draw_polyline(_screen_polyline(street),Color("f4f1e8",.85),1.5,true)
 		shape.append(shape[0])
 		pen.draw_polyline(shape,Color("a33a2c"),2.5,true)
+
+
+## Street policies' marks, worked out again when policies or roads change.
+func street_policy_items() -> Array:
+	if region == null:
+		return []
+	var key: int = hash([region.road_geometry_revision, region.street_policies.size(), region.street_policy_coverage.hash()])
+	if key != policy_items_key:
+		policy_items_key = key
+		policy_items = StreetPolicyOverlay.items(region)
+	return policy_items
+
+
+func set_policy_overlay(on: bool) -> void:
+	policy_overlay = on
+	tooltip_text = " " if on else "" # _get_tooltip names what is under the pointer
+	queue_redraw()
+
+
+func _get_tooltip(at_position: Vector2) -> String:
+	if not policy_overlay or region == null:
+		return ""
+	return StreetPolicyOverlay.text_at(street_policy_items(), _screen_to_world(at_position), 8.0 / maxf(1.0, _map_scale() * zoom))

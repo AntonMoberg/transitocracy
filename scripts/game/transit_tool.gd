@@ -30,10 +30,19 @@ const FlowTrace = preload("res://scripts/game/flow_trace.gd")
 const StopSites = preload("res://scripts/simulation/stop_sites.gd")
 const LineStrip = preload("res://scripts/ui/line_strip.gd")
 const TransitGlyph = preload("res://scripts/ui/transit_glyph.gd")
+const StreetPolicies = preload("res://scripts/simulation/street_policies.gd")
+const Streets = preload("res://scripts/simulation/transit_streets.gd")
+const Section = preload("res://scripts/simulation/street_cross_section.gd")
+const PRIORITIES := [StreetPolicies.PRIORITY_NONE, StreetPolicies.PRIORITY_OWN, StreetPolicies.PRIORITY_DIET]
+const PRIORITY_NAMES := ["None", "Own lanes where they fit", "Own lanes, may take car lanes"]
 
 const STOPS = "stops"
 const LINE = "line"
 const REMOVE = "remove"
+## Drawing a bike corridor (a street policy): click streets in order.
+const BIKE = "bike"
+const BIKE_KINDS := [Section.BIKE_LANE, Section.BIKE_PROTECTED]
+const BIKE_NAMES := ["Painted", "Protected"]
 const PICK_PIXELS = 16.0
 ## A tool tile in the drawer.
 const TILE = Vector2(64, 60)
@@ -82,6 +91,14 @@ var construction_buttons: Dictionary = {}
 var stops_button: Button
 var draw_button: Button
 var remove_button: Button
+var bike_button: Button
+var bike_row: HBoxContainer
+var bike_kind: OptionButton
+var bike_enact: Button
+## The corridor being drawn: clicked points and what they join
+## (StreetPolicies.corridor_from_points).
+var bike_points: Array = []
+var bike_corridor: Dictionary = {}
 var headway_input: SpinBox
 var options: HBoxContainer # the new line's frequency
 var hint_label: Label
@@ -129,6 +146,14 @@ func _ready() -> void:
 	remove_button = _icon_button(TransitGlyph.REMOVE, "Remove stops: click a stop to remove it (lines that stop there go on without it)")
 	remove_button.toggled.connect(func(on: bool): start_removing() if on else cancel())
 	tasks.add_child(remove_button)
+	bike_button = Button.new()
+	bike_button.text = "Bike"
+	bike_button.toggle_mode = true
+	bike_button.focus_mode = Control.FOCUS_NONE
+	bike_button.custom_minimum_size = TILE
+	bike_button.tooltip_text = "Bike lanes: click streets in order to draw a corridor, then choose painted or protected lanes. They fit into each street's right of way; streets are never widened."
+	bike_button.toggled.connect(func(on: bool): _begin(BIKE) if on else cancel())
+	tasks.add_child(bike_button)
 	# Metro: how the next station or leg is built, on the same row.
 	construction_row = HBoxContainer.new()
 	construction_row.add_theme_constant_override("separation", 6)
@@ -159,6 +184,21 @@ func _ready() -> void:
 	headway_input.tooltip_text = "Time between vehicles on the new line"
 	headway_input.value_changed.connect(func(_value: float): _replan())
 	options.add_child(headway_input)
+	bike_row = HBoxContainer.new()
+	bike_row.add_theme_constant_override("separation", 6)
+	bike_row.visible = false
+	info.add_child(bike_row)
+	bike_kind = OptionButton.new()
+	bike_kind.focus_mode = Control.FOCUS_NONE
+	bike_kind.tooltip_text = "Painted: a 1.8 m lane outside the parking. Protected: a 2 m cycle track behind a 0.6 m buffer at the kerb."
+	for name in BIKE_NAMES:
+		bike_kind.add_item(name)
+	bike_row.add_child(bike_kind)
+	bike_enact = Button.new()
+	bike_enact.text = "Enact"
+	bike_enact.focus_mode = Control.FOCUS_NONE
+	bike_enact.pressed.connect(enact_bike)
+	bike_row.add_child(bike_enact)
 	hint_label = Label.new()
 	hint_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	hint_label.add_theme_color_override("font_color", GameHUD.MUTED)
@@ -266,6 +306,7 @@ func _begin(new_task: String) -> void:
 	stops_button.set_pressed_no_signal(task == STOPS)
 	draw_button.set_pressed_no_signal(task == LINE)
 	remove_button.set_pressed_no_signal(task == REMOVE)
+	bike_button.set_pressed_no_signal(task == BIKE)
 	_replan()
 
 
@@ -278,10 +319,13 @@ func cancel() -> void:
 	stops_button.set_pressed_no_signal(false)
 	draw_button.set_pressed_no_signal(false)
 	remove_button.set_pressed_no_signal(false)
+	bike_button.set_pressed_no_signal(false)
 	_replan()
 
 
 func _clear_line() -> void:
+	bike_points.clear()
+	bike_corridor = {}
 	stop_ids.clear()
 	points.clear()
 	segments.clear()
@@ -314,6 +358,9 @@ func add_point(world: Vector2) -> void:
 		return
 	if task == STOPS:
 		_click_stops(world)
+	elif task == BIKE:
+		bike_points.append(world)
+		_replan_bike()
 	elif task == REMOVE:
 		var picked: int = TransitNetwork.stop_near(host.region, world, _pick_km(), mode, _px_km())
 		if picked >= 0:
@@ -835,6 +882,14 @@ func _strip_rows() -> Array:
 func hover(world: Vector2, ghost: bool = true) -> void:
 	if not drawing or host.region == null or (ghost and not grab_kind.is_empty()):
 		return
+	if task == BIKE:
+		var city_id: int = Streets.city_at(host.region, world)
+		var on_street: Dictionary = Streets.snap(Streets.graph(host.region, city_id), world) if city_id >= 0 else {}
+		host.map_view.transit_hover_point = on_street.point if not on_street.is_empty() else Vector2(NAN, NAN)
+		host.map_view.transit_hover_travel = Vector2.ZERO
+		host.map_view.transit_hover_stop = -1
+		host.map_view.queue_redraw()
+		return
 	var at := Vector2(NAN, NAN)
 	var travel := Vector2.ZERO
 	var line_task: bool = task == LINE
@@ -881,6 +936,10 @@ func _ghost_to(target: Vector2) -> void:
 
 
 func remove_last_point() -> void:
+	if task == BIKE and not bike_points.is_empty():
+		bike_points.pop_back()
+		_replan_bike()
+		return
 	if task != LINE:
 		return
 	if loop:
@@ -891,6 +950,28 @@ func remove_last_point() -> void:
 		if not segments.is_empty():
 			segments.pop_back()
 	_replan()
+
+
+## The bike corridor joining the clicked points along streets.
+func _replan_bike() -> void:
+	plan_error = ""
+	bike_corridor = StreetPolicies.corridor_from_points(host.region, bike_points) if bike_points.size() >= 2 else {}
+	if bike_points.size() >= 2 and not bike_corridor.ok:
+		plan_error = bike_corridor.reason
+	_sync_map()
+	_refresh_controls()
+
+
+## Enacts the drawn corridor as a bike lane policy (undone with Undo).
+func enact_bike() -> void:
+	if not bike_corridor.get("ok", false):
+		return
+	var refs: Array = bike_corridor.refs.duplicate(true)
+	host.enact_street_policy(BIKE_KINDS[bike_kind.selected], {StreetPolicies.CORRIDOR: refs})
+	bike_points.clear()
+	bike_corridor = {}
+	_sync_map()
+	_refresh_controls()
 
 
 ## Recompute the draft line and its predicted effect on the city's trips.
@@ -1027,6 +1108,7 @@ func _sync_map() -> void:
 	host.map_view.transit_draft_stop_ids = stop_ids.duplicate()
 	host.map_view.transit_draft_line = planned
 	host.map_view.transit_selected_stop = selected_stop
+	host.map_view.policy_draft = bike_corridor.get("path", PackedVector2Array()) if task == BIKE else PackedVector2Array()
 	host.map_view.transit_editing_line = editing_line_id if drawing and task == LINE else -1
 	if not drawing or task != LINE or loop or points.is_empty() or (ghost_key != null and (ghost_key[0] is String or ghost_key[0] != points[points.size() - 1])):
 		host.map_view.transit_ghost_path = PackedVector2Array()
@@ -1042,6 +1124,8 @@ func _refresh_controls() -> void:
 		return
 	# A loop builds when it closes; a line run back and forth needs telling.
 	build_button.visible = task == LINE and stop_ids.size() >= 2
+	bike_row.visible = task == BIKE
+	bike_enact.disabled = not bike_corridor.get("ok", false)
 	options.visible = task == LINE
 	build_button.text = "Save line" if editing_line_id >= 0 else "Build line"
 	var strip_rows: Array = _strip_rows() if task == LINE and host != null and host.region != null else []
@@ -1061,6 +1145,11 @@ func _refresh_controls() -> void:
 				placed += 1
 	if not plan_error.is_empty():
 		hint_label.text = plan_error
+	elif task == BIKE:
+		if bike_points.size() < 2:
+			hint_label.text = "Click streets in order to draw a bike corridor (%d so far). Backspace takes back the last; Escape cancels." % bike_points.size()
+		else:
+			hint_label.text = "%d streets • %.1f km. Keep clicking to extend it, then Enact. Lanes go where they fit; the map marks gaps." % [bike_corridor.get("refs", []).size(), bike_corridor.get("km", 0.0)]
 	elif task == REMOVE:
 		hint_label.text = "Click a %s stop to remove it; the lines that stop there go on without it (Undo puts it back). Escape stops removing." % mode.to_lower()
 	elif task == STOPS:
@@ -1200,6 +1289,8 @@ func refresh_lines() -> void:
 		remove.pressed.connect(remove_line.bind(line_id))
 		row.add_child(remove)
 		lines_box.add_child(row)
+		if StreetPolicies.line_kind(line) != "":
+			lines_box.add_child(_priority_row(line_id))
 		if line_id == traced_line:
 			var summary := RichTextLabel.new()
 			summary.bbcode_enabled = true
@@ -1209,6 +1300,48 @@ func refresh_lines() -> void:
 			summary.add_theme_font_size_override("bold_font_size", 12)
 			summary.text = FlowTrace.summary_text(trace) if not trace.pairs.is_empty() else "No riders yet today."
 			lines_box.add_child(summary)
+
+
+## A line's priority on the streets: none, its own lanes where they fit, or
+## its own lanes even where that takes a car lane; and how much of its way
+## has them.
+func _priority_row(line_id: int) -> HBoxContainer:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 6)
+	var title := Label.new()
+	title.text = "Priority"
+	title.add_theme_color_override("font_color", GameHUD.MUTED)
+	row.add_child(title)
+	var choice := OptionButton.new()
+	choice.focus_mode = Control.FOCUS_NONE
+	choice.tooltip_text = "Own lanes fit into the right of way each road already has: spare land, then parking; roads are never widened. Taking car lanes is a road diet."
+	for index in range(PRIORITIES.size()):
+		choice.add_item(PRIORITY_NAMES[index])
+	var current: String = StreetPolicies.line_priority(host.region, line_id)
+	choice.selected = PRIORITIES.find(current)
+	choice.item_selected.connect(func(index: int) -> void: host.set_line_priority(line_id, PRIORITIES[index]))
+	row.add_child(choice)
+	var policy: Dictionary = StreetPolicies.line_policy(host.region, line_id)
+	if not policy.is_empty():
+		var coverage := Label.new()
+		coverage.text = StreetPolicies.coverage_text(host.region, int(policy.id))
+		coverage.tooltip_text = _gap_reasons(int(policy.id))
+		coverage.mouse_filter = Control.MOUSE_FILTER_PASS
+		coverage.add_theme_font_size_override("font_size", 12)
+		coverage.add_theme_color_override("font_color", GameHUD.MUTED)
+		row.add_child(coverage)
+	return row
+
+
+## Why a policy's gaps are there, counted: "no room ×3".
+func _gap_reasons(policy_id: int) -> String:
+	var counts: Dictionary = {}
+	for gap in host.region.street_policy_coverage.get(policy_id, {}).get("gaps", []):
+		counts[gap.reason] = int(counts.get(gap.reason, 0)) + 1
+	var parts := PackedStringArray()
+	for reason in counts:
+		parts.append("%s ×%d" % [reason, counts[reason]])
+	return "Gaps (orange on the map): " + ", ".join(parts) if not parts.is_empty() else "Own lanes all along"
 
 
 static func _count(value: float) -> String:

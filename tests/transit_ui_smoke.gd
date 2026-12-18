@@ -75,7 +75,7 @@ func _run() -> void:
 	tool.cancel()
 	_check(main.undo_stack.entries.size() == undo_size + 1, "building can be undone")
 	_check(region.dev_mode or is_equal_approx(region.jurisdictions[city_area].treasury, treasury - TransitNetwork.build_cost(region.transit_lines[0])), "building charges the line's cost, without paying for its stops again")
-	_check(tool.lines_box.get_child_count() == 1, "the line list shows the new line")
+	_check(tool.lines_box.get_child_count() == 2, "the line list shows the new line and its priority")
 	await _capture(main, "transit_built")
 	var line_id: int = int(region.transit_lines[0].id)
 	tool.set_headway(line_id, 5.0)

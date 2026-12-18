@@ -146,12 +146,19 @@ static func roads_of(region, policy: Dictionary) -> Array:
 	elif scope.has(AREA):
 		var area_id: int = int(scope[AREA])
 		var classes: Array = scope.get("classes", [Roads.LOCAL, Roads.COLLECTOR, Roads.ARTERIAL])
+		# "where": "tram": only the roads tram lines run along.
+		var along: Dictionary = {}
+		if String(scope.get("where", "")) == "tram":
+			for line in region.transit_lines:
+				if line.mode == "Tram":
+					for ref in line_roads(region, line):
+						along[key_of(ref)] = true
 		for link in region.road_links:
 			if link.road_class == Roads.HIGHWAY or not link.road_class in classes or link.points.size() < 2:
 				continue
 			var middle: Vector2 = link.points[link.points.size() / 2]
 			var at: int = region.jurisdiction_at_point(middle)
-			if at >= 0 and _within(region, at, area_id):
+			if at >= 0 and _within(region, at, area_id) and (not scope.has("where") or along.has("r%d" % link.id)):
 				var ref: Dictionary = {"link_id": link.id}
 				result.append({"ref": ref, "key": key_of(ref), "side": Section.BOTH})
 		if Roads.LOCAL in classes:
@@ -160,7 +167,7 @@ static func roads_of(region, policy: Dictionary) -> Array:
 				if layout == null or neighborhood.development_plan == null or not _within(region, neighborhood.jurisdiction_id, area_id):
 					continue
 				for edge_id in range(layout.edges.size()):
-					if layout.classes[edge_id] == Roads.LOCAL and _edge_open(neighborhood, edge_id):
+					if layout.classes[edge_id] == Roads.LOCAL and _edge_open(neighborhood, edge_id) and (not scope.has("where") or along.has("l%d:%d" % [neighborhood.id, edge_id])):
 						var ref: Dictionary = {"neighborhood_id": neighborhood.id, "edge_id": edge_id}
 						result.append({"ref": ref, "key": key_of(ref), "side": Section.BOTH})
 	return result
@@ -378,3 +385,62 @@ static func coverage_text(region, policy_id: int) -> String:
 		return "No roads to cover."
 	var gaps: int = covered.gaps.size()
 	return "On %d%% of %.1f km%s" % [roundi(100.0 * float(covered.km_applied) / total), total, "; %d gap%s" % [gaps, "s" if gaps != 1 else ""] if gaps > 0 else ""]
+
+
+## A corridor drawn as a line is: clicked points in one city, joined along
+## its streets. {ok, reason, path, refs (for a CORRIDOR scope), km}.
+static func corridor_from_points(region, points: Array) -> Dictionary:
+	if points.size() < 2:
+		return {"ok": false, "reason": "Click at least two points on streets.", "path": PackedVector2Array(), "refs": [], "km": 0.0}
+	var city_id: int = Streets.city_at(region, points[0])
+	if city_id < 0:
+		return {"ok": false, "reason": "Start on a street in a city.", "path": PackedVector2Array(), "refs": [], "km": 0.0}
+	var street_graph: Dictionary = Streets.graph(region, city_id)
+	var snapped: Array = []
+	for point in points:
+		var stop: Dictionary = Streets.snap(street_graph, point)
+		if stop.is_empty() or Streets.city_at(region, point) != city_id:
+			return {"ok": false, "reason": "Keep the corridor on streets in one city.", "path": PackedVector2Array(), "refs": [], "km": 0.0}
+		snapped.append(stop)
+	var path := PackedVector2Array([snapped[0].point])
+	for index in range(1, snapped.size()):
+		var leg: Dictionary = Streets.route(street_graph, snapped[index - 1], snapped[index])
+		if leg.is_empty():
+			return {"ok": false, "reason": "No street joins those points.", "path": path, "refs": [], "km": 0.0}
+		for at in range(1, leg.points.size()):
+			path.append(leg.points[at])
+	var refs: Array = []
+	var km := 0.0
+	for ref in Streets.roads_along(region, city_id, path):
+		if ref.has("edge_id") and road(region, ref).get("road_class", "") != Roads.LOCAL:
+			continue
+		refs.append(ref)
+		km += float(ref.km)
+	return {"ok": not refs.is_empty(), "reason": "" if not refs.is_empty() else "No street along that way.", "path": path, "refs": refs, "km": km}
+
+
+## The area policies the inspector offers: [label, kind, classes, where].
+const AREA_CHOICES := [
+	["Painted bike lanes on collectors and arterials", Section.BIKE_LANE, [Roads.COLLECTOR, Roads.ARTERIAL], ""],
+	["Protected bike lanes on arterials", Section.BIKE_PROTECTED, [Roads.ARTERIAL], ""],
+	["Painted bike lanes on local streets", Section.BIKE_LANE, [Roads.LOCAL], ""],
+	["No parking on arterials", Section.NO_PARKING, [Roads.ARTERIAL], ""],
+	["No parking where trams run", Section.NO_PARKING, [Roads.LOCAL, Roads.COLLECTOR, Roads.ARTERIAL], "tram"],
+]
+
+
+## The scope of an area choice (AREA_CHOICES) for one area.
+static func area_scope(area_id: int, choice: Array) -> Dictionary:
+	var scope: Dictionary = {AREA: area_id, "classes": choice[2].duplicate()}
+	if String(choice[3]) != "":
+		scope["where"] = choice[3]
+	return scope
+
+
+## The policy enacted for an area choice, or {}.
+static func area_policy(region, area_id: int, choice: Array) -> Dictionary:
+	var scope: Dictionary = area_scope(area_id, choice)
+	for policy in region.street_policies:
+		if policy.kind == choice[1] and policy.scope == scope:
+			return policy
+	return {}
