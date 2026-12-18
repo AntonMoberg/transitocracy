@@ -14,12 +14,20 @@ func _initialize() -> void:
 	var arterial_row: float = Section.row_m("Arterial")
 	# Nothing to fit: the class's preset.
 	_check(Section.derive("Local", 1, local_row, {}).id == "local-1", "no treatments, the preset")
-	# A painted bike lane on a local street: the lawn first, then the parking.
+	# A painted bike lane on a local street: the spare right of way holds it,
+	# so the parking stays.
 	var bike: Dictionary = Section.derive("Local", 1, local_row, {Section.BIKE_LANE: Section.BOTH})
 	_check(bike.missing.is_empty(), "a bike lane fits a local street")
 	var sources: Array = bike.applied[Section.FORWARD][Section.BIKE_LANE].map(func(taken: Dictionary) -> String: return taken.source)
-	_check(sources == [Section.SPARE, Section.FROM_PARKING], "spare right of way before parking (%s)" % str(sources))
-	_check(Section.count(bike.id, Section.BIKE) == 1 and Section.parking(bike.id) == 0.0, "the bike lane in place of the parking")
+	_check(sources == [Section.SPARE], "spare right of way before parking (%s)" % str(sources))
+	_check(Section.count(bike.id, Section.BIKE) == 1 and Section.parking(bike.id) == Section.PARKING_M, "the bike lane beside the parking")
+	# A bus lane takes the parking; with a bike lane too, both fit.
+	var bus_bike: Dictionary = Section.derive("Local", 1, local_row, {Section.BUS_LANE: Section.BOTH, Section.BIKE_LANE: Section.BOTH})
+	_check(bus_bike.missing.is_empty() and Section.count(bus_bike.id, Section.BUS) == 1 and Section.count(bus_bike.id, Section.BIKE) == 1 and Section.car_lanes(bus_bike.id) == 1, "a local street holds a bus lane and a bike lane (%s)" % str(Section.strips(bus_bike.id)))
+	# A collector holds a transit lane and a protected bike lane.
+	for transit in [Section.BUS_LANE, Section.TRAM_LANE]:
+		var both_ways: Dictionary = Section.derive("Collector", 1, Section.row_m("Collector"), {transit: Section.BOTH, Section.BIKE_PROTECTED: Section.BOTH})
+		_check(both_ways.missing.is_empty() and Section.car_lanes(both_ways.id) == 1, "a collector holds a %s and a cycle track (%s)" % [transit, str(both_ways.missing)])
 	# On a collector the lawn alone holds it, so the parking stays and the
 	# bike lane lies outside it.
 	var wide_bike: Dictionary = Section.derive("Collector", 1, collector_row, {Section.BIKE_LANE: Section.BOTH})
@@ -31,8 +39,8 @@ func _initialize() -> void:
 	_check(bus.missing.is_empty() and Section.count(bus.id, Section.BUS) == 1 and Section.car_lanes(bus.id) == 1, "a collector takes a bus lane each way")
 	# A local street has 3.2 m to spare a side, short of a lane, and one car
 	# lane: never the last one.
-	var tight: Dictionary = Section.derive("Local", 1, local_row, {Section.BUS_LANE: Section.BOTH, Section.BIKE_LANE: Section.BOTH}, true)
-	_check(tight.missing.size() == 2 and tight.missing[0].kind == Section.BIKE_LANE and tight.missing[0].reason == Section.LAST_CAR_LANE and Section.car_lanes(tight.id) == 1, "a bike lane beside a local bus lane would take the last car lane (%s)" % str(tight.missing))
+	var tight: Dictionary = Section.derive("Local", 1, local_row, {Section.BUS_LANE: Section.BOTH, Section.BIKE_PROTECTED: Section.BOTH}, true)
+	_check(tight.missing.size() == 2 and tight.missing[0].kind == Section.BIKE_PROTECTED and tight.missing[0].reason == Section.LAST_CAR_LANE and Section.car_lanes(tight.id) == 1, "a cycle track beside a local bus lane would take the last car lane (%s)" % str(tight.missing))
 	# A local street's own bus or tram lane: 3.0 m in place of the parking, at
 	# the kerb (kerbside stops). A collector's tram lane is at the kerb too.
 	for kind in [Section.BUS_LANE, Section.TRAM_LANE]:
@@ -43,7 +51,7 @@ func _initialize() -> void:
 	# A collector keeps its parking beside a protected cycle track; a local
 	# street gives it up.
 	var local_track: Dictionary = Section.derive("Local", 1, local_row, {Section.BIKE_PROTECTED: Section.BOTH})
-	_check(local_track.missing.is_empty() and Section.parking(local_track.id) == 0.0, "a local street's cycle track takes its parking")
+	_check(local_track.missing.is_empty() and Section.parking(local_track.id) == Section.PARKING_M, "a local street keeps its parking beside a cycle track")
 	# An arterial: the reserve lawn holds a bus lane; the parking stays and the
 	# bus lane lies inside it.
 	var arterial: Dictionary = Section.derive("Arterial", 2, arterial_row, {Section.BUS_LANE: Section.BOTH})

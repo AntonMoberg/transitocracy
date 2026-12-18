@@ -64,7 +64,7 @@ func _run() -> void:
 			_check(painted.classes[edge_id] == "Collector", "a street on the painted line is a collector")
 			changed += 1
 	_check(changed == on_line.size(), "every street on the line changes (%d of %d)" % [changed, on_line.size()])
-	_check(Section.row_m(Section.base_edge_section(painted, on_line[0])) == 20.0, "a collector holds 20 m")
+	_check(Section.row_m(Section.base_edge_section(painted, on_line[0])) == 22.0, "a collector holds 22 m")
 	# Painted an arterial and built: region roads the district manages, and
 	# lots along it stand further back.
 	var arterial: Dictionary = placement.duplicate()

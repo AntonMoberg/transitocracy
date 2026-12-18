@@ -3062,7 +3062,7 @@ func _build_fabric_controls() -> void:
 		button.text = street_class
 		button.focus_mode = Control.FOCUS_NONE
 		button.custom_minimum_size = Vector2(0, 72)
-		button.tooltip_text = {StreetLines.AUTO: "Automatic: the class the district's layout picks.", "Local": "Local street: 18 m of right of way.", "Collector": "Collector, a through street: 20 m of right of way.", "Arterial": "Arterial, a main road on 30 m; the district builds it as a road it manages, joined to the road it meets at its edge."}[street_class]
+		button.tooltip_text = {StreetLines.AUTO: "Automatic: the class the district's layout picks.", "Local": "Local street: 20 m of right of way, room for a bus or tram lane, or a bike lane, or both.", "Collector": "Collector, a through street: 22 m of right of way, room for a bus or tram lane and a protected bike lane.", "Arterial": "Arterial, a main road on 30 m; the district builds it as a road it manages, joined to the road it meets at its edge."}[street_class]
 		button.pressed.connect(_set_staged_street_class.bind(street_class))
 		_add_fabric_control(button)
 		street_class_buttons.append(button)
@@ -3390,13 +3390,13 @@ func _refresh_staged_ghost() -> void:
 	if district_staged.has("redesign"):
 		var picked_count: int = picked_lines.size()
 		district_status.text = ("%d line%s picked · " % [picked_count, "s" if picked_count != 1 else ""] if picked_count > 0 else "") + _redesign_status()
-		district_status.tooltip_text = "Local 18 m, Collector 20 m, Arterial 30 m of right of way. Auto keeps a line as built. Lots shown red are demolished and rebuilt; the town pays the street works, demolition and rebuilding, and compensation."
+		district_status.tooltip_text = "Local 20 m, Collector 22 m, Arterial 30 m of right of way. Auto keeps a line as built. Lots shown red are demolished and rebuilt; the town pays the street works, demolition and rebuilding, and compensation."
 		map_view.refresh_dynamic()
 		return
 	if streets_mode_button != null and streets_mode_button.button_pressed:
 		var picked: int = picked_lines.size()
 		district_status.text = ("%d line%s picked · shift-click adds; pick a class" % [picked, "s" if picked != 1 else ""]) if picked > 0 else "Click a street to pick its grid line (shift adds), then pick a class"
-		district_status.tooltip_text = "Local 18 m, Collector 20 m, Arterial 30 m of right of way. Auto is what the layout picks."
+		district_status.tooltip_text = "Local 20 m, Collector 22 m, Arterial 30 m of right of way. Auto is what the layout picks."
 		map_view.refresh_dynamic()
 		return
 	var mix: Array = []

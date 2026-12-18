@@ -76,7 +76,7 @@ const CLASSES := ["Local", "Collector", "Arterial", "Highway"]
 ## arterial's holds three lanes each way with parking and sidewalks (fewer
 ## lanes leave it a wide sidewalk and lawn verge); a local street or
 ## collector its carriageway, verges and sidewalks.
-const ROW_KM := {"Highway": 0.050, "Arterial": 0.030, "Collector": 0.020, "Local": 0.018}
+const ROW_KM := {"Highway": 0.050, "Arterial": 0.030, "Collector": 0.022, "Local": 0.020}
 ## Presets built ahead for lane counts up to this; more are built on demand.
 const PRESET_LANES := 8
 
