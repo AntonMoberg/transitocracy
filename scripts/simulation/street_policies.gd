@@ -35,7 +35,7 @@ const PRIORITY_DIET := "diet"
 const TAKEN := "no room left by an earlier policy"
 const KIND_NAMES := {
 	Section.BUS_LANE: "Bus lanes", Section.TRAM_LANE: "Tram lanes", Section.BIKE_LANE: "Painted bike lanes",
-	Section.BIKE_PROTECTED: "Protected bike lanes", Section.NO_PARKING: "No parking",
+	Section.BIKE_PROTECTED: "Protected bike lanes", Section.NO_PARKING: "No parking", Section.NARROW_LANES: "Narrow lanes",
 }
 
 
@@ -146,11 +146,13 @@ static func roads_of(region, policy: Dictionary) -> Array:
 	elif scope.has(AREA):
 		var area_id: int = int(scope[AREA])
 		var classes: Array = scope.get("classes", [Roads.LOCAL, Roads.COLLECTOR, Roads.ARTERIAL])
-		# "where": "tram": only the roads tram lines run along.
+		# "where": "tram": only the roads tram lines run along; "transit":
+		# those bus or tram lines run along.
 		var along: Dictionary = {}
-		if String(scope.get("where", "")) == "tram":
+		var where: String = String(scope.get("where", ""))
+		if where != "":
 			for line in region.transit_lines:
-				if line.mode == "Tram":
+				if line.mode == "Tram" or (where == "transit" and line.mode == "Bus"):
 					for ref in line_roads(region, line):
 						along[key_of(ref)] = true
 		for link in region.road_links:
@@ -258,7 +260,12 @@ static func resolve(region) -> Dictionary:
 	var coverage: Dictionary = {}
 	var charged: Dictionary = {}
 	var policies: Array = region.street_policies.duplicate()
-	policies.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return int(a.id) < int(b.id))
+	# Narrow lanes first, whenever enacted: the room they free is there for
+	# every other policy.
+	policies.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		var a_narrow: bool = a.kind == Section.NARROW_LANES
+		var b_narrow: bool = b.kind == Section.NARROW_LANES
+		return a_narrow if a_narrow != b_narrow else int(a.id) < int(b.id))
 	for policy in policies:
 		var kind: String = policy.kind
 		var diet: bool = policy.options.get("road_diet", false)
@@ -426,6 +433,8 @@ const AREA_CHOICES := [
 	["Painted bike lanes on local streets", Section.BIKE_LANE, [Roads.LOCAL], ""],
 	["No parking on arterials", Section.NO_PARKING, [Roads.ARTERIAL], ""],
 	["No parking where trams run", Section.NO_PARKING, [Roads.LOCAL, Roads.COLLECTOR, Roads.ARTERIAL], "tram"],
+	["Narrow lanes where buses and trams run (slower cars, room for their lanes)", Section.NARROW_LANES, [Roads.LOCAL, Roads.COLLECTOR, Roads.ARTERIAL], "transit"],
+	["Narrow lanes on local streets", Section.NARROW_LANES, [Roads.LOCAL], ""],
 ]
 
 

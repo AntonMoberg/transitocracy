@@ -47,7 +47,7 @@ func _run() -> void:
 		_check(Section.used_m(section) <= Section.row_m(Section.base_link_section(link)) + 0.02, "road %d is no wider than its right of way" % link.id)
 		_check(Section.car_lanes(section) == link.lanes_per_direction or Section.count(section, Section.BUS) == 0, "without a road diet road %d keeps its car lanes" % link.id)
 	for gap in covered.gaps:
-		_check(gap.reason in [Section.NO_ROOM, Section.LAST_CAR_LANE, Section.NEEDS_DIET, Section.NOT_HERE, Policies.TAKEN], "a gap says why (%s)" % gap.reason)
+		_check(gap.reason in [Section.NO_ROOM, Section.LAST_CAR_LANE, Section.NEEDS_DIET, Section.NEEDS_NARROW, Section.NOT_HERE, Policies.TAKEN], "a gap says why (%s)" % gap.reason)
 	# A worker's copy keeps them.
 	var copy = RegionSnapshot.copy_region(region)
 	_check(_treated(copy, Section.BUS_LANE).size() == bus_roads.size(), "a region copy keeps the treatments")
