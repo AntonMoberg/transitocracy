@@ -169,6 +169,32 @@ static func _side_strips(additions:Array,section:String,path:PackedVector2Array,
 				var b:=offset_path(path,(at+.09)*.001)
 				for i in range(1,path.size()):
 					additions.append({"identity":"%s:rail:%s:%s:%d"%[identity,side,rail,i],"kind":"block","layer":"street_details","points":PackedVector2Array([a[i-1],a[i],b[i],b[i-1]]),"color":RAIL_COLOR,"min_ppk":1500.0})
+	_lane_symbols(additions,section,path,identity,side,own)
+
+
+## Painted symbols along a stretch's bus and bike lanes on one side, read by
+## those coming along them: "BUS", "TAXI" and an arrow in a bus lane, a
+## bicycle and an arrow in a bike lane, every SYMBOL_EVERY_M.
+static func _lane_symbols(additions:Array,section:String,path:PackedVector2Array,identity:String,side:float,own:int) -> void:
+	var length_m:float=Topology.length(path)*1000.0
+	# Traffic keeps right: the right side (-1) runs along the path.
+	var ahead:float=1.0 if side<0.0 else -1.0
+	for placed in Section.layout(section,1,own):
+		var kind:String=placed[0]
+		if kind!=Section.BUS and kind!=Section.BIKE: continue
+		var pieces:Array=_bus_symbol() if kind==Section.BUS else _bike_symbol()
+		var reach:float=BUS_SYMBOL_M if kind==Section.BUS else BIKE_SYMBOL_M
+		var middle:float=(float(placed[1])+float(placed[2]))*.5
+		var count:int=0
+		var along:float=SYMBOL_MARGIN_M
+		while along+reach<=length_m-SYMBOL_MARGIN_M:
+			var station:float=along if ahead>0.0 else length_m-along
+			var sample:=Topology.sample(path,clampf(station*.001,0.0,Topology.length(path)))
+			var forward:Vector2=Vector2(sample.direction)*ahead
+			var origin:Vector2=_station_point(path,station*.001,side*middle*.001)
+			_paint(additions,"%s:symbol:%s:%s:%d"%[identity,kind,side,count],pieces,origin,forward)
+			count+=1
+			along+=SYMBOL_EVERY_M
 
 
 ## The point `station` km along `path` (carried on straight past its ends),
@@ -487,6 +513,12 @@ static func prepare(source:Dictionary) -> void:
 		# From the kerb to the middle of its sidewalk: where crosswalks over
 		# the streets it meets continue its sidewalk.
 		var walk:float=Section.crossing_line(_street(f),f.get("lanes",1))
+		# The lanes of an arm coming in to a node: on the path's left where
+		# the arm runs along it (traffic in comes against the path).
+		var road_class:String=_road_class(f)
+		var street:String=_street(f)
+		var lanes:int=f.get("lanes",1)
+		var lanes_in:=func(along:bool)->Dictionary:return {"road_class":road_class,"section":street,"lanes":lanes,"own":Section.SIDE_LEFT if along else Section.SIDE_RIGHT}
 		# Managed collector paths can contain through-junction vertices rather
 		# than separate links. Register their arms alongside endpoint arms.
 		for index in range(1,f.points.size()-1):
@@ -498,7 +530,7 @@ static func prepare(source:Dictionary) -> void:
 			node.urban=node.urban or f.get("urban",false) or f.get("local",false)
 			node.half=maxf(node.half,half)
 			for direction in [(f.points[index-1]-point).normalized(),(f.points[index+1]-point).normalized()]:
-				if not node.arms.any(func(arm):return arm.direction.dot(direction)>.995): node.arms.append({"direction":direction,"half":half,"inner":inner,"kerb":kerb,"style":style,"walk":walk})
+				if not node.arms.any(func(arm):return arm.direction.dot(direction)>.995): node.arms.append({"direction":direction,"half":half,"inner":inner,"kerb":kerb,"style":style,"walk":walk}.merged(lanes_in.call(direction.dot(f.points[index+1]-point)>0.0)))
 		for junction in f.get("junctions",[]):
 			var station:float=junction.station_km
 			var sample:=Topology.sample(f.points,station)
@@ -508,7 +540,7 @@ static func prepare(source:Dictionary) -> void:
 			nodes[key].urban=nodes[key].urban or f.get("urban",false) or f.get("local",false)
 			nodes[key].half=maxf(nodes[key].half,half)
 			for direction in [sample.direction,-Topology.sample(f.points,maxf(0,station-.00001)).direction]:
-				if not nodes[key].arms.any(func(arm):return arm.direction.dot(direction)>.995): nodes[key].arms.append({"direction":direction,"half":half,"inner":inner,"kerb":kerb,"style":style,"walk":walk})
+				if not nodes[key].arms.any(func(arm):return arm.direction.dot(direction)>.995): nodes[key].arms.append({"direction":direction,"half":half,"inner":inner,"kerb":kerb,"style":style,"walk":walk}.merged(lanes_in.call(direction.dot(sample.direction)>0.0)))
 		for index in [0,f.points.size()-1]:
 			var point:Vector2=f.points[index]
 			if separated_at(f,point): continue
@@ -516,7 +548,7 @@ static func prepare(source:Dictionary) -> void:
 			var key:=node_key(point)
 			if not nodes.has(key): nodes[key]={"point":point,"arms":[],"urban":false,"half":half}
 			var node:Dictionary=nodes[key]
-			if not node.arms.any(func(arm):return arm.direction.dot(direction)>.995): node.arms.append({"direction":direction,"half":half,"inner":inner,"kerb":kerb,"style":style,"walk":walk})
+			if not node.arms.any(func(arm):return arm.direction.dot(direction)>.995): node.arms.append({"direction":direction,"half":half,"inner":inner,"kerb":kerb,"style":style,"walk":walk}.merged(lanes_in.call(index==0)))
 			node.urban=node.urban or f.get("local",false) or f.get("urban",false)
 			node.half=maxf(node.half,half)
 		if f.get("urban",false) or f.get("local",false):
@@ -710,6 +742,7 @@ static func prepare(source:Dictionary) -> void:
 		additions.append({"identity":"junction:%s" % key,"kind":"block","layer":"junctions","points":_junction_patch(node),"color":Color("aebdcd"),"min_ppk":500.0})
 		var arms:Array=node.arms.duplicate()
 		arms.sort_custom(func(a,b):return a.direction.angle()<b.direction.angle())
+		_junction_arrows(additions,key,node,nodes,junction_grid)
 		# The road round each corner's curve: crosswalks reach its kerb.
 		var fillets:Array=[]
 		for i in range(arms.size()):
@@ -798,3 +831,182 @@ static func prepare(source:Dictionary) -> void:
 	source["label_grid"]=label_grid
 	source["parking_bays"]=bays
 	source["stop_lines"]=stop_lines
+
+
+# Painted symbols, drawn in their own frame in metres: x to the right of the
+# way they are read, y ahead; each piece a convex quad or triangle.
+
+const SYMBOL_EVERY_M:=60.0
+const SYMBOL_MARGIN_M:=6.0
+const BUS_SYMBOL_M:=13.5
+const BIKE_SYMBOL_M:=7.5
+const LETTER_W:=.6
+const LETTER_H:=2.5
+const LETTER_GAP:=.15
+const STROKE:=.12
+## Lane arrows: their tip this far behind the stop line.
+const ARROW_BACK_M:=2.0
+const ARROW_M:=4.2
+
+
+## `pieces` (symbol frame, metres) painted with their origin at `origin` (km),
+## y along `forward`.
+static func _paint(additions:Array,identity:String,pieces:Array,origin:Vector2,forward:Vector2) -> void:
+	# The right of `forward`, as offset_path's right side (-1).
+	var right:Vector2=-forward.orthogonal()
+	for index in range(pieces.size()):
+		var points:=PackedVector2Array()
+		for local in pieces[index]:
+			points.append(origin+(right*local.x+forward*local.y)*.001)
+		additions.append({"identity":"%s:%d"%[identity,index],"kind":"block","layer":"street_details","points":points,"color":PAINT_COLOR,"min_ppk":2000.0})
+
+
+static func _rect(x0:float,y0:float,x1:float,y1:float) -> PackedVector2Array:
+	return PackedVector2Array([Vector2(x0,y0),Vector2(x1,y0),Vector2(x1,y1),Vector2(x0,y1)])
+
+
+## A stroke from `a` to `b`, `width` wide.
+static func _bar(a:Vector2,b:Vector2,width:float) -> PackedVector2Array:
+	var across:Vector2=(b-a).normalized().orthogonal()*width*.5
+	return PackedVector2Array([a-across,b-across,b+across,a+across])
+
+
+## An arrowhead at `tip`, pointing along `toward`.
+static func _head(tip:Vector2,toward:Vector2,length:float=1.1,width:float=.7) -> PackedVector2Array:
+	var base:Vector2=tip-toward*length
+	var across:Vector2=toward.orthogonal()*width*.5
+	return PackedVector2Array([base-across,tip,base+across])
+
+
+## A letter's strokes in a cell `x0` across, `y0` ahead, LETTER_W by
+## LETTER_H. (Block capitals of the few words painted: B U S T A X I.)
+static func _letter(ch:String,x0:float,y0:float) -> Array:
+	var tx:float=STROKE/LETTER_W
+	var ty:float=STROKE/LETTER_H
+	var cell:Array=[]
+	match ch:
+		"B": cell=[[0,0,tx,1],[0,1-ty,.8,1],[0,.5-ty*.5,.8,.5+ty*.5],[0,0,.8,ty],[1-tx,.5+ty*.5,1,1-ty],[1-tx,ty,1,.5-ty*.5]]
+		"U": cell=[[0,ty,tx,1],[1-tx,ty,1,1],[tx,0,1-tx,ty]]
+		"S": cell=[[tx,1-ty,1,1],[0,.5+ty*.5,tx,1-ty],[tx,.5-ty*.5,1-tx,.5+ty*.5],[1-tx,ty,1,.5-ty*.5],[0,0,1-tx,ty]]
+		"T": cell=[[0,1-ty,1,1],[.5-tx*.5,0,.5+tx*.5,1-ty]]
+		"A": cell=[[0,0,tx,1-ty],[1-tx,0,1,1-ty],[tx,1-ty,1-tx,1],[tx,.45,1-tx,.45+ty]]
+		"I": cell=[[.5-tx*.5,0,.5+tx*.5,1]]
+	var result:Array=[]
+	for r in cell:
+		result.append(_rect(x0+float(r[0])*LETTER_W,y0+float(r[1])*LETTER_H,x0+float(r[2])*LETTER_W,y0+float(r[3])*LETTER_H))
+	if ch=="X":
+		var a:=Vector2(x0,y0)
+		var w:=Vector2(LETTER_W,0.0)
+		var h:=Vector2(0.0,LETTER_H)
+		var t:=Vector2(STROKE,0.0)
+		result.append(PackedVector2Array([a,a+t,a+w+h,a+w+h-t]))
+		result.append(PackedVector2Array([a+w-t,a+w,a+h+t,a+h]))
+	return result
+
+
+## A word centred across the lane, its foot `y0` ahead.
+static func _word(text:String,y0:float) -> Array:
+	var width:float=text.length()*LETTER_W+(text.length()-1)*LETTER_GAP
+	var result:Array=[]
+	for index in range(text.length()):
+		result.append_array(_letter(text[index],-width*.5+index*(LETTER_W+LETTER_GAP),y0))
+	return result
+
+
+## A lane arrow from y 0 to ARROW_M: straight on, and branches to the left
+## and right turns allowed from the lane.
+static func _arrow(left:bool,straight:bool,right:bool) -> Array:
+	var result:Array=[]
+	var stem:float=ARROW_M-1.1 if straight else 2.0
+	result.append(_rect(-.08,0.0,.08,stem))
+	if straight:
+		result.append(_head(Vector2(0.0,ARROW_M),Vector2(0.0,1.0)))
+	for turn in [[left,-1.0],[right,1.0]]:
+		if not turn[0]: continue
+		var from:=Vector2(0.0,1.4 if straight else stem-.1)
+		var toward:Vector2=Vector2(float(turn[1]),1.0).normalized()
+		var end:Vector2=from+toward*.75
+		result.append(_bar(from,end,.16))
+		result.append(_head(end+toward*.9,toward,.9,.6))
+	return result
+
+
+## "BUS" over "TAXI" and an arrow, read from the lane's way: the word
+## further ahead is read first.
+static func _bus_symbol() -> Array:
+	var result:Array=_word("TAXI",0.0)
+	result.append_array(_word("BUS",LETTER_H+1.2))
+	var arrow:Array=_arrow(false,true,false)
+	for piece in arrow:
+		var moved:=PackedVector2Array()
+		for point in piece:
+			moved.append(point+Vector2(0.0,LETTER_H*2.0+3.0))
+		result.append(moved)
+	return result
+
+
+## A bicycle seen from the side, upright to the rider coming along, and an
+## arrow ahead of it.
+static func _bike_symbol() -> Array:
+	var result:Array=[]
+	for wheel in [Vector2(-.5,.38),Vector2(.5,.38)]:
+		for step in range(10):
+			var a:float=TAU*step/10.0
+			var b:float=TAU*(step+1)/10.0
+			result.append(PackedVector2Array([wheel+Vector2.from_angle(a)*.26,wheel+Vector2.from_angle(b)*.26,wheel+Vector2.from_angle(b)*.36,wheel+Vector2.from_angle(a)*.36]))
+	var rear:=Vector2(-.5,.38)
+	var front:=Vector2(.5,.38)
+	var crank:=Vector2(-.05,.38)
+	var seat:=Vector2(-.22,.9)
+	var head:=Vector2(.36,.9)
+	for bar in [[rear,crank],[rear,seat],[seat,crank],[seat,head],[head,crank],[head,front],[head,Vector2(.28,1.08)],[Vector2(-.34,.95),Vector2(-.1,.95)]]:
+		result.append(_bar(bar[0],bar[1],.08))
+	# About 1.1 m across, in a 1.8 m lane, and stretched along it, as
+	# painted (it is seen at a slant).
+	for index in range(result.size()):
+		var scaled:=PackedVector2Array()
+		for point in result[index]:
+			scaled.append(point*Vector2(.65,1.6))
+		result[index]=scaled
+	for piece in _arrow(false,true,false):
+		var moved:=PackedVector2Array()
+		for point in piece:
+			moved.append(point*Vector2(1.0,.7)+Vector2(0.0,2.6))
+		result.append(moved)
+	return result
+
+
+## Lane arrows before a junction on its collector and arterial arms: in each
+## car lane coming in, a few metres behind the stop line, the moves it
+## allows (left turns from the inner lane, right from the outer, as cars
+## take them; TrafficLayer).
+static func _junction_arrows(additions:Array,key:Vector2i,node:Dictionary,nodes:Dictionary,junction_grid:Dictionary) -> void:
+	for arm_id in range(node.arms.size()):
+		var arm:Dictionary=node.arms[arm_id]
+		if not String(arm.get("road_class","")) in ["Collector","Arterial"] or arm.has("band"): continue
+		var travel:Vector2=-Vector2(arm.direction)
+		var moves:Array=[false,false,false] # left, straight, right
+		for other in node.arms:
+			if other==arm: continue
+			var bend:float=travel.angle_to(other.direction)
+			if absf(bend)<.6: moves[1]=true
+			elif bend<0.0 and bend>-2.6: moves[0]=true
+			elif bend>0.0 and bend<2.6: moves[2]=true
+		# Coming in, against the arm's way out: the drawn path's left side
+		# where the arm runs along it.
+		var cars:Array=Section.moving(String(arm.section),int(arm.lanes),int(arm.own)).filter(func(lane:Array)->bool:return lane[0]==Section.CAR)
+		if cars.is_empty(): continue
+		var tip_m:float=float(arm.get("crosswalk",node.clearance))*1000.0+3.5+ARROW_BACK_M
+		var neighbour:Variant=_neighbour_along(nodes,junction_grid,key,arm.direction)
+		if neighbour!=null and float(neighbour[2])*1000.0<(tip_m+ARROW_M)*2.0+2.0: continue
+		for index in range(cars.size()):
+			var left:bool=moves[0] and index==0
+			var right:bool=moves[2] and index==cars.size()-1
+			var straight:bool=moves[1]
+			if not (left or straight or right):
+				left=moves[0]
+				right=moves[2] and not left
+			# The right of coming in (against the arm) is the arm's orthogonal().
+			var origin:Vector2=node.point+Vector2(arm.direction)*(tip_m+ARROW_M)*.001+Vector2(arm.direction).orthogonal()*float(cars[index][1])*.001
+			_paint(additions,"arrow:%s:%d:%d"%[key,arm_id,index],_arrow(left,straight,right),origin,travel)
+

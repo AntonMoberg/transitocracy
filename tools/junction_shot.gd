@@ -39,6 +39,15 @@ func _run() -> void:
 			best = ends[key][0]
 	if best != null:
 		shots.append(["main", best, Vector2.RIGHT])
+		# A bus lane and a bike lane on the roads leaving it, to see their
+		# painted symbols.
+		var refs: Array = []
+		for link in region.road_links:
+			if link.road_class != "Highway" and link.points.size() >= 2 and (link.points[0].distance_to(best) < 0.001 or link.points[-1].distance_to(best) < 0.001):
+				refs.append({"link_id": link.id})
+		main.enact_street_policy("bus_lane", {"corridor": refs.slice(0, 2)})
+		main.enact_street_policy("bike_lane", {"corridor": refs.slice(0, 2)})
+		await _settle(60)
 	# A district's local streets: a node where four of its streets meet.
 	for neighborhood in region.neighborhoods:
 		var layout = neighborhood.street_layout
@@ -76,6 +85,12 @@ func _run() -> void:
 		for offset in [Vector2(0.06, 0.0), Vector2(0.0, 0.06), Vector2(-0.06, 0.0), Vector2(0.0, -0.06)]:
 			view.look_at_km(best + offset, 0.08)
 			await _shot("along_%d_%d" % [roundi(offset.x * 100), roundi(offset.y * 100)])
+		# The approach to the junction, close: lane arrows and lane symbols.
+		for offset in [Vector2(0.03, 0.0), Vector2(0.0, 0.03), Vector2(-0.03, 0.0), Vector2(0.0, -0.03)]:
+			view.look_at_km(best + offset, 0.04)
+			view.distance = 45.0
+			view._update_camera()
+			await _shot("near_%d_%d" % [roundi(offset.x * 100), roundi(offset.y * 100)])
 	# The same on the map.
 	main.set_3d_view(false)
 	for shot in shots:
