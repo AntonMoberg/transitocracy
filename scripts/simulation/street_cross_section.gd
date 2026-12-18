@@ -37,11 +37,11 @@ const PARKING_M := 2.4
 const LANE_M := 3.25
 const STREET_LANE_M := 3.0
 const HIGHWAY_LANE_M := 3.6
-const KERB_M := 0.15
+const KERB_M := 0.2
 const BIKE_M := 1.8
 const TRAM_M := 3.25
 ## The narrowest verge (behind the kerb) and sidewalk of a street.
-const VERGE_M := 0.8
+const VERGE_M := 0.75
 const WALK_M := 1.5
 ## A sidewalk is widened to this; room beyond it is lawn verge.
 const WALK_MAX_M := 3.0
@@ -647,7 +647,7 @@ const DIET_KEY := "road_diet"
 ## Width each side a treatment needs, in metres. A protected bike lane is a
 ## 2.0 m cycle track behind a 0.6 m buffer.
 const PROTECTED_BIKE_M := 2.0
-const PROTECTED_BUFFER_M := 0.6
+const PROTECTED_BUFFER_M := 0.55
 const TREATMENT_M := {TRAM_LANE: TRAM_M, BUS_LANE: LANE_M, BIKE_LANE: BIKE_M, BIKE_PROTECTED: PROTECTED_BIKE_M + PROTECTED_BUFFER_M, NO_PARKING: 0.0}
 ## Sources of room, in the order they are taken from.
 const SPARE := "spare"

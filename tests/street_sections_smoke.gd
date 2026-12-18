@@ -23,12 +23,12 @@ func _initialize() -> void:
 				used += float(strip[1])
 			if not highway:
 				# The walks fill the right of way where the lanes leave room.
-				var room: float = Section.row_m(road_class, lanes) * 0.5 - (travel * 0.5 + parking + 0.15 + 0.8 + 1.5)
+				var room: float = Section.row_m(road_class, lanes) * 0.5 - (travel * 0.5 + parking + Section.KERB_M + Section.VERGE_M + Section.WALK_M)
 				if room >= 0.0:
 					_check(is_equal_approx(snappedf(used, 0.01), Section.row_m(road_class, lanes) * 0.5), label + " fills its right of way (%.2f)" % used)
 					_check(is_equal_approx(Section.widening(road_class, lanes), room), label + " widening")
 				_check(Section.sidewalk(road_class, lanes) >= 1.5 and Section.sidewalk(road_class, lanes) <= Section.WALK_MAX_M, label + " sidewalk")
-				_check(Section.verge(road_class, lanes) >= 0.95 - 0.001, label + " verge")
+				_check(Section.verge(road_class, lanes) >= Section.KERB_M + Section.VERGE_M - 0.001, label + " verge")
 			_check(Section.front(road_class, lanes) == 0.0, label + " leaves no lawn in front of the lots")
 			_check(Section.car_lanes(road_class, lanes) == lanes, label + " car lanes")
 			var id: String = Section.preset_id(road_class, lanes)
