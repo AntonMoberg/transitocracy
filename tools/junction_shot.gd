@@ -71,6 +71,11 @@ func _run() -> void:
 		view.distance = 14.0
 		view._update_camera()
 		await _shot(shot[0] + "_corner")
+	# Along the main road's streets away from the junction.
+	if best != null:
+		for offset in [Vector2(0.06, 0.0), Vector2(0.0, 0.06), Vector2(-0.06, 0.0), Vector2(0.0, -0.06)]:
+			view.look_at_km(best + offset, 0.08)
+			await _shot("along_%d_%d" % [roundi(offset.x * 100), roundi(offset.y * 100)])
 	# The same on the map.
 	main.set_3d_view(false)
 	for shot in shots:

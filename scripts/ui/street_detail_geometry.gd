@@ -39,6 +39,8 @@ const CROSSWALK_GAP_M:=0.3
 ## A corner's kerb curves round on this radius (less on narrow streets).
 const CORNER_RADIUS_M:=4.0
 const PAINT_M:=.12
+## How far a stall's mark reaches from the lane edge toward the kerb.
+const STALL_TICK_M:=1.2
 const PAINT_COLOR:=Color(.96,.96,.94)
 const NO_PARKING_COLOR:=Color(.82,.32,.29)
 const MapStyle:=preload("res://scripts/ui/map_style.gd")
@@ -101,6 +103,8 @@ static func _markings(additions:Array,f:Dictionary,path:PackedVector2Array,ident
 				red.append(_station_point(path,corner[0]*.001,side*corner[1]*.001))
 			additions.append({"identity":identity+":kerb:red:%s:%d" % [side,end],"kind":"block","layer":"junctions","points":red,"color":NO_PARKING_COLOR,"lift":0.13,"min_ppk":1000.0})
 		if limits[1]-limits[0]<STALL_M: continue
+		# The parking lane's edge, a solid line along all of it.
+		additions.append({"identity":identity+":parking_edge:%s" % side,"kind":"line","layer":"street_details","points":offset_path(Topology.slice(path,limits[0]*.001,limits[1]*.001),side*(edge_m+PAINT_M*.5)*.001),"meters":PAINT_M,"slot":-7,"min_ppk":2000.0})
 		for end in range(2):
 			if _side_back(backs[end],side)>=0.0:
 				additions.append({"identity":identity+":stall_end:%s:%d" % [side,end],"kind":"block","layer":"street_details","points":_l_mark(path,limits[end]*.001,side,edge_m,1.0 if end==0 else -1.0),"color":PAINT_COLOR,"min_ppk":2000.0})
@@ -439,12 +443,13 @@ static func _town_runs(points:PackedVector2Array,low:float,high:float,urban_grid
 
 
 ## A parallel-parking T at `station` km, where two stalls meet: a 2.4 m line
-## along the travel lane's edge (the stalls run along the road) and a short
-## 0.6 m tick toward the kerb between them. Its first point is the line's
+## along the travel lane's edge (the stalls run along the road; the parking
+## lane's edge line runs on through it) and a STALL_TICK_M tick toward the
+## kerb between them. Its first point is the line's
 ## middle, from which the whole shape can be fanned.
 static func _t_mark(path:PackedVector2Array,station:float,side:float,edge_m:float) -> PackedVector2Array:
 	var bar:=1.2
-	var stem:=.6
+	var stem:=STALL_TICK_M
 	var paint:=PAINT_M
 	var corners:=[[0.0,0.0],[bar,0.0],[bar,paint],[paint*.5,paint],[paint*.5,paint+stem],[-paint*.5,paint+stem],[-paint*.5,paint],[-bar,paint],[-bar,0.0]]
 	var result:=PackedVector2Array()
@@ -458,7 +463,7 @@ static func _t_mark(path:PackedVector2Array,station:float,side:float,edge_m:floa
 ## (`inward`: +1 along the path, -1 against it).
 static func _l_mark(path:PackedVector2Array,station:float,side:float,edge_m:float,inward:float) -> PackedVector2Array:
 	var bar:=1.2
-	var stem:=.6
+	var stem:=STALL_TICK_M
 	var paint:=PAINT_M
 	var corners:=[[-paint*.5,0.0],[bar,0.0],[bar,paint],[paint*.5,paint],[paint*.5,paint+stem],[-paint*.5,paint+stem]]
 	var result:=PackedVector2Array()
