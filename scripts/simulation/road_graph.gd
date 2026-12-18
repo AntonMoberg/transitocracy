@@ -19,26 +19,15 @@ const TRANSIT_ONLY_LANES := 0.001
 const TRANSIT_ONLY_KMH := 1.0
 
 
-## Narrow lanes (a street policy) slow it (StreetCrossSection.speed_factor).
 static func link_speed_kmh(region, link) -> float:
 	if link.lanes_per_direction <= 0:
 		return TRANSIT_ONLY_KMH
-	var factor: float = 1.0 if link.treatments.is_empty() else CrossSection.speed_factor(CrossSection.link_section(link), link.road_class, link.lanes_per_direction)
 	if link.from_node_id < 0 or link.to_node_id < 0 or maxi(link.from_node_id, link.to_node_id) >= region.road_nodes.size():
-		return free_speed_kmh(link.road_class) * factor
+		return free_speed_kmh(link.road_class)
 	var city_id: int = region.road_nodes[link.from_node_id].city_id
 	if city_id >= 0 and region.road_nodes[link.to_node_id].city_id == city_id:
-		return TOWN_SPEEDS_KMH.get(link.road_class, free_speed_kmh(link.road_class)) * factor
-	return free_speed_kmh(link.road_class) * factor
-
-
-## How fast cars go on a district's street, km/h: its class's speed, slower
-## with narrow lanes.
-static func edge_speed_kmh(layout, edge_id: int) -> float:
-	var speed: float = free_speed_kmh(layout.classes[edge_id])
-	if not layout.treatments.has(edge_id):
-		return speed
-	return speed * CrossSection.speed_factor(CrossSection.edge_section(layout, edge_id), layout.classes[edge_id])
+		return TOWN_SPEEDS_KMH.get(link.road_class, free_speed_kmh(link.road_class))
+	return free_speed_kmh(link.road_class)
 
 
 static func free_speed_kmh(road_class: String) -> float:

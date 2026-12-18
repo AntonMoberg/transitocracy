@@ -15,7 +15,7 @@ const TRACK := "track"     # tram track (laid by the line itself: never charged 
 const ONE_OFF_PER_KM := {PAINT: 15000.0, KERB: 450000.0, BARRIER: 180000.0, TRACK: 0.0}
 ## Upkeep a km a day, by treatment.
 const UPKEEP_PER_KM_DAY := {
-	Section.BUS_LANE: 12.0, Section.TRAM_LANE: 12.0, Section.BIKE_LANE: 6.0, Section.BIKE_PROTECTED: 14.0, Section.NO_PARKING: 2.0, Section.NARROW_LANES: 2.0,
+	Section.BUS_LANE: 12.0, Section.TRAM_LANE: 12.0, Section.BIKE_LANE: 6.0, Section.BIKE_PROTECTED: 14.0, Section.NO_PARKING: 2.0,
 }
 
 

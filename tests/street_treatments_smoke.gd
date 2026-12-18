@@ -29,10 +29,10 @@ func _initialize() -> void:
 	# A bus lane: on a collector at the kerb, in place of the parking.
 	var bus: Dictionary = Section.derive("Collector", 1, collector_row, {Section.BUS_LANE: Section.BOTH})
 	_check(bus.missing.is_empty() and Section.count(bus.id, Section.BUS) == 1 and Section.car_lanes(bus.id) == 1, "a collector takes a bus lane each way")
-	# A local street has 3.2 m to spare a side, just short of a lane, and one
-	# car lane, never taken: narrower car lanes would make the room.
+	# A local street has 3.2 m to spare a side, short of a lane, and one car
+	# lane: never the last one.
 	var tight: Dictionary = Section.derive("Local", 1, local_row, {Section.BUS_LANE: Section.BOTH}, true)
-	_check(tight.id == "local-1" and tight.missing.size() == 2 and tight.missing[0].reason == Section.NEEDS_NARROW, "a local bus lane needs narrower lanes, not its last car lane (%s)" % str(tight.missing))
+	_check(tight.id == "local-1" and tight.missing.size() == 2 and tight.missing[0].reason == Section.LAST_CAR_LANE, "a bus lane would take a local street's last car lane (%s)" % str(tight.missing))
 	# An arterial: the reserve lawn holds a bus lane; the parking stays and the
 	# bus lane lies inside it.
 	var arterial: Dictionary = Section.derive("Arterial", 2, arterial_row, {Section.BUS_LANE: Section.BOTH})
@@ -73,22 +73,6 @@ func _initialize() -> void:
 				_check(Section.car_lanes(derived.id) >= 1, "%s %d keeps a car lane each way" % [road_class, lanes])
 				if not allow:
 					_check(Section.car_lanes(derived.id) == lanes, "%s %d keeps its car lanes without a road diet" % [road_class, lanes])
-	# A local street's own transit lane needs narrower car lanes; with them
-	# it runs at the kerb (kerbside stops), and cars go slower.
-	var local_bus: Dictionary = Section.derive("Local", 1, local_row, {Section.BUS_LANE: Section.BOTH})
-	_check(local_bus.missing.size() == 2 and local_bus.missing[0].reason == Section.NEEDS_NARROW, "a local bus lane needs narrower lanes (%s)" % str(local_bus.missing))
-	for kind in [Section.BUS_LANE, Section.TRAM_LANE]:
-		var narrowed: Dictionary = Section.derive("Local", 1, local_row, {kind: Section.BOTH, Section.NARROW_LANES: Section.BOTH})
-		var moving: Array = Section.moving(narrowed.id)
-		_check(narrowed.missing.is_empty() and moving[-1][0] == (Section.BUS if kind == Section.BUS_LANE else Section.TRAM) and Section.car_lanes(narrowed.id) == 1, "%s on a local street with narrow lanes, at the kerb (%s)" % [kind, str(Section.strips(narrowed.id))])
-		_check(is_equal_approx(Section.speed_factor(narrowed.id, "Local"), Section.NARROW_SPEED), "narrow lanes slow the cars")
-	_check(Section.speed_factor("local-1", "Local") == 1.0, "usual lanes, usual speed")
-	# A collector's tram lane runs at the kerb, an arterial's beside the middle.
-	var collector_tram: Array = Section.moving(Section.derive("Collector", 1, collector_row, {Section.TRAM_LANE: Section.BOTH}).id)
-	_check(collector_tram[-1][0] == Section.TRAM, "a collector's tram lane at the kerb")
-	# Narrow lanes alone widen the sidewalk.
-	var calm: String = Section.derive("Local", 1, local_row, {Section.NARROW_LANES: Section.BOTH}).id
-	_check(Section.sidewalk(calm) > Section.sidewalk("Local") and Section.used_m(calm) <= local_row + 0.02, "narrow lanes alone widen the sidewalk")
 	# Highways take none.
 	_check(Section.derive("Highway", 2, 50.0, {Section.BUS_LANE: Section.BOTH}).missing[0].reason == Section.NOT_HERE, "highways take no treatments")
 	for error in errors:

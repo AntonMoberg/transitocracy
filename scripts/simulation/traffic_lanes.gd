@@ -151,7 +151,7 @@ static func collect(region, city_id: int, reach: Rect2) -> Array:
 				continue
 			var ends: Vector2 = layout.edges[edge_id]
 			var path: PackedVector2Array = layout.edge_paths.get(edge_id, PackedVector2Array([layout.nodes[int(ends.x)], layout.nodes[int(ends.y)]]))
-			result.append({"key": "l%d:%d" % [neighborhood_id, edge_id], "path": path, "class": Roads.LOCAL, "section": Section.edge_section(layout, edge_id), "lanes": Section.car_lanes(Section.edge_section(layout, edge_id)), "speed": RoadGraph.edge_speed_kmh(layout, edge_id) / 3.6, "source": [1, neighborhood_id, edge_id], "stations": PackedFloat32Array(), "separated": layout.grade_separated_edges.has(edge_id)})
+			result.append({"key": "l%d:%d" % [neighborhood_id, edge_id], "path": path, "class": Roads.LOCAL, "section": Section.edge_section(layout, edge_id), "lanes": Section.car_lanes(Section.edge_section(layout, edge_id)), "speed": RoadGraph.free_speed_kmh(Roads.LOCAL) / 3.6, "source": [1, neighborhood_id, edge_id], "stations": PackedFloat32Array(), "separated": layout.grade_separated_edges.has(edge_id)})
 	return result
 
 

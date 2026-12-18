@@ -46,7 +46,7 @@ static func prepare(region, state, previous_state = null, unix_seconds: int = -1
 		served.resize(count)
 		for edge_id in range(count):
 			enabled[edge_id] = 1 if layout.phases[edge_id] <= plan.completed_phase and not layout.closed_edges.has(edge_id) else 0
-			costs.append(layout.lengths[edge_id] * 60.0 / RoadGraph.edge_speed_kmh(layout, edge_id) + (waits[edge_id] if edge_id < waits.size() else 0.0))
+			costs.append(layout.lengths[edge_id] * 60.0 / RoadGraph.free_speed_kmh(layout.classes[edge_id]) + (waits[edge_id] if edge_id < waits.size() else 0.0))
 		var adjacency: Array = Paths.adjacency(layout.nodes.size(), layout.edges, enabled)
 		var tree_result: Dictionary = Paths.tree(adjacency, costs, portals)
 		var record: Dictionary = {"queues": queues, "served": served, "tree": tree_result, "hour": -1, "entered": float(old.get("entered", 0.0)), "discharged": float(old.get("discharged", 0.0)), "wait_minutes": float(old.get("wait_minutes", 0.0)), "queued": float(old.get("queued", 0.0))}

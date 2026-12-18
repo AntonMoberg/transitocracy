@@ -9,7 +9,7 @@ const Policies = preload("res://scripts/simulation/street_policies.gd")
 
 const COLORS := {
 	Section.TRAM_LANE: Color("a0712c"), Section.BUS_LANE: Color("c0392b"), Section.BIKE_PROTECTED: Color("1f7a46"),
-	Section.BIKE_LANE: Color("4caf6a"), Section.NO_PARKING: Color("7f8a94"), Section.NARROW_LANES: Color("8e7cc3"),
+	Section.BIKE_LANE: Color("4caf6a"), Section.NO_PARKING: Color("7f8a94"),
 }
 const GAP_COLOR := Color("e67e22")
 
@@ -65,8 +65,7 @@ static func _shown(section: String, treatments: Dictionary) -> String:
 			Section.NO_PARKING:
 				if Section.parking(section) <= 0.0:
 					return kind
-	# Narrow lanes alone show only where nothing else does.
-	return Section.NARROW_LANES if treatments.has(Section.NARROW_LANES) else ""
+	return ""
 
 
 ## The text for a point on the map: the nearest marked road within `reach_km`,
