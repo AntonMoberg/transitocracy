@@ -4110,7 +4110,7 @@ func set_district_placing(template_id:String) -> void:
 
 ## Left click places, right click turns; dragging with the middle button pans.
 func _district_input(event:InputEvent) -> bool:
-	if map_mode!="Zoning" or district_placing.is_empty(): return false
+	if map_mode!="Zoning" or (district_placing.is_empty() and not district_ghost.get("staged",false)): return false
 	if district_ghost.get("staged",false):
 		# A staged district stays put: clicks pick its blocks.
 		if event is InputEventMouseButton and not event.pressed and event.button_index==MOUSE_BUTTON_LEFT and pointer_down and not pointer_dragged:
@@ -4152,6 +4152,13 @@ func _draw_staged_district(pen,outline:PackedVector2Array) -> void:
 		if line.selected:
 			pen.draw_polyline(screen, Color("ffd65c"), weight + 4.0, true)
 		pen.draw_polyline(screen, Color("f4f1e8") if line["class"] != "Arterial" else Color("fbe3a4"), weight, true)
+	# Blocks a redesign demolishes and rebuilds.
+	for polygon in district_ghost.get("lost", []):
+		var lost_outline := _screen_polyline(polygon)
+		if lost_outline.size() >= 3:
+			pen.draw_colored_polygon(lost_outline, Color(0.85, 0.2, 0.15, 0.35))
+			lost_outline.append(lost_outline[0])
+			pen.draw_polyline(lost_outline, Color("d9452b"), 2.0, true)
 	# Selected blocks last, so their outlines sit on top of their neighbours'.
 	for tile in district_ghost.tiles:
 		if not tile.selected: continue
@@ -4182,7 +4189,7 @@ func _draw_districts_under_construction(pen) -> void:
 		_draw_dashed_polyline(pen,outline,Color("2f8f68",.9),2.0)
 
 func _draw_district_ghost(pen) -> void:
-	if district_placing.is_empty() or district_ghost.is_empty(): return
+	if district_ghost.is_empty() or (district_placing.is_empty() and not district_ghost.get("staged",false)): return
 	var ok:bool=district_ghost.get("ok",false)
 	var outline:=_screen_polyline(district_ghost.polygon)
 	var tint:Color=Color("6fb7d6",.28)

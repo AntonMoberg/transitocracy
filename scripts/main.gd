@@ -59,6 +59,7 @@ const CityView3D = preload("res://scripts/ui/city_view_3d.gd")
 const TransitNetwork = preload("res://scripts/simulation/transit_network.gd")
 const StreetPolicies = preload("res://scripts/simulation/street_policies.gd")
 const StreetLines = preload("res://scripts/simulation/street_lines.gd")
+const DistrictRedesign = preload("res://scripts/simulation/district_redesign.gd")
 ## Toolbar sections and road tool indices offered at each level.
 ## Tools: 1 Road, 2 Highway, 3 Interchange, 4 Demolish, 5 Signs & lights.
 const LEVEL_TOOLS = {
@@ -2492,7 +2493,7 @@ func _poll_road_rebuild() -> void:
 		if result.edit_kind=="join_city" and selected_jurisdiction_id >= 0:
 			_refresh_join_button(region.jurisdictions[selected_jurisdiction_id])
 			join_city_button.text = result.reason
-		if result.edit_kind in ["place_district", "fill_gap"]:
+		if result.edit_kind in ["place_district", "fill_gap", "redesign_streets"]:
 			district_status.text=result.reason
 		if result.edit_kind=="parks":
 			_request_park_preview()
@@ -2536,7 +2537,10 @@ func _poll_road_rebuild() -> void:
 	if edit_kind == "place_district":
 		_update_district_ghost()
 		district_status.text = "District placed. Its streets open as the town grows."
-	if edit_kind in ["road", "road_segments", "parks", "join_city", "place_district", "fill_gap"]:
+	if edit_kind == "redesign_streets":
+		var done: Dictionary = result.edit_outcome
+		district_status.text = "Streets redesigned for $%s: %d block%s rebuilt." % [_format_count(done.cost), done.blocks, "s" if done.blocks != 1 else ""]
+	if edit_kind in ["road", "road_segments", "parks", "join_city", "place_district", "fill_gap", "redesign_streets"]:
 		undo_stack.push_region(_edit_label(result), old_data["region"], traffic_state.day_key)
 	if levels.area_id >= region.jurisdictions.size() or not levels.can_enter(levels.area_id) and levels.area_id != levels.home_area():
 		levels.reset()
@@ -3071,6 +3075,9 @@ func _build_fabric_controls() -> void:
 	streets_mode_button.name = "FabricStreets"
 	streets_mode_button.tooltip_text = "Streets: click a street to pick its whole grid line (shift adds), then choose its class. The class fixes how much land the street will ever have."
 	streets_mode_button.toggled.connect(func(_on: bool) -> void:
+		if district_staged.has("redesign"):
+			streets_mode_button.set_pressed_no_signal(true) # a redesign is all streets
+			return
 		if not district_staged.is_empty():
 			district_staged.lines = {}
 		_refresh_staged_controls()
@@ -3299,6 +3306,9 @@ func _set_staged_street_class(street_class: String) -> void:
 		placement.erase("street_classes")
 	else:
 		placement["street_classes"] = classes
+	if district_staged.has("redesign"):
+		_preview_redesign(placement)
+		return
 	var generated: Dictionary = _district_plan(district_staged.city_id, placement)
 	if generated.has("reason"):
 		district_status.text = "Not with that class: %s" % generated.reason
@@ -3321,6 +3331,34 @@ func _set_staged_street_class(street_class: String) -> void:
 	district_staged.chosen = chosen
 	district_staged.selected = {}
 	_refresh_staged_ghost()
+
+
+## A redesign's classes: the layout it would have, the blocks it rebuilds
+## and the cost, shown on the ghost.
+func _preview_redesign(placement: Dictionary) -> void:
+	var neighborhood = region.neighborhoods[int(district_staged.redesign)]
+	district_staged.placement = placement
+	var found: Dictionary = DistrictRedesign.plan(region, neighborhood, placement.get("street_classes", {}))
+	district_staged.preview = found
+	var lost: Array = []
+	if found.has("layout"):
+		district_staged.layout = found.layout
+		for block_id in found.blocks:
+			lost.append(neighborhood.street_layout.blocks[block_id].polygon)
+	else:
+		district_staged.layout = neighborhood.street_layout
+	district_staged.lost = lost
+	_refresh_staged_ghost()
+
+
+func _redesign_status() -> String:
+	var found: Dictionary = district_staged.get("preview", {})
+	if found.is_empty() or found.get("reason", "") == DistrictRedesign.NOTHING:
+		return "Click a street to pick its grid line (shift adds), then pick a class"
+	if found.has("reason"):
+		return "Not possible: %s." % found.reason
+	var losses: String = "no lots lost" if found.blocks.is_empty() else "%d block%s rebuilt; %d homes and %d jobs move out" % [found.blocks.size(), "s" if found.blocks.size() != 1 else "", found.homes, found.jobs]
+	return "%d street%s change class · %s · $%s" % [found.edges.size(), "s" if found.edges.size() != 1 else "", losses, _format_count(found.cost)]
 
 
 func _refresh_staged_ghost() -> void:
@@ -3347,7 +3385,14 @@ func _refresh_staged_ghost() -> void:
 				on_picked = true
 				break
 		lines.append({"points": PackedVector2Array([first, last]), "class": layout.classes[edge_id], "selected": on_picked})
-	map_view.district_ghost = {"staged": true, "polygon": DistrictTemplates.outline(district_staged.placement), "streets": [], "lines": lines, "tiles": tiles, "ok": true, "city_id": district_staged.city_id, "placement": district_staged.placement}
+	var outline: PackedVector2Array = layout.polygon if district_staged.has("redesign") else DistrictTemplates.outline(district_staged.placement)
+	map_view.district_ghost = {"staged": true, "polygon": outline, "streets": [], "lines": lines, "tiles": [] if district_staged.has("redesign") else tiles, "lost": district_staged.get("lost", []), "ok": true, "city_id": district_staged.city_id, "placement": district_staged.placement}
+	if district_staged.has("redesign"):
+		var picked_count: int = picked_lines.size()
+		district_status.text = ("%d line%s picked · " % [picked_count, "s" if picked_count != 1 else ""] if picked_count > 0 else "") + _redesign_status()
+		district_status.tooltip_text = "Local 18 m, Collector 20 m, Arterial 30 m of right of way. Auto keeps a line as built. Lots shown red are demolished and rebuilt; the town pays the street works, demolition and rebuilding, and compensation."
+		map_view.refresh_dynamic()
+		return
 	if streets_mode_button != null and streets_mode_button.button_pressed:
 		var picked: int = picked_lines.size()
 		district_status.text = ("%d line%s picked · shift-click adds; pick a class" % [picked, "s" if picked != 1 else ""]) if picked > 0 else "Click a street to pick its grid line (shift adds), then pick a class"
@@ -3370,6 +3415,16 @@ func _build_staged_district() -> void:
 		return
 	if _region_snapshot_busy():
 		district_status.text = "Still building the last change…"
+		return
+	if district_staged.has("redesign"):
+		var found: Dictionary = district_staged.get("preview", {})
+		if found.is_empty() or found.has("reason"):
+			district_status.text = _redesign_status()
+			return
+		var request: Dictionary = {"kind": "redesign_streets", "neighborhood_id": int(district_staged.redesign), "street_classes": district_staged.placement.get("street_classes", {}).duplicate(), "day_key": traffic_state.day_key}
+		_unstage_district(false)
+		district_status.text = "Rebuilding the district's streets…"
+		_start_region_edit(request)
 		return
 	var placement: Dictionary = district_staged.placement.duplicate()
 	placement["fabrics"] = district_staged.chosen.duplicate()
@@ -3608,6 +3663,8 @@ func _edit_label(result: Dictionary) -> String:
 			return "Place district"
 		"fill_gap":
 			return "Fill gap"
+		"redesign_streets":
+			return "Redesign streets"
 		"join_city":
 			return "Join %s" % region.cities[int(outcome.get("joined", 0))].name if outcome.has("joined") else "Join town"
 		"road_segments":
@@ -3822,6 +3879,35 @@ func _refresh_street_policy_box() -> void:
 				repeal_street_policy(int(enacted.id))
 			_refresh_street_policy_box())
 		street_policy_box.add_child(box)
+	var area = region.jurisdictions[area_id]
+	if area.kind == "Neighborhood" and not area.neighborhood_ids.is_empty():
+		var neighborhood = region.neighborhoods[area.neighborhood_ids[0]]
+		if DistrictRedesign.can_redesign(neighborhood):
+			var redesign := Button.new()
+			redesign.text = "Redesign streets…"
+			redesign.focus_mode = Control.FOCUS_NONE
+			redesign.tooltip_text = "Give this district's grid lines another class. Streets stay where they are; lots that no longer fit beside a wider street are demolished and rebuilt, and their residents move out."
+			redesign.pressed.connect(redesign_district_streets.bind(neighborhood.id))
+			street_policy_box.add_child(redesign)
+
+
+## Opens Streets mode on a built district: its lines are picked and given
+## classes as when it was zoned, over the district as it stands. The
+## preview shows the blocks rebuilt and the cost; Build makes it so.
+func redesign_district_streets(neighborhood_id: int) -> void:
+	var neighborhood = region.neighborhoods[neighborhood_id]
+	if not DistrictRedesign.can_redesign(neighborhood):
+		return
+	if hud.section != "Zoning":
+		hud.select_section("Zoning")
+	if not district_staged.is_empty():
+		_unstage_district(false)
+	district_staged = {"redesign": neighborhood_id, "placement": {}, "city_id": neighborhood.city_id, "layout": neighborhood.street_layout, "auto": UrbanFabric.preview(region, neighborhood.city_id, neighborhood.street_layout), "chosen": {}, "selected": {}, "neighbours": [], "lines": {}, "lost": [], "preview": {}}
+	for control in hud.shape_row.get_children():
+		control.visible = fabric_controls.has(control) and control.name in ["FabricStreets", "FabricBuild", "FabricCancel"]
+	streets_mode_button.set_pressed_no_signal(true)
+	_refresh_staged_controls()
+	_refresh_staged_ghost()
 
 
 ## Whether an area lies in a town that is the player's.

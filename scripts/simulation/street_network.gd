@@ -166,12 +166,79 @@ static func open_phase(region, neighborhood, phase: int) -> bool:
 	var plan = neighborhood.development_plan
 	if layout == null or plan == null:
 		return false
-	var reused_gateway: bool = not plan.core_node_ids.is_empty()
 	var paid_multiplier: float = maxf(plan.installed_multiplier, plan.constructing_multiplier) if plan.constructing_phase > 0 else plan.installed_multiplier
+	open_core_paths(region, neighborhood, phase, paid_multiplier)
+	# Local streets that end on an arterial are also traffic portals. Their
+	# junctions must exist in the road graph even though local edges are kept
+	# in the neighborhood's lightweight street layout.
+	for edge_id in range(layout.edges.size()):
+		if layout.classes[edge_id] != Roads.LOCAL or layout.phases[edge_id] > phase:
+			continue
+		var edge: Vector2 = layout.edges[edge_id]
+		for local_id in [int(edge.x), int(edge.y)]:
+			if not layout.arterial_nodes.has(local_id) or plan.core_node_ids.has(local_id):
+				continue
+			var on_arterial := false
+			for link_index in Spatial.near_links(region, layout.nodes[local_id]):
+				var nearby = region.road_links[link_index]
+				if nearby.road_class == Roads.ARTERIAL and Planner.closest_point(nearby.points, layout.nodes[local_id]).distance_to(layout.nodes[local_id]) < 0.002:
+					on_arterial = true
+					break
+			if not on_arterial:
+				continue
+			var node_id: int = ensure_node(region, layout.nodes[local_id], neighborhood.city_id)
+			plan.core_node_ids[local_id] = node_id
+			if not neighborhood.access_node_ids.has(node_id):
+				neighborhood.access_node_ids.append(node_id)
+	if neighborhood.access_node_ids.size() < 2:
+		for edge_id in range(layout.edges.size()):
+			if layout.classes[edge_id] != Roads.COLLECTOR or layout.phases[edge_id] > phase:
+				continue
+			var edge: Vector2 = layout.edges[edge_id]
+			for local_id in [int(edge.x), int(edge.y)]:
+				if plan.core_node_ids.has(local_id) or layout.arterial_nodes.has(local_id):
+					continue
+				var node_id: int = ensure_node(region, layout.nodes[local_id], neighborhood.city_id)
+				plan.core_node_ids[local_id] = node_id
+				if not neighborhood.access_node_ids.has(node_id):
+					neighborhood.access_node_ids.append(node_id)
+					if not region.road_nodes[node_id].is_interchange and region.road_nodes[node_id].kind != "City":
+						region.road_nodes[node_id].managed_neighborhood_id = neighborhood.id
+				if neighborhood.access_node_ids.size() >= 2:
+					break
+			if neighborhood.access_node_ids.size() >= 2:
+				break
+	if phase >= 1:
+		var resolve_node: Callable = func(point: Vector2, target_city: int) -> int: return ensure_node(region, point, target_city)
+		BorderSeams.install(region, neighborhood, resolve_node)
+	plan.installed_multiplier = paid_multiplier
+	plan.completed_phase = phase
+	plan.constructing_phase = 0
+	if not neighborhood.initially_developed:
+		update_built_outline(region, neighborhood)
+	plan.open_day = -1
+	if not neighborhood.access_node_ids.is_empty():
+		region.neighborhood_gateway_node_ids[neighborhood.id] = neighborhood.access_node_ids[0]
+	region.neighborhood_spoke_link_ids[neighborhood.id] = -1
+	if not neighborhood.initially_developed:
+		_join_adjacent_districts(region, neighborhood)
+	region.road_geometry_revision += 1
+	if region.building_model_version>0:
+		preload("res://scripts/simulation/street_names.gd").assign(region)
+	return true
+
+
+## Builds the district's through streets (its layout's core paths) of
+## phases up to `phase` as region roads it manages, where not built yet.
+## A path lowered to a local street in a redesign is skipped.
+static func open_core_paths(region, neighborhood, phase: int, paid_multiplier: float) -> void:
+	var layout = neighborhood.street_layout
+	var plan = neighborhood.development_plan
+	var reused_gateway: bool = not plan.core_node_ids.is_empty()
 	for path_index in range(layout.core_paths.size()):
 		var path: Dictionary = layout.core_paths[path_index]
 		var road_class: String = path.get("road_class", Roads.COLLECTOR)
-		if int(path["phase"]) > phase or plan.core_link_ids.has(path_index):
+		if int(path["phase"]) > phase or plan.core_link_ids.has(path_index) or road_class == Roads.LOCAL:
 			continue
 		for local_id in [int(path["from"]), int(path["to"])]:
 			if plan.core_node_ids.has(local_id):
@@ -235,64 +302,6 @@ static func open_phase(region, neighborhood, phase: int) -> bool:
 	# street along the shared border) splits that road, so the two connect.
 	for global_id in plan.core_node_ids.values():
 		_join_onto_passing_links(region, int(global_id))
-	# Local streets that end on an arterial are also traffic portals. Their
-	# junctions must exist in the road graph even though local edges are kept
-	# in the neighborhood's lightweight street layout.
-	for edge_id in range(layout.edges.size()):
-		if layout.classes[edge_id] != Roads.LOCAL or layout.phases[edge_id] > phase:
-			continue
-		var edge: Vector2 = layout.edges[edge_id]
-		for local_id in [int(edge.x), int(edge.y)]:
-			if not layout.arterial_nodes.has(local_id) or plan.core_node_ids.has(local_id):
-				continue
-			var on_arterial := false
-			for link_index in Spatial.near_links(region, layout.nodes[local_id]):
-				var nearby = region.road_links[link_index]
-				if nearby.road_class == Roads.ARTERIAL and Planner.closest_point(nearby.points, layout.nodes[local_id]).distance_to(layout.nodes[local_id]) < 0.002:
-					on_arterial = true
-					break
-			if not on_arterial:
-				continue
-			var node_id: int = ensure_node(region, layout.nodes[local_id], neighborhood.city_id)
-			plan.core_node_ids[local_id] = node_id
-			if not neighborhood.access_node_ids.has(node_id):
-				neighborhood.access_node_ids.append(node_id)
-	if neighborhood.access_node_ids.size() < 2:
-		for edge_id in range(layout.edges.size()):
-			if layout.classes[edge_id] != Roads.COLLECTOR or layout.phases[edge_id] > phase:
-				continue
-			var edge: Vector2 = layout.edges[edge_id]
-			for local_id in [int(edge.x), int(edge.y)]:
-				if plan.core_node_ids.has(local_id) or layout.arterial_nodes.has(local_id):
-					continue
-				var node_id: int = ensure_node(region, layout.nodes[local_id], neighborhood.city_id)
-				plan.core_node_ids[local_id] = node_id
-				if not neighborhood.access_node_ids.has(node_id):
-					neighborhood.access_node_ids.append(node_id)
-					if not region.road_nodes[node_id].is_interchange and region.road_nodes[node_id].kind != "City":
-						region.road_nodes[node_id].managed_neighborhood_id = neighborhood.id
-				if neighborhood.access_node_ids.size() >= 2:
-					break
-			if neighborhood.access_node_ids.size() >= 2:
-				break
-	if phase >= 1:
-		var resolve_node: Callable = func(point: Vector2, target_city: int) -> int: return ensure_node(region, point, target_city)
-		BorderSeams.install(region, neighborhood, resolve_node)
-	plan.installed_multiplier = paid_multiplier
-	plan.completed_phase = phase
-	plan.constructing_phase = 0
-	if not neighborhood.initially_developed:
-		update_built_outline(region, neighborhood)
-	plan.open_day = -1
-	if not neighborhood.access_node_ids.is_empty():
-		region.neighborhood_gateway_node_ids[neighborhood.id] = neighborhood.access_node_ids[0]
-	region.neighborhood_spoke_link_ids[neighborhood.id] = -1
-	if not neighborhood.initially_developed:
-		_join_adjacent_districts(region, neighborhood)
-	region.road_geometry_revision += 1
-	if region.building_model_version>0:
-		preload("res://scripts/simulation/street_names.gd").assign(region)
-	return true
 
 
 static func _join_adjacent_districts(region, neighborhood) -> void:

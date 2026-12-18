@@ -149,6 +149,7 @@ func _run() -> void:
 			if not chosen_fabrics.has(index) and district.street_layout.blocks[index].get("fabric", "") != staged.auto[index]:
 				errors.append("Block %d was built as %s, not the previewed %s" % [index, district.street_layout.blocks[index].get("fabric", "-"), staged.auto[index]])
 				break
+		await _redesign(main, district.id)
 		main._undo()
 		deadline = Time.get_ticks_msec() + 60000
 		while main.region.neighborhoods.size() != count and Time.get_ticks_msec() < deadline:
@@ -233,6 +234,52 @@ func _run() -> void:
 	if not main.map_view.district_placing.is_empty() or main.district_buttons["rect"].button_pressed:
 		errors.append("Esc must stop placing")
 	_finish(errors)
+
+
+## Redesign streets on the built district: a line raised to an arterial is
+## previewed, built, and taken back by Undo.
+func _redesign(main, district_id: int) -> void:
+	main.redesign_district_streets(district_id)
+	if not main.district_staged.has("redesign") or not main.streets_mode_button.button_pressed:
+		errors.append("Redesign streets did not open Streets mode on the district")
+		return
+	var layout = main.region.neighborhoods[district_id].street_layout
+	var classes_before: PackedStringArray = layout.classes.duplicate()
+	var local := -1
+	for edge_id in range(layout.edges.size()):
+		if layout.classes[edge_id] == "Local" and not layout.closed_edges.has(edge_id):
+			local = edge_id
+			break
+	if local < 0:
+		errors.append("The district has no local street to redesign")
+		return
+	var ends: Vector2 = layout.edges[local]
+	main.map_view.district_block_clicked.emit((layout.nodes[int(ends.x)] + layout.nodes[int(ends.y)]) * 0.5, false)
+	main._set_staged_street_class("Arterial")
+	var preview: Dictionary = main.district_staged.get("preview", {})
+	print("Redesign preview: %s" % main.district_status.text)
+	if preview.is_empty() or preview.has("reason") or preview.edges.is_empty():
+		errors.append("The redesign preview shows nothing: %s" % main.district_status.text)
+		main._unstage_district(false)
+		return
+	if not main.district_status.text.contains("$"):
+		errors.append("The redesign preview must show its cost: %s" % main.district_status.text)
+	main._build_staged_district()
+	var deadline: int = Time.get_ticks_msec() + 120000
+	while main.road_rebuild_thread != null and Time.get_ticks_msec() < deadline:
+		await process_frame
+	await process_frame
+	if main.region.neighborhoods[district_id].street_layout.classes[local] != "Arterial":
+		errors.append("Building the redesign did not raise the street (%s)" % main.district_status.text)
+		return
+	if main.undo_stack.entries.back().get("label", "") != "Redesign streets":
+		errors.append("The redesign is not on the undo stack")
+	main._undo()
+	deadline = Time.get_ticks_msec() + 60000
+	while main.region.neighborhoods[district_id].street_layout.classes != classes_before and Time.get_ticks_msec() < deadline:
+		await process_frame
+	if main.region.neighborhoods[district_id].street_layout.classes != classes_before:
+		errors.append("Undo did not take the redesign back")
 
 
 func _finish(found) -> void:

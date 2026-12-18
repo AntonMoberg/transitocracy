@@ -61,6 +61,9 @@ static func edit(source_region, previous_state, unix_seconds:int, previous_flow,
 		if outcome.get("ok",false):
 			cities.append(int(request.city_id))
 			new_district=true
+	elif request.kind=="redesign_streets":
+		outcome=load("res://scripts/simulation/district_redesign.gd").apply(region,int(request.neighborhood_id),request.street_classes,int(request.day_key))
+		if outcome.get("ok",false): cities.append(region.neighborhoods[int(request.neighborhood_id)].city_id)
 	elif request.kind=="fill_gap":
 		outcome=load("res://scripts/simulation/gap_fill.gd").apply(region,int(request.city_id),request.point,request.fill)
 		if outcome.get("ok",false):
