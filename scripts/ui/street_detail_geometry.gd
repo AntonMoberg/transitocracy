@@ -233,8 +233,8 @@ static func _mouth(a:Dictionary,b:Dictionary) -> float:
 ## round on `radius` (km): {road: the road between the straight kerbs and the
 ## curve (a little over the carriageways too, so no seam shows), kerb: the
 ## middle of the kerb along the curve, a line (map points are too coarse
-## for a polygon as thin as a kerb)}, or {} where they do not meet near the
-## junction.
+## for a polygon as thin as a kerb), center and radius: the curve's}, or {}
+## where they do not meet near the junction.
 static func corner_curve(point:Vector2,a:Dictionary,b:Dictionary,radius:float) -> Dictionary:
 	var side_a:Vector2=a.direction.orthogonal()*(1.0 if a.direction.orthogonal().dot(b.direction)>0.0 else -1.0)
 	var side_b:Vector2=b.direction.orthogonal()*(1.0 if b.direction.orthogonal().dot(a.direction)>0.0 else -1.0)
@@ -258,14 +258,19 @@ static func corner_curve(point:Vector2,a:Dictionary,b:Dictionary,radius:float) -
 	road.append_array(curve)
 	road.append(curve[-1]-side_b*over)
 	road.append(Vector2(corner)-(side_a+side_b)*over)
-	return {"road":road,"kerb":kerb}
+	return {"road":road,"kerb":kerb,"center":center,"radius":radius}
 
 
-static func _area(polygon:PackedVector2Array) -> float:
-	var sum:=0.0
+## Whether all of `polygon` lies on the road: between the kerbs of the arm
+## through `point` across `normal` (`half` each side), or in one of the
+## corner curves (corner_curve) clear of its kerb. Tested along its edges.
+static func _on_road(polygon:PackedVector2Array,point:Vector2,normal:Vector2,half:float,curves:Array) -> bool:
 	for i in range(polygon.size()):
-		sum+=polygon[i].cross(polygon[(i+1)%polygon.size()])
-	return absf(sum)*.5
+		for step in range(4):
+			var at:Vector2=polygon[i].lerp(polygon[(i+1)%polygon.size()],step/4.0)
+			if absf((at-point).dot(normal))<=half: continue
+			if not curves.any(func(curve:Dictionary)->bool:return Geometry2D.is_point_in_polygon(at,curve.road) and at.distance_to(curve.center)>=float(curve.radius)): return false
+	return true
 
 
 ## How far out from its centre line a street's kerb stands, in km.
@@ -745,7 +750,7 @@ static func prepare(source:Dictionary) -> void:
 			# of the road where the arms meet at a slant).
 			var curve:Dictionary=corner_curve(node.point,a,b,minf(CORNER_RADIUS_M*.001,minf(a.half,b.half)*.75))
 			if curve.is_empty(): continue
-			fillets.append(curve.road)
+			fillets.append(curve)
 			additions.append({"identity":"curb:%s:%d" % [key,i],"kind":"block","layer":"junctions","points":curve.road,"color":Color("aebdcd"),"min_ppk":500.0})
 			var wider:Dictionary=a if a.half>=b.half else b
 			additions.append({"identity":"corner:kerb:%s:%d" % [key,i],"kind":"line","layer":"junctions","points":curve.kerb,"meters":Section.KERB_M,"kerb":true,"style":wider.style,"color":wider.kerb,"lift":0.13,"min_ppk":500.0})
@@ -781,17 +786,10 @@ static func prepare(source:Dictionary) -> void:
 				if stripe>=0 and stripe<stripes:
 					additions.append({"identity":"crosswalk:%s:%d:%d" % [key,arm_id,stripe],"kind":"block","layer":"street_details","points":polygon,"color":Color("f5f5f2"),"min_ppk":2000.0})
 					continue
-				# Its part on the carriageway, and on round each corner's curve.
-				var piece_id:=0
-				var carriageway:=PackedVector2Array([center-direction*.003-normal*arm.half,center+direction*.003-normal*arm.half,center+direction*.003+normal*arm.half,center-direction*.003+normal*arm.half])
-				for fillet in [carriageway]+fillets:
-					for piece in Geometry2D.intersect_polygons(polygon,fillet):
-						var corners:=Geometry2D.triangulate_polygon(piece)
-						for t in range(0,corners.size(),3):
-							var part:=PackedVector2Array([piece[corners[t]],piece[corners[t+1]],piece[corners[t+2]]])
-							if _area(part)<1e-9: continue
-							additions.append({"identity":"crosswalk:%s:%d:%d:%d" % [key,arm_id,stripe,piece_id],"kind":"block","layer":"street_details","points":part,"color":Color("f5f5f2"),"min_ppk":2000.0})
-							piece_id+=1
+				# Only whole stripes: one past the kerb line is painted where
+				# all of it lies on the road round a corner's curve.
+				if _on_road(polygon,node.point,normal,arm.half,fillets):
+					additions.append({"identity":"crosswalk:%s:%d:%d" % [key,arm_id,stripe],"kind":"block","layer":"street_details","points":polygon,"color":Color("f5f5f2"),"min_ppk":2000.0})
 	# Kerb paint over the junction patches.
 	var kerbs:Array=additions.filter(func(feature):return ":kerb:" in String(feature.identity))
 	additions=additions.filter(func(feature):return not ":kerb:" in String(feature.identity))
