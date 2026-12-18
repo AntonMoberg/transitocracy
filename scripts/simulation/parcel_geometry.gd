@@ -366,7 +366,8 @@ static func _lot_polygon(rect: Rect2, facing: int, local: Rect2, origin: Vector2
 ## moved in by the street's half-width (less `less_km`: so far in from its
 ## centre line, as for the sidewalk's outer edge). Blocks without marks lose
 ## a local street's half-width all round.
-static func kerb_polygon(block: Dictionary, less_km: float = 0.0) -> PackedVector2Array:
+## `less_by_side` (km), when given, is that amount for each side.
+static func kerb_polygon(block: Dictionary, less_km: float = 0.0, less_by_side: PackedFloat32Array = PackedFloat32Array()) -> PackedVector2Array:
 	var polygon: PackedVector2Array = block["polygon"]
 	var fronts: PackedByteArray = block.get("fronts", PackedByteArray())
 	var clockwise: bool = Geometry2D.is_polygon_clockwise(polygon)
@@ -376,7 +377,7 @@ static func kerb_polygon(block: Dictionary, less_km: float = 0.0) -> PackedVecto
 		var half: float = float(fronts[index]) * FRONT_UNIT_KM if fronts.size() == polygon.size() else half_width_m("Local", 1) * 0.001
 		if half <= 0.0:
 			continue
-		half -= less_km
+		half -= float(less_by_side[index]) if less_by_side.size() == polygon.size() else less_km
 		if half <= 0.0:
 			continue
 		var a: Vector2 = polygon[index]
@@ -411,16 +412,27 @@ static func walk_polygons(block: Dictionary) -> Array[PackedVector2Array]:
 	var fronts: PackedByteArray = block.get("fronts", PackedByteArray())
 	if polygon.size() < 3 or fronts.size() != polygon.size():
 		return result
-	var walk_km: float = Section.sidewalk("Local") * 0.001
-	var verge_km: float = Section.verge("Local") * 0.001
-	var outer: PackedVector2Array = kerb_polygon(block, walk_km)
-	var kerb: PackedVector2Array = kerb_polygon(block, walk_km + verge_km)
+	# Each side's own street's sidewalk and verge (block["walks"], ["verges"];
+	# a local street's on blocks marked before they were kept).
+	var walks := PackedFloat32Array()
+	var roadsides := PackedFloat32Array()
+	var marked_walks: PackedFloat32Array = block.get("walks", PackedFloat32Array())
+	var marked_verges: PackedFloat32Array = block.get("verges", PackedFloat32Array())
+	for index in range(polygon.size()):
+		var walk_m: float = marked_walks[index] if marked_walks.size() == polygon.size() else Section.sidewalk("Local")
+		var verge_m: float = marked_verges[index] if marked_verges.size() == polygon.size() else Section.verge("Local")
+		walks.append(walk_m * 0.001)
+		roadsides.append((walk_m + verge_m) * 0.001)
+	var outer: PackedVector2Array = kerb_polygon(block, 0.0, walks)
+	var kerb: PackedVector2Array = kerb_polygon(block, 0.0, roadsides)
 	if outer.size() < 3:
 		return result
 	var counter: bool = _counter_clockwise(polygon)
 	for index in range(polygon.size()):
 		var half: float = float(fronts[index]) * FRONT_UNIT_KM
-		if half <= walk_km + verge_km:
+		var walk_km: float = walks[index]
+		var verge_km: float = roadsides[index] - walks[index]
+		if half <= walk_km + verge_km or walk_km <= 0.0:
 			continue
 		var a: Vector2 = polygon[index]
 		var b: Vector2 = polygon[(index + 1) % polygon.size()]
@@ -523,9 +535,10 @@ const FRONT_KM := 0.015
 ## block["fronts"][i] is the half-width in decimetres (FRONT_UNIT_KM; centre
 ## to the lots: half the carriageway, a sidewalk and its verge) of the street
 ## along the side from vertex i, or 0 for none.
-## block["reserves"][i] is the land (m) that street keeps behind its sidewalk
-## for widening (StreetCrossSection.front): lots run to the sidewalk, houses
-## stand behind the reserve. Streets are the layout's open edges and `roads`
+## block["reserves"][i] is the land (m) that street leaves unused behind its
+## sidewalk (StreetCrossSection.front; none on today's streets): lots run to
+## the sidewalk, houses stand behind it. block["walks"][i] and ["verges"][i]
+## are that street's sidewalk and verge (kerb included), in metres. Streets are the layout's open edges and `roads`
 ## ([polyline, half-width m, reserve m], such as the arterials around the
 ## district). Lots only front marked sides,
 ## so a side on water or open land gets none, and houses stand back from the
@@ -534,6 +547,8 @@ static func mark_fronts(layout, roads: Array = []) -> void:
 	var lines: Array = []
 	var halves: Array = []
 	var spares: Array = []
+	var walks: Array = []
+	var verges: Array = []
 	for edge_id in range(layout.edges.size()):
 		if layout.closed_edges.has(edge_id):
 			continue
@@ -542,10 +557,14 @@ static func mark_fronts(layout, roads: Array = []) -> void:
 		var section: String = Section.base_edge_section(layout, edge_id)
 		halves.append(half_width_m(section))
 		spares.append(Section.front(section))
+		walks.append(Section.sidewalk(section))
+		verges.append(Section.verge(section))
 	for road in roads:
 		lines.append(road[0])
 		halves.append(float(road[1]))
 		spares.append(float(road[2]) if road.size() > 2 else Section.front("Local", 1))
+		walks.append(float(road[3]) if road.size() > 3 else Section.sidewalk("Local"))
+		verges.append(float(road[4]) if road.size() > 4 else Section.verge("Local"))
 	var boxes: Array[Rect2] = []
 	for points in lines:
 		boxes.append(Geography._bounds(points).grow(FRONT_KM))
@@ -556,31 +575,44 @@ static func mark_fronts(layout, roads: Array = []) -> void:
 		fronts.resize(polygon.size())
 		var reserves := PackedFloat32Array()
 		reserves.resize(polygon.size())
+		var side_walks := PackedFloat32Array()
+		side_walks.resize(polygon.size())
+		var side_verges := PackedFloat32Array()
+		side_verges.resize(polygon.size())
 		var nearby: Array = []
 		var nearby_halves: Array = []
 		var nearby_spares: Array = []
+		var nearby_walks: Array = []
 		var block_box: Rect2 = Geography._bounds(polygon)
 		for index in range(lines.size()):
 			if boxes[index].intersects(block_box):
 				nearby.append(lines[index])
 				nearby_halves.append(halves[index])
 				nearby_spares.append(spares[index])
+				nearby_walks.append(Vector2(walks[index], verges[index]))
 		for index in range(polygon.size()):
 			var a: Vector2 = polygon[index]
 			var b: Vector2 = polygon[(index + 1) % polygon.size()]
 			var hits := 0
 			var half := 0.0
 			var spare := 0.0
+			var walk := Vector2.ZERO
 			for share in [0.25, 0.5, 0.75]:
 				var line: int = _near_line(a.lerp(b, share), nearby)
 				if line >= 0:
 					hits += 1
+					if float(nearby_halves[line]) >= half:
+						walk = nearby_walks[line] # the widest street's walk
 					half = maxf(half, float(nearby_halves[line]))
 					spare = maxf(spare, float(nearby_spares[line]))
 			fronts[index] = clampi(ceili(half * 0.001 / FRONT_UNIT_KM), 1, 255) if hits >= 2 else 0
 			reserves[index] = spare if hits >= 2 else 0.0
+			side_walks[index] = walk.x if hits >= 2 else 0.0
+			side_verges[index] = walk.y if hits >= 2 else 0.0
 		block["fronts"] = fronts
 		block["reserves"] = reserves
+		block["walks"] = side_walks
+		block["verges"] = side_verges
 		layout.blocks[block_id] = block
 
 

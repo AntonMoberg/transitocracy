@@ -3,7 +3,11 @@ extends RefCounted
 ## and its section, the strips from its centre line out to one side (the
 ## other side mirrors it). Strip kinds: median (half of it on each side), car
 ## lane, bus lane, tram track, parking, bike lane, kerb, verge, sidewalk and
-## reserve (lawn kept for widening).
+## reserve (lawn; only in old saves).
+## A street's strips fill its right of way: what its lanes leave widens the
+## sidewalk, up to WALK_MAX_M, and past that the lawn verge between the kerb
+## and the sidewalk (fill_roadside). That room is also what a bus or bike
+## lane takes first, down to the narrowest walk and verge.
 ##
 ## A street names its section by an id (StreetCrossSection.link_section,
 ## edge_section):
@@ -11,8 +15,7 @@ extends RefCounted
 ##    streets. Local streets and collectors widen into their parking lanes (two
 ##    lanes each way, no parking); arterials keep land behind their sidewalks to
 ##    widen to three lanes each way;
-##  - any id followed by "@<metres>": the same strips on another right of way
-##    (the rest of it is reserve lawn);
+##  - any id followed by "@<metres>": the same street on another right of way;
 ##  - "s:<right of way m>:<code><width>|..." for an edited section (encode),
 ##    one side mirrored; "s:<m>:<right side>/<left side>" gives each side its
 ##    own strips. The right side is the one to the right of the street's drawn
@@ -37,6 +40,11 @@ const HIGHWAY_LANE_M := 3.6
 const KERB_M := 0.15
 const BIKE_M := 1.8
 const TRAM_M := 3.25
+## The narrowest verge (behind the kerb) and sidewalk of a street.
+const VERGE_M := 0.8
+const WALK_M := 1.5
+## A sidewalk is widened to this; room beyond it is lawn verge.
+const WALK_MAX_M := 3.0
 
 const MEDIAN := "median"
 const CAR := "car"
@@ -62,9 +70,9 @@ const ROADSIDE := [KERB, VERGE, SIDEWALK, RESERVE]
 
 const CLASSES := ["Local", "Collector", "Arterial", "Highway"]
 ## Right of way of each class's presets, in km (RoadLand.width_for): an
-## arterial's holds three lanes each way with parking and sidewalks; a local
-## street or collector its carriageway and sidewalks with a strip of lawn
-## each side (0.8 m on a local street, 1.8 m on a collector).
+## arterial's holds three lanes each way with parking and sidewalks (fewer
+## lanes leave it a wide sidewalk and lawn verge); a local street or
+## collector its carriageway, verges and sidewalks.
 const ROW_KM := {"Highway": 0.050, "Arterial": 0.030, "Collector": 0.020, "Local": 0.018}
 ## Presets built ahead for lane counts up to this; more are built on demand.
 const PRESET_LANES := 8
@@ -279,8 +287,9 @@ static func max_lanes(road_class: String) -> int:
 	return 2
 
 
-## Land a street keeps beside it for widening, each side, in metres: its
-## reserve strips. Lots run to the sidewalk; houses stand behind this.
+## Room a street's lanes leave each side, in metres: the sidewalk and verge
+## past their narrowest (VERGE_M, WALK_M). Lanes added or a bus or bike lane
+## take it first.
 static func widening(street: String, lanes: int = 1) -> float:
 	return of(street, lanes).widening
 
@@ -290,15 +299,16 @@ static func sidewalk(street: String, lanes: int = 1) -> float:
 	return of(street, lanes).sidewalk
 
 
-## The land in front of the lots along a street kept for its widening, each
-## side, in metres (lawn; the houses stand behind it): its reserve strips and
-## any right of way its strips leave unused.
+## Right of way along a street its strips leave unused, each side, in metres:
+## lawn in front of the lots. None on today's streets, whose sidewalk and
+## verge fill their right of way; old saves' reserve strips and the ends of
+## hand-built sections.
 static func front(street: String, lanes: int = 1) -> float:
 	return of(street, lanes).front
 
 
 ## From the carriageway's edge to the sidewalk: the kerb (KERB_M) and a strip
-## of grass.
+## of grass (at least VERGE_M).
 static func verge(street: String, lanes: int = 1) -> float:
 	return of(street, lanes).verge
 
@@ -442,32 +452,34 @@ static func _build_presets() -> Dictionary:
 	return result
 
 
-## A class's section with `lanes` lanes each way. The numbers are those the
-## streets were built to before sections existed.
-static func _preset(road_class: String, lanes: int) -> Dictionary:
+## A class's section with `lanes` lanes each way on its right of way (or
+## `row_m`). Lanes and parking are those the streets were built to before
+## sections existed; the sidewalk and verge fill the rest (fill_roadside).
+static func _preset(road_class: String, lanes: int, row_m: float = -1.0) -> Dictionary:
 	var highway: bool = road_class == "Highway"
 	var arterial: bool = road_class == "Arterial"
 	var lane_width: float = lane_m(road_class)
 	var parking_m: float = 0.0 if highway or (not arterial and lanes >= 2) else PARKING_M
-	var walk_m: float = 0.0 if highway else 1.5
-	var verge_m: float = 0.0 if highway else KERB_M + 0.8
-	var widening_m: float = maxf(0.0, float(3 - lanes)) * LANE_M if arterial else 0.0
+	var row: float = row_m * 0.001 if row_m >= 0.0 else ROW_KM.get(road_class, ROW_KM["Local"])
 	var strips: Array = [[MEDIAN, 1.5 if highway else 0.35]]
 	for lane in range(lanes):
 		strips.append([CAR, lane_width])
 	if parking_m > 0.0:
 		strips.append([PARKING, parking_m])
+	var walk_m := 0.0
+	var verge_m := 0.0
+	var room := 0.0
 	if not highway:
-		strips.append_array([[KERB, KERB_M], [VERGE, 0.8], [SIDEWALK, walk_m]])
-	if widening_m > 0.0:
-		strips.append([RESERVE, widening_m])
+		var used: float = KERB_M + VERGE_M + WALK_M
+		for strip in strips:
+			used += float(strip[1])
+		room = maxf(0.0, row * 500.0 - used)
+		var filled: Vector2 = fill_roadside(VERGE_M, WALK_M, room)
+		filled = Vector2(snappedf(filled.x, 0.01), snappedf(filled.y, 0.01))
+		verge_m = KERB_M + filled.x
+		walk_m = filled.y
+		strips.append_array([[KERB, KERB_M], [VERGE, filled.x], [SIDEWALK, filled.y]])
 	var travel: float = lanes * 2.0 * lane_width + (3.0 if highway else .7)
-	var row: float = ROW_KM.get(road_class, ROW_KM["Local"])
-	var used := 0.0
-	for strip in strips:
-		used += float(strip[1])
-	# Right of way the strips leave: lawn in front of the lots.
-	var spare: float = 0.0 if highway else maxf(0.0, row * 500.0 - used)
 	var moving: Array = []
 	for lane in range(lanes):
 		moving.append([CAR, (1.5 if highway else 0.35) + lane_width * (lane + 0.5)])
@@ -475,8 +487,15 @@ static func _preset(road_class: String, lanes: int) -> Dictionary:
 		"id": preset_id(road_class, lanes), "row_km": row, "row_m": row * 1000.0, "strips": strips, "car_lanes": lanes, "moving": moving,
 		"carriageway": travel + 2.0 * parking_m, "travelway": travel, "parking": parking_m,
 		"verge": verge_m, "sidewalk": walk_m, "roadside": verge_m + walk_m, "walk_middle": verge_m + walk_m * 0.5,
-		"widening": widening_m, "front": 0.0 if highway else widening_m + spare,
+		"widening": room, "front": 0.0,
 	}
+
+
+## A verge and sidewalk (m) widened by `room`: the sidewalk first, up to
+## WALK_MAX_M, then the lawn verge between it and the kerb. (verge, walk).
+static func fill_roadside(verge_m: float, walk_m: float, room: float) -> Vector2:
+	var to_walk: float = clampf(WALK_MAX_M - walk_m, 0.0, maxf(0.0, room))
+	return Vector2(verge_m + maxf(0.0, room - to_walk), walk_m + to_walk)
 
 
 static func _parse(id: String) -> Dictionary:
@@ -499,8 +518,10 @@ static func _parse(id: String) -> Dictionary:
 		var dash: int = base.rfind("-")
 		var road_class: String = base.left(dash).capitalize() if dash > 0 else "Local"
 		var lanes: int = base.substr(dash + 1).to_int() if dash > 0 else 1
-		section = of(_class_of(road_class), lanes).duplicate()
+		# A preset on another right of way: its walks fill that one.
+		section = (_preset(_class_of(road_class), lanes, row_override) if row_override >= 0.0 else of(_class_of(road_class), lanes)).duplicate()
 		section.id = id
+		return section
 	if row_override >= 0.0:
 		section = section.duplicate()
 		section.id = id
@@ -750,6 +771,12 @@ static func _side_state(road_class: String, lanes: int, row: float) -> Dictionar
 			VERGE: state.verge = width
 			SIDEWALK: state.sidewalk = width
 			RESERVE: state.reserve = width
+	# The verge and sidewalk at their narrowest: the room the preset gave
+	# them is spare for treatments, and what is left fills back in (_assemble).
+	if state.sidewalk > 0.0:
+		used += VERGE_M + WALK_M - state.verge - state.sidewalk
+		state.verge = VERGE_M
+		state.sidewalk = WALK_M
 	state.unused = maxf(0.0, row * 0.5 - used)
 	return state
 
@@ -833,8 +860,8 @@ static func _tram_at_kerb(road_class: String, lanes: int) -> bool:
 	return road_class != "Highway" and lanes >= 2 and parking(road_class, lanes) <= 0.0
 
 
-## A side's strips from its parts, centre out. Room taken and not used is
-## verge.
+## A side's strips from its parts, centre out. Room left over widens the
+## sidewalk and verge (fill_roadside).
 static func _assemble(state: Dictionary) -> Array:
 	var strips: Array = [[MEDIAN, state.median]]
 	if state.tram == "middle":
@@ -850,16 +877,13 @@ static func _assemble(state: Dictionary) -> Array:
 	if state.bike > 0.0:
 		strips.append([BIKE, state.bike])
 	strips.append([KERB, KERB_M])
-	var verge_m: float = float(state.verge) + float(state.slack)
+	var room: float = float(state.slack) + float(state.unused) + float(state.reserve)
+	var filled: Vector2 = fill_roadside(float(state.verge), float(state.sidewalk), room) if state.sidewalk > 0.0 else Vector2(float(state.verge) + room, 0.0)
 	if state.protected:
 		strips.append([VERGE, PROTECTED_BUFFER_M])
 		strips.append([BIKE, PROTECTED_BIKE_M])
-		if verge_m > 0.01:
-			strips.append([VERGE, snappedf(verge_m, 0.01)])
-	elif verge_m > 0.01:
-		strips.append([VERGE, snappedf(verge_m, 0.01)])
-	if state.sidewalk > 0.0:
-		strips.append([SIDEWALK, state.sidewalk])
-	if state.reserve > 0.01:
-		strips.append([RESERVE, snappedf(float(state.reserve), 0.01)])
+	if filled.x > 0.01:
+		strips.append([VERGE, snappedf(filled.x, 0.01)])
+	if filled.y > 0.0:
+		strips.append([SIDEWALK, snappedf(filled.y, 0.01)])
 	return strips

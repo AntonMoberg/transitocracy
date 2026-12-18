@@ -59,12 +59,12 @@ static func mark_fronts(region, layout) -> void:
 			continue
 		if Geography._bounds(link.points).intersects(box):
 			var section: String = Section.base_link_section(link)
-			roads.append([link.points, ParcelGeometry.half_width_m(section), Section.front(section)])
+			roads.append([link.points, ParcelGeometry.half_width_m(section), Section.front(section), Section.sidewalk(section), Section.verge(section)])
 	# Streets of neighbouring districts: a border street is built once and
 	# both districts' lots front it.
 	for street in AreaGrowth.district_streets(region, box, -1):
 		if street[0].distance_to(street[1]) > 0.0:
-			roads.append([PackedVector2Array([street[0], street[1]]), ParcelGeometry.half_width_m(street[3]), Section.front(street[3])])
+			roads.append([PackedVector2Array([street[0], street[1]]), ParcelGeometry.half_width_m(street[3]), Section.front(street[3]), Section.sidewalk(street[3]), Section.verge(street[3])])
 	ParcelGeometry.mark_fronts(layout, roads)
 
 

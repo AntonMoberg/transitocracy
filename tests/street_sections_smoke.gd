@@ -14,30 +14,35 @@ func _initialize() -> void:
 			var parking: float = 0.0 if highway or (road_class != "Arterial" and lanes >= 2) else 2.4
 			var lane: float = 3.6 if highway else (3.25 if road_class == "Arterial" else 3.0)
 			var travel: float = lanes * 2.0 * lane + (3.0 if highway else .7)
-			var widening: float = maxf(0.0, float(3 - lanes)) * 3.25 if road_class == "Arterial" else 0.0
 			var label: String = "%s %d" % [road_class, lanes]
 			_check(Section.parking(road_class, lanes) == parking, label + " parking")
 			_check(Section.travelway(road_class, lanes) == travel, label + " travelway")
 			_check(Section.carriageway(road_class, lanes) == travel + 2.0 * parking, label + " carriageway")
-			_check(Section.widening(road_class, lanes) == widening, label + " widening")
 			var used: float = 0.0
 			for strip in Section.strips(road_class, lanes):
 				used += float(strip[1])
-			var spare: float = maxf(0.0, Section.row_m(road_class, lanes) * 0.5 - used) if not highway else 0.0
-			_check(is_equal_approx(Section.front(road_class, lanes), widening + spare), label + " front")
+			if not highway:
+				# The walks fill the right of way where the lanes leave room.
+				var room: float = Section.row_m(road_class, lanes) * 0.5 - (travel * 0.5 + parking + 0.15 + 0.8 + 1.5)
+				if room >= 0.0:
+					_check(is_equal_approx(snappedf(used, 0.01), Section.row_m(road_class, lanes) * 0.5), label + " fills its right of way (%.2f)" % used)
+					_check(is_equal_approx(Section.widening(road_class, lanes), room), label + " widening")
+				_check(Section.sidewalk(road_class, lanes) >= 1.5 and Section.sidewalk(road_class, lanes) <= Section.WALK_MAX_M, label + " sidewalk")
+				_check(Section.verge(road_class, lanes) >= 0.95 - 0.001, label + " verge")
+			_check(Section.front(road_class, lanes) == 0.0, label + " leaves no lawn in front of the lots")
 			_check(Section.car_lanes(road_class, lanes) == lanes, label + " car lanes")
 			var id: String = Section.preset_id(road_class, lanes)
 			_check(Section.carriageway(id) == Section.carriageway(road_class, lanes), label + " by id")
 			_check(Section.of(id + "@40").row_m == 40.0, label + " row override")
-		_check(Section.sidewalk(road_class) == (0.0 if road_class == "Highway" else 1.5), road_class + " sidewalk")
-		_check(Section.verge(road_class) == (0.0 if road_class == "Highway" else 0.15 + 0.8), road_class + " verge")
+		_check(is_equal_approx(Section.sidewalk(road_class), {"Highway": 0.0, "Local": 2.3, "Collector": 3.0, "Arterial": 3.0}[road_class]), road_class + " sidewalk (%.2f)" % Section.sidewalk(road_class))
+		_check(is_equal_approx(Section.verge(road_class), {"Highway": 0.0, "Local": 0.95, "Collector": 1.25, "Arterial": 6.0}[road_class]), road_class + " verge (%.2f)" % Section.verge(road_class))
 	_check(RoadLand.width_for("Local") == 0.018 and RoadLand.width_for("Collector") == 0.020, "street land")
-	_check(is_equal_approx(Section.front("Local"), 9.0 - 8.2) and is_equal_approx(Section.front("Collector"), 10.0 - 8.2), "a local street or collector keeps a strip of lawn")
 	_check(RoadLand.width_for("Arterial") == 0.030 and RoadLand.width_for("Highway") == 0.050, "main road land")
 	_check(is_equal_approx(RoadLand.width_for("local-1@20"), 0.020), "a section's right of way is its land")
-	# A wider right of way leaves lawn in front of the lots.
-	_check(is_equal_approx(Section.front("local-1@20"), 10.0 - 8.2), "unused right of way is reserve (%.2f)" % Section.front("local-1@20"))
-	_check(Section.front("local-1@8") == 0.0, "a narrow right of way leaves none")
+	# On a wider right of way the sidewalk widens, then the verge.
+	_check(is_equal_approx(Section.sidewalk("local-1@20"), 3.0) and is_equal_approx(Section.verge("local-1@20"), 0.15 + 0.8 + 0.3), "a wider right of way widens the walk, then the lawn (%.2f, %.2f)" % [Section.sidewalk("local-1@20"), Section.verge("local-1@20")])
+	_check(Section.front("local-1@20") == 0.0, "and leaves no lawn in front of the lots")
+	_check(is_equal_approx(Section.sidewalk("local-1@8"), 1.5), "a narrow right of way keeps the narrowest walk")
 	# An edited section: a tram pair in the middle, a car lane and a bike lane each way.
 	var outside: String = Section.encode(30.0, [["median", 0.35], ["car", 3.25], ["kerb", 0.15], ["verge", 0.8], ["sidewalk", 1.5], ["bus", 3.25]])
 	_check(not Section.problems(outside).is_empty(), "a lane outside the kerb is refused")

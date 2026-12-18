@@ -78,6 +78,18 @@ func _run() -> void:
 	_check(outcome.get("ok", false), "the district is built: %s" % outcome.get("reason", ""))
 	if outcome.get("ok", false):
 		var district = region.neighborhoods[-1]
+		# Sidewalks run to the lots: no lawn in front of them, and each block
+		# side keeps its own street's walk.
+		var walk_widths: Dictionary = {}
+		var lawn := 0.0
+		for block in district.street_layout.blocks:
+			for reserve in block.get("reserves", PackedFloat32Array()):
+				lawn += float(reserve)
+			for walk in block.get("walks", PackedFloat32Array()):
+				if walk > 0.0:
+					walk_widths[snappedf(walk, 0.1)] = true
+		_check(lawn == 0.0, "no lawn between the sidewalks and the lots (%.1f m)" % lawn)
+		_check(walk_widths.has(snappedf(Section.sidewalk("Local"), 0.1)), "blocks keep their streets' sidewalk widths: %s" % str(walk_widths.keys()))
 		Streets.open_phase(region, district, 1)
 		district.development_plan.completed_phase = 1
 		var managed: Array = region.road_links.filter(func(link) -> bool: return link.managed_neighborhood_id == district.id and link.road_class == "Arterial")
