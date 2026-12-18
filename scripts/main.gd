@@ -58,6 +58,7 @@ const Section = preload("res://scripts/simulation/street_cross_section.gd")
 const CityView3D = preload("res://scripts/ui/city_view_3d.gd")
 const TransitNetwork = preload("res://scripts/simulation/transit_network.gd")
 const StreetPolicies = preload("res://scripts/simulation/street_policies.gd")
+const StreetLines = preload("res://scripts/simulation/street_lines.gd")
 ## Toolbar sections and road tool indices offered at each level.
 ## Tools: 1 Road, 2 Highway, 3 Interchange, 4 Demolish, 5 Signs & lights.
 const LEVEL_TOOLS = {
@@ -71,11 +72,11 @@ const ANIMATED_MAP_REDRAW_INTERVAL_MS = 150
 ## The road tools that draw: a collector or arterial of the chosen lanes
 ## (ROAD_TOOL), or a highway.
 const ROAD_TOOL := "Road"
+## How near a click must be to a staged district's street to pick it.
+const STREET_PICK_KM := 0.02
 const DRAWN_ROADS = [ROAD_TOOL, "Highway"]
 ## Classes the Road tool draws.
 const ROAD_CLASSES := ["Collector", "Arterial"]
-## Right of way widths offered for a district's streets, in metres.
-const ROW_PRESETS := [11.0, 12.5, 15.0, 20.0, 25.0, 30.0, 40.0]
 
 
 var region
@@ -179,11 +180,6 @@ var district_buttons: Dictionary = {}
 var district_settings: Dictionary = {}
 var district_block := [4, 2]
 var district_size := [4, 4, 2]
-## Right of way of a placed district's streets by role, in metres
-## (placement["widths"]; StreetLayout.row_widths).
-var district_widths := {"Local": 18.0, "Collector": 20.0, "Arterial": 30.0}
-## The zoning bar's right-of-way buttons: {role: {metres: Button}}.
-var district_width_buttons: Dictionary = {}
 var district_status: Label
 var district_quarter := 0
 var district_cursor := Vector2.INF
@@ -203,6 +199,11 @@ var district_plan_cache: Array = ["", {}]
 ## The block type palette and its buttons, shown in the shape bar while a
 ## district is staged.
 var fabric_controls: Array[Control] = []
+## The block type buttons, and the street class buttons shown instead of them
+## in Streets mode (StreetLines).
+var fabric_type_buttons: Array[Control] = []
+var street_class_buttons: Array[Control] = []
+var streets_mode_button: Button
 ## The info view before placing a district switched the map to Growth.
 var view_before_placing := "-"
 var last_road_rebuild_publish_us:int=0
@@ -2798,26 +2799,6 @@ func _build_district_controls() -> void:
 	district_settings.arm.value_changed.connect(func(value: float) -> void:
 		district_size[2] = int(value)
 		_district_settings_changed())
-	var roles: Array = []
-	for entry in [
-			["Local", "Streets", "The district's own streets. Land beyond the street is lawn kept for widening: bus or tram lanes, bike lanes or more lanes fit later without demolition."],
-			["Collector", "Collectors", "The district's through streets, and the collectors it is built against. Land beyond the street is lawn kept for widening."],
-			["Arterial", "Arterials", "The arterials the district is built against: its blocks keep back this far, leaving lawn for the arterial to widen into."]]:
-		# Its own width, then the street section tool's wider ones.
-		var least: float = Section.row_m(entry[0])
-		var choices: Array = [least]
-		for metres in ROW_PRESETS:
-			if metres > least + 0.01:
-				choices.append(metres)
-		roles.append([entry[0], entry[1], choices, entry[2]])
-	district_width_buttons = hud.add_width_settings(roles)
-	for role in district_width_buttons:
-		for metres in district_width_buttons[role]:
-			var button: Button = district_width_buttons[role][metres]
-			button.set_pressed_no_signal(is_equal_approx(metres, district_widths[role]))
-			button.pressed.connect(func() -> void:
-				district_widths[role] = metres
-				_district_settings_changed())
 	_refresh_shape_glyphs()
 	hud.shape_row.add_child(VSeparator.new())
 	# Gap fills: an irregular gap between districts.
@@ -2973,7 +2954,6 @@ func _update_district_ghost() -> void:
 		var snapped: Array = placement.get("snapped", [])
 		placement = DistrictTemplates.fuse(parts)
 		placement["snapped"] = snapped
-	placement["widths"] = district_widths.duplicate()
 	if reason.is_empty():
 		reason = String(_district_plan(city_id, placement).get("reason", ""))
 	map_view.district_ghost = {"placement": placement, "city_id": city_id, "polygon": DistrictTemplates.outline(placement), "streets": DistrictTemplates.preview_streets(placement), "ok": reason.is_empty(), "reason": reason}
@@ -3071,6 +3051,31 @@ func _build_fabric_controls() -> void:
 		button.tooltip_text = "Automatic: what the town would build here, denser towards its centre." if fabric == UrbanFabric.AUTO else UrbanFabric.FABRICS[fabric].blurb
 		button.pressed.connect(_set_staged_fabric.bind(fabric))
 		_add_fabric_control(button)
+		fabric_type_buttons.append(button)
+	# Streets mode: pick grid lines and give them a class.
+	for street_class in [StreetLines.AUTO] + StreetLines.CLASSES:
+		var button := Button.new()
+		button.text = street_class
+		button.focus_mode = Control.FOCUS_NONE
+		button.custom_minimum_size = Vector2(0, 72)
+		button.tooltip_text = {StreetLines.AUTO: "Automatic: the class the district's layout picks.", "Local": "Local street: 18 m of right of way.", "Collector": "Collector, a through street: 20 m of right of way.", "Arterial": "Arterial, a main road on 30 m; the district builds it as a road it manages, joined to the road it meets at its edge."}[street_class]
+		button.pressed.connect(_set_staged_street_class.bind(street_class))
+		_add_fabric_control(button)
+		street_class_buttons.append(button)
+	_add_fabric_control(VSeparator.new())
+	streets_mode_button = Button.new()
+	streets_mode_button.text = "Streets"
+	streets_mode_button.toggle_mode = true
+	streets_mode_button.focus_mode = Control.FOCUS_NONE
+	streets_mode_button.custom_minimum_size = Vector2(0, 72)
+	streets_mode_button.name = "FabricStreets"
+	streets_mode_button.tooltip_text = "Streets: click a street to pick its whole grid line (shift adds), then choose its class. The class fixes how much land the street will ever have."
+	streets_mode_button.toggled.connect(func(_on: bool) -> void:
+		if not district_staged.is_empty():
+			district_staged.lines = {}
+		_refresh_staged_controls()
+		_refresh_staged_ghost())
+	_add_fabric_control(streets_mode_button)
 	_add_fabric_control(VSeparator.new())
 	district_join_button = Button.new()
 	district_join_button.toggle_mode = true
@@ -3122,9 +3127,11 @@ func _stage_district(ghost: Dictionary) -> void:
 	var neighbours: Array = DistrictTemplates.neighbours(region, DistrictTemplates.outline(placement))
 	if joins >= 0 and neighbours.has(joins):
 		placement["joins"] = joins
-	district_staged = {"placement": placement, "city_id": ghost.city_id, "layout": layout, "auto": UrbanFabric.preview(region, ghost.city_id, layout), "chosen": {}, "selected": {}, "neighbours": neighbours}
+	district_staged = {"placement": placement, "city_id": ghost.city_id, "layout": layout, "auto": UrbanFabric.preview(region, ghost.city_id, layout), "chosen": {}, "selected": {}, "neighbours": neighbours, "lines": {}}
 	for control in hud.shape_row.get_children():
 		control.visible = fabric_controls.has(control)
+	streets_mode_button.set_pressed_no_signal(false)
+	_refresh_staged_controls()
 	_refresh_district_join()
 	_refresh_staged_ghost()
 
@@ -3197,6 +3204,9 @@ func _staged_fabric(index: int) -> String:
 func _click_staged_block(point: Vector2, add: bool) -> void:
 	if district_staged.is_empty():
 		return
+	if streets_mode_button.button_pressed:
+		_click_staged_street(point, add)
+		return
 	var hit := -1
 	var blocks: Array = district_staged.layout.blocks
 	for index in range(blocks.size()):
@@ -3237,6 +3247,82 @@ func _set_staged_fabric(fabric: String) -> void:
 	_refresh_staged_ghost()
 
 
+## Block types or, in Streets mode, street classes.
+func _refresh_staged_controls() -> void:
+	var streets: bool = streets_mode_button != null and streets_mode_button.button_pressed and not district_staged.is_empty()
+	for button in fabric_type_buttons:
+		button.visible = not district_staged.is_empty() and not streets
+	for button in street_class_buttons:
+		button.visible = streets
+
+
+## Streets mode: a click picks the grid line of the street under it (shift
+## adds or removes lines).
+func _click_staged_street(point: Vector2, add: bool) -> void:
+	var layout = district_staged.layout
+	var best: float = STREET_PICK_KM
+	var hit: String = ""
+	for edge_id in range(layout.edges.size()):
+		var ends: Vector2 = layout.edges[edge_id]
+		var first: Vector2 = layout.nodes[int(ends.x)]
+		var last: Vector2 = layout.nodes[int(ends.y)]
+		var distance: float = point.distance_to(Geometry2D.get_closest_point_to_segment(point, first, last))
+		if distance < best:
+			best = distance
+			hit = StreetLines.key(first, last)
+	if add:
+		if hit != "":
+			if district_staged.lines.has(hit):
+				district_staged.lines.erase(hit)
+			else:
+				district_staged.lines[hit] = true
+	else:
+		district_staged.lines = {} if hit == "" else {hit: true}
+	_refresh_staged_ghost()
+
+
+## Gives the picked lines a class (or Auto) and lays the district out again:
+## a wider class keeps its street where it was and the blocks beside it get
+## shallower. Block types chosen stay with their blocks.
+func _set_staged_street_class(street_class: String) -> void:
+	if district_staged.is_empty() or district_staged.lines.is_empty():
+		district_status.text = "Click a street first (shift adds more), then pick its class."
+		return
+	var placement: Dictionary = district_staged.placement.duplicate(true)
+	var classes: Dictionary = placement.get("street_classes", {}).duplicate()
+	for line in district_staged.lines:
+		if street_class == StreetLines.AUTO:
+			classes.erase(line)
+		else:
+			classes[line] = street_class
+	if classes.is_empty():
+		placement.erase("street_classes")
+	else:
+		placement["street_classes"] = classes
+	var generated: Dictionary = _district_plan(district_staged.city_id, placement)
+	if generated.has("reason"):
+		district_status.text = "Not with that class: %s" % generated.reason
+		return
+	# Blocks are matched by where they lie: the streets stay put.
+	var old_blocks: Array = district_staged.layout.blocks
+	var layout = generated.layout
+	var chosen: Dictionary = {}
+	for index in district_staged.chosen:
+		if index >= old_blocks.size():
+			continue
+		var at: Vector2 = UrbanFabric.block_center(old_blocks[index])
+		for other in range(layout.blocks.size()):
+			if Geometry2D.is_point_in_polygon(at, layout.blocks[other].polygon):
+				chosen[other] = district_staged.chosen[index]
+				break
+	district_staged.placement = placement
+	district_staged.layout = layout
+	district_staged.auto = UrbanFabric.preview(region, district_staged.city_id, layout)
+	district_staged.chosen = chosen
+	district_staged.selected = {}
+	_refresh_staged_ghost()
+
+
 func _refresh_staged_ghost() -> void:
 	var blocks: Array = district_staged.layout.blocks
 	var tiles: Array = []
@@ -3247,7 +3333,27 @@ func _refresh_staged_ghost() -> void:
 			continue
 		tiles.append({"polygon": blocks[index].polygon, "color": UrbanFabric.COLORS[fabric], "selected": district_staged.selected.has(index), "chosen": district_staged.chosen.has(index)})
 		counts[fabric] = int(counts.get(fabric, 0)) + 1
-	map_view.district_ghost = {"staged": true, "polygon": DistrictTemplates.outline(district_staged.placement), "streets": [], "tiles": tiles, "ok": true, "city_id": district_staged.city_id, "placement": district_staged.placement}
+	# Its streets by class, as line weight; picked lines stand out.
+	var lines: Array = []
+	var layout = district_staged.layout
+	var picked_lines: Dictionary = district_staged.get("lines", {})
+	for edge_id in range(layout.edges.size()):
+		var ends: Vector2 = layout.edges[edge_id]
+		var first: Vector2 = layout.nodes[int(ends.x)]
+		var last: Vector2 = layout.nodes[int(ends.y)]
+		var on_picked := false
+		for line in picked_lines:
+			if StreetLines.painted({line: "x"}, first, last) != "":
+				on_picked = true
+				break
+		lines.append({"points": PackedVector2Array([first, last]), "class": layout.classes[edge_id], "selected": on_picked})
+	map_view.district_ghost = {"staged": true, "polygon": DistrictTemplates.outline(district_staged.placement), "streets": [], "lines": lines, "tiles": tiles, "ok": true, "city_id": district_staged.city_id, "placement": district_staged.placement}
+	if streets_mode_button != null and streets_mode_button.button_pressed:
+		var picked: int = picked_lines.size()
+		district_status.text = ("%d line%s picked · shift-click adds; pick a class" % [picked, "s" if picked != 1 else ""]) if picked > 0 else "Click a street to pick its grid line (shift adds), then pick a class"
+		district_status.tooltip_text = "Local 18 m, Collector 20 m, Arterial 30 m of right of way. Auto is what the layout picks."
+		map_view.refresh_dynamic()
+		return
 	var mix: Array = []
 	for fabric in UrbanFabric.ORDER:
 		if counts.has(fabric):

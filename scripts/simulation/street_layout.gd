@@ -20,10 +20,6 @@ var classes: PackedStringArray = PackedStringArray()
 ## Treatments of edges by edge id, {kind: side} (StreetCrossSection.derive);
 ## set by StreetPolicies.resolve.
 var treatments: Dictionary = {}
-## The district's right of way for its streets by role (road class), in
-## metres, where it is wider than the class's preset: the rest is reserve
-## lawn, so the streets widen without demolition (StreetCrossSection).
-var row_widths: Dictionary = {}
 var phases: PackedInt32Array = PackedInt32Array()
 var lengths: PackedFloat32Array = PackedFloat32Array()
 var core_paths: Array = []

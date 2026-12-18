@@ -103,6 +103,32 @@ func _run() -> void:
 			chosen_fabrics[index] = main.UrbanFabric.ROWS
 		if main.district_staged.chosen != chosen_fabrics:
 			errors.append("The palette did not set the selected blocks: %s" % main.district_staged.chosen)
+		# Streets mode: pick a local street's line and make it a collector.
+		main.streets_mode_button.button_pressed = true
+		if not main.street_class_buttons[2].visible or main.fabric_type_buttons[0].visible:
+			errors.append("Streets mode must show the street classes in place of the block types")
+		var layout = main.district_staged.layout
+		var local := -1
+		for edge_id in range(layout.edges.size()):
+			if layout.classes[edge_id] == "Local":
+				local = edge_id
+				break
+		if local >= 0:
+			var ends: Vector2 = layout.edges[local]
+			main.map_view.district_block_clicked.emit((layout.nodes[int(ends.x)] + layout.nodes[int(ends.y)]) * 0.5, false)
+			if main.district_staged.lines.size() != 1:
+				errors.append("Clicking a street must pick its line")
+			main._set_staged_street_class("Collector")
+			if main.district_staged.placement.get("street_classes", {}).size() != 1 or main.district_staged.layout.classes[local] != "Collector":
+				errors.append("Picking Collector must make the line a collector: %s" % str(main.district_staged.placement.get("street_classes", {})))
+			if not main.map_view.district_ghost.get("lines", []).any(func(line: Dictionary) -> bool: return line.selected and line["class"] == "Collector"):
+				errors.append("The ghost must show the picked line by its class")
+			if main.district_staged.chosen != chosen_fabrics:
+				errors.append("Chosen block types must stay with their blocks: %s" % main.district_staged.chosen)
+			main._set_staged_street_class("Auto")
+			if main.district_staged.placement.has("street_classes"):
+				errors.append("Auto must take the class back off")
+		main.streets_mode_button.button_pressed = false
 		main._build_staged_district()
 	var deadline: int = Time.get_ticks_msec() + 120000
 	while main.road_rebuild_thread != null and Time.get_ticks_msec() < deadline:

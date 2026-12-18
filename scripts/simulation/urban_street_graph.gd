@@ -405,9 +405,8 @@ static func _prune_redundant_edges(region, layout) -> void:
 		var last: Vector2 = layout.nodes[int(edge.y)]
 		var redundant_local: bool = layout.classes[index] == Roads.LOCAL and StreetLayoutOps._near_field_arterial(first, last, full_context, StreetLayoutOps.ARTERIAL_SERVED_KM)
 		if _on_shared_city_border(region, layout.city_id, first, last, neighbors) or redundant_local:
-			if layout.classes[index] != Roads.ARTERIAL:
-				layout.phase_costs[layout.phases[index] - 1] -= roundi(layout.lengths[index] * Roads.construction_cost(layout.classes[index]))
-				layout.phase_upkeep[layout.phases[index] - 1] -= layout.lengths[index] * Roads.upkeep(layout.classes[index])
+			layout.phase_costs[layout.phases[index] - 1] -= StreetLayoutOps.edge_cost(layout.classes[index], layout.lengths[index])
+			layout.phase_upkeep[layout.phases[index] - 1] -= StreetLayoutOps.edge_upkeep(layout.classes[index], layout.lengths[index])
 			continue
 		var new_index: int = kept_edges.size()
 		kept_edges.append(edge)

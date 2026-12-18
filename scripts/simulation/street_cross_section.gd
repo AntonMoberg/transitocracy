@@ -125,8 +125,7 @@ static func base_link_section(link) -> String:
 	return resolve(link.section, link.road_class, link.lanes_per_direction)
 
 
-## A district street's section id: its class's one-lane preset on the
-## district's right of way for its role (StreetLayout.row_widths), with the
+## A district street's section id: its class's one-lane preset, with the
 ## street's treatments fitted in (derive).
 static func edge_section(layout, edge_id: int) -> String:
 	var treatments: Dictionary = layout.treatments.get(edge_id, {})
@@ -138,11 +137,7 @@ static func edge_section(layout, edge_id: int) -> String:
 
 ## A district street's section before its treatments.
 static func base_edge_section(layout, edge_id: int) -> String:
-	var road_class: String = layout.classes[edge_id]
-	var own: String = ""
-	if layout.row_widths.has(road_class):
-		own = "@" + _number(float(layout.row_widths[road_class]))
-	return resolve(own, road_class, 1)
+	return preset_id(layout.classes[edge_id], 1)
 
 
 ## A stored section: "" is the class's preset with `lanes` lanes each way,

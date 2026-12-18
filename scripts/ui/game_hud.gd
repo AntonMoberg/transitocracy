@@ -388,57 +388,6 @@ func add_shape_settings(block_labels: Array, max_blocks: int) -> Dictionary:
 	return {"block": block, "width": spins[0], "depth": spins[1], "arm": arm}
 
 
-## Right of way for a district's streets, by role, in metres: `roles`
-## [[role, title, smallest m, tooltip], ...]. Returns {role: SpinBox}.
-## Rows of right-of-way choices in the shape bar, one per role:
-## roles [[role, title, [metres, ...], tooltip], ...]. Returns
-## {role: {metres: Button}}; the buttons toggle, one pressed per row.
-func add_width_settings(roles: Array) -> Dictionary:
-	var grid := GridContainer.new()
-	grid.columns = 2
-	grid.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	grid.add_theme_constant_override("v_separation", 1)
-	grid.add_theme_constant_override("h_separation", 6)
-	shape_row.add_child(grid)
-	var result: Dictionary = {}
-	for role in roles:
-		var title := Label.new()
-		title.text = role[1]
-		title.tooltip_text = role[3]
-		title.mouse_filter = Control.MOUSE_FILTER_PASS
-		title.add_theme_font_size_override("font_size", 11)
-		grid.add_child(title)
-		var row := HBoxContainer.new()
-		row.add_theme_constant_override("separation", 2)
-		grid.add_child(row)
-		var group := ButtonGroup.new()
-		var buttons: Dictionary = {}
-		for metres in role[2]:
-			var button := Button.new()
-			button.text = ("%d" % int(metres)) if is_equal_approx(metres, roundf(metres)) else ("%.1f" % metres)
-			button.text += " m"
-			button.toggle_mode = true
-			button.button_group = group
-			button.focus_mode = Control.FOCUS_NONE
-			button.custom_minimum_size = Vector2(38, 0)
-			button.add_theme_font_size_override("font_size", 10)
-			row.add_child(button)
-			# Three rows beside the 72 px shape buttons: thin padding.
-			for state in ["normal", "hover", "pressed", "hover_pressed", "disabled"]:
-				var box: StyleBox = button.get_theme_stylebox(state)
-				if box != null:
-					box = box.duplicate()
-					box.content_margin_top = 1
-					box.content_margin_bottom = 1
-					box.content_margin_left = 3
-					box.content_margin_right = 3
-					button.add_theme_stylebox_override(state, box)
-			button.tooltip_text = "%s on %s of right of way.\n%s" % [role[1], button.text, role[3]]
-			buttons[metres] = button
-		result[role[0]] = buttons
-	return result
-
-
 func _build_drawer(title: String) -> void:
 	var panel := PanelContainer.new()
 	panel.name = title+"Drawer"

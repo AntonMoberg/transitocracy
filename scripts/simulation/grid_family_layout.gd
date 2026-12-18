@@ -5,6 +5,7 @@ const Geography = preload("res://scripts/simulation/state_geography.gd")
 const StreetLayoutOps = preload("res://scripts/simulation/street_layout_ops.gd")
 const Roads = preload("res://scripts/simulation/road_link_data.gd")
 const RoadCorridorIndex = preload("res://scripts/simulation/road_corridor_index.gd")
+const StreetLines = preload("res://scripts/simulation/street_lines.gd")
 
 const MIN_DIAGONAL_LENGTH_KM = 0.60
 const MIN_SPLIT_DEPTH_KM = 0.03
@@ -187,9 +188,9 @@ static func _merge_seams(layout, node_ids: Dictionary) -> void:
 			var to_id: int = chain[index]
 			var pair: String = "%d|%d" % [mini(from_id, to_id), maxi(from_id, to_id)]
 			if seen.has(pair):
-				# A seam street both pieces laid: keep the collector if either is one.
-				if edge[2] == Roads.COLLECTOR:
-					layout.classes[int(seen[pair])] = Roads.COLLECTOR
+				# A seam street both pieces laid: keep the busier class of the two.
+				if StreetLines.CLASSES.find(edge[2]) > StreetLines.CLASSES.find(layout.classes[int(seen[pair])]):
+					layout.classes[int(seen[pair])] = edge[2]
 				continue
 			seen[pair] = layout.edges.size()
 			StreetLayoutOps._append_edge(layout, from_id, to_id, edge[2], edge[3])
@@ -296,7 +297,9 @@ static func _add_lattice(layout, part: PackedVector2Array, chart: Dictionary, va
 					if _road_already_covers(first, last, road_context) or _on_chart_divider(first, last, chart):
 						continue
 					var road_class: String = Roads.COLLECTOR if _collector_line(first, last, chart, variant) else Roads.LOCAL
-					StreetLayoutOps._append_edge(layout, first_id, last_id, road_class, 1 if road_class == Roads.COLLECTOR else 2)
+					# A class painted on the line in zoning wins (StreetLines).
+					road_class = StreetLines.class_for(chart.get("street_classes", {}), first, last, road_class)
+					StreetLayoutOps._append_edge(layout, first_id, last_id, road_class, 2 if road_class == Roads.LOCAL else 1)
 					layout.canonical_edges[layout.edges.size() - 1] = edge_key
 				StreetLayoutOps._append_block_polygon(layout, clipped, vertices, 2, hash("%d:%s:%d:%d:%d" % [seed_value, chart_key, x0, y0, variant]), false, false)
 				var block: Dictionary = layout.blocks[-1]

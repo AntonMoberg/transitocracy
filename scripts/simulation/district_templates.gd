@@ -886,7 +886,7 @@ static func _chart_lines(polygon: PackedVector2Array, chart: Dictionary) -> Arra
 ## What tells placements apart: equal keys lay out the same streets.
 static func placement_key(city_id: int, placement: Dictionary) -> String:
 	if placement.has("parts"):
-		return "placed:%d:fused%d" % [city_id, hash(placement.parts.map(func(part: Dictionary) -> String: return placement_key(city_id, part)))] + _widths_key(placement)
+		return "placed:%d:fused%d" % [city_id, hash(placement.parts.map(func(part: Dictionary) -> String: return placement_key(city_id, part)))] + _classes_key(placement)
 	var axis: Vector2 = placement.axis
 	var result := "placed:%d:%s:%d:%d:%d" % [city_id, placement.template, roundi(placement.origin.x * 1000.0), roundi(placement.origin.y * 1000.0), roundi(rad_to_deg(axis.angle()) * 10.0)]
 	if placement.has("cut"):
@@ -895,24 +895,27 @@ static func placement_key(city_id: int, placement: Dictionary) -> String:
 		result += ":mirror"
 	if placement.get("diagonal", false):
 		result += ":diagonal"
-	return result + _widths_key(placement)
+	return result + _classes_key(placement)
 
 
-static func _widths_key(placement: Dictionary) -> String:
-	var result := ""
-	var widths: Dictionary = row_widths(placement)
-	for role in ROW_ROLES:
-		if widths.has(role):
-			result += ":%s%d" % [role.left(1), roundi(float(widths[role]) * 10.0)]
-	return result
+## The street classes painted on a placement's grid lines (StreetLines), as
+## part of its key: they change its streets and blocks.
+static func _classes_key(placement: Dictionary) -> String:
+	var classes: Dictionary = placement.get("street_classes", {})
+	if classes.is_empty():
+		return ""
+	var keys: Array = classes.keys()
+	keys.sort()
+	return ":classes%d" % hash(keys.map(func(line: String) -> String: return line + "=" + String(classes[line])))
 
 
 static func layout_for(region, city_id: int, placement: Dictionary, pattern: String = "") -> Dictionary:
 	var template: Dictionary = by_id(placement.template)
-	# Streets on a wider right of way lie where they would on the narrow one.
-	var key: String = placement_key(city_id, placement).trim_suffix(_widths_key(placement))
+	var key: String = placement_key(city_id, placement)
+	var street_classes: Dictionary = placement.get("street_classes", {})
 	var chart: Dictionary = _chart(placement.parts[0] if placement.has("parts") else placement)
 	chart["key"] = key
+	chart["street_classes"] = street_classes
 	# The wedges where a grid meets a slanted side stay green rather than
 	# being joined to the next block, so every street runs to the edge.
 	var piece := {"polygon": outline(placement), "chart": chart, "key": key, "pattern": template.pattern if pattern.is_empty() else pattern, "green_slivers": true}
@@ -921,31 +924,13 @@ static func layout_for(region, city_id: int, placement: Dictionary, pattern: Str
 		for index in range(placement.parts.size()):
 			var part_chart: Dictionary = _chart(placement.parts[index])
 			part_chart["key"] = "%s:%d" % [key, index]
+			part_chart["street_classes"] = street_classes
 			pieces.append({"polygon": outline(placement.parts[index]), "chart": part_chart})
 		piece["pieces"] = pieces
 	if template.has("warp_km"):
 		piece["warp_km"] = template.warp_km
 		piece["warp_frequency"] = template.get("warp_frequency", StreetPatterns.WARP_FREQUENCY)
-	var generated: Dictionary = AreaGrowth.make_layout(region, city_id, piece)
-	generated.layout.row_widths = row_widths(placement)
-	return generated
-
-
-## The street classes a district's right of way is chosen for: its own
-## streets and collectors, and the arterials it lines (its blocks keep back
-## from them as far as that right of way).
-const ROW_ROLES := [Roads.LOCAL, Roads.COLLECTOR, Roads.ARTERIAL]
-
-
-## The placement's right of way for its streets by role, in metres, where it
-## is wider than the class's preset (placement["widths"]; StreetLayout.row_widths).
-static func row_widths(placement: Dictionary) -> Dictionary:
-	var result: Dictionary = {}
-	var widths: Dictionary = placement.get("widths", {})
-	for role in widths:
-		if float(widths[role]) > Section.row_m(role) + 0.01:
-			result[role] = float(widths[role])
-	return result
+	return AreaGrowth.make_layout(region, city_id, piece)
 
 
 ## The placement's layout when it can be built: it has blocks, and its

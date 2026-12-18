@@ -4145,6 +4145,13 @@ func _draw_staged_district(pen,outline:PackedVector2Array) -> void:
 		pen.draw_colored_polygon(polygon,color)
 		polygon.append(polygon[0])
 		pen.draw_polyline(polygon,Color(color.darkened(.3),.9),1.0,true)
+	# Streets by class (line weight), picked grid lines highlighted.
+	for line in district_ghost.get("lines", []):
+		var weight: float = {"Arterial": 6.0, "Collector": 3.5}.get(line["class"], 1.5)
+		var screen := _screen_polyline(line.points)
+		if line.selected:
+			pen.draw_polyline(screen, Color("ffd65c"), weight + 4.0, true)
+		pen.draw_polyline(screen, Color("f4f1e8") if line["class"] != "Arterial" else Color("fbe3a4"), weight, true)
 	# Selected blocks last, so their outlines sit on top of their neighbours'.
 	for tile in district_ghost.tiles:
 		if not tile.selected: continue
