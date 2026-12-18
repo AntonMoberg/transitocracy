@@ -720,7 +720,7 @@ func _street_batches(source: Dictionary, ids: Array, zones: Array = [], jogs: Ar
 			var centre := Vector2.ZERO
 			for point in points:
 				centre += point
-			var moved: Vector2 = jog_shift(centre / maxf(1.0, points.size()), jogs)
+			var moved: Vector2 = arrow_shift(centre / maxf(1.0, points.size()), jogs)
 			if moved != Vector2.ZERO:
 				var shifted := PackedVector2Array()
 				for point in points:
@@ -769,6 +769,26 @@ static func jogged_line(points: PackedVector2Array, jogs: Array) -> PackedVector
 			moved = true
 		result.append(point + shift)
 	return result if moved else points
+
+
+## Where a lane arrow centred at `centre` goes round the islands of `jogs`
+## (km): one where its lane is still swinging slides back along it to lie
+## beside the island, where the lane runs straight, and moves out with it.
+static func arrow_shift(centre: Vector2, jogs: Array) -> Vector2:
+	var slide := Vector2.ZERO
+	for jog in jogs:
+		var along: Vector2 = jog[1]
+		var right := Vector2(-along.y, along.x)
+		var offset: Vector2 = centre - Vector2(jog[0])
+		var lateral_m: float = offset.dot(right) * 1000.0
+		if lateral_m < StopSites.INNER_EDGE_M - 0.5 or lateral_m > 20.0:
+			continue
+		var station_m: float = offset.dot(along) * 1000.0
+		var away_m: float = absf(station_m) - float(jog[2]) + StreetDetail.ARROW_M * 0.5
+		if away_m > 0.0 and away_m < float(jog[4]) + StreetDetail.ARROW_M:
+			slide = -along * signf(station_m) * (away_m + 0.5) * 0.001
+			break
+	return slide + jog_shift(centre + slide, jogs)
 
 
 ## How far round the islands of `jogs` what lies at `point` swings out (km):

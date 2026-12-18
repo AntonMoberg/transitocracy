@@ -130,7 +130,8 @@ static func _markings(additions:Array,f:Dictionary,path:PackedVector2Array,ident
 
 
 ## Colours of an edited section's own strips, painted on the street.
-const STRIP_COLORS:={"bus":Color(.74,.30,.25),"tram":Color(.55,.50,.44),"bike":Color(.36,.62,.40),"median":Color(.62,.72,.56)}
+## A tram's own lane is red as a bus lane is (its rails on top).
+const STRIP_COLORS:={"bus":Color(.74,.30,.25),"tram":Color(.74,.30,.25),"bike":Color(.36,.62,.40),"median":Color(.62,.72,.56)}
 const RAIL_COLOR:=Color(.36,.37,.39)
 ## The narrower side's walk, painted over the paving its wider side needs.
 const FILL_COLOR:=Color(.80,.79,.75)
