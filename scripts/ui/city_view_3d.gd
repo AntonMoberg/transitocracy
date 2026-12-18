@@ -728,6 +728,8 @@ func _street_batches(source: Dictionary, ids: Array, zones: Array = [], jogs: Ar
 					shifted.append(point + moved)
 				feature = feature.duplicate()
 				feature.points = shifted
+				if feature.has("anchor"):
+					feature.anchor = Vector2(feature.anchor) + moved
 		_street_feature(batch, feature)
 		count += 1
 		if count % 4000 == 0:
@@ -870,7 +872,16 @@ func _street_feature(street_batch: Batch, feature: Dictionary) -> void:
 				else:
 					_flat_polygon(street_batch, points, lift, feature.get("color", ROAD_TINT))
 		"street_details":
-			if feature.kind == "block":
+			if feature.kind == "block" and feature.has("local_m"):
+				# A painted symbol's stroke: its anchor placed once, its
+				# corners in metres from it (exact, unlike map points).
+				var base: Vector2 = _to_metres(feature.anchor)
+				var corners: PackedVector2Array = feature.local_m
+				var height := float(feature.get("lift", 0.15))
+				var first := Vector3(base.x + corners[0].x, height, base.y + corners[0].y)
+				for index in range(1, corners.size() - 1):
+					street_batch.triangle(first, Vector3(base.x + corners[index].x, height, base.y + corners[index].y), Vector3(base.x + corners[index + 1].x, height, base.y + corners[index + 1].y), Vector3.UP, feature.get("color", LANE_LINE_COLOR))
+			elif feature.kind == "block":
 				_fan(street_batch, points, float(feature.get("lift", 0.15)), feature.get("color", LANE_LINE_COLOR))
 			else:
 				var slot: int = feature.get("slot", -7)

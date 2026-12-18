@@ -505,7 +505,7 @@ static func corridor_from_points(region, points: Array) -> Dictionary:
 ## The area policies the inspector offers: [label, kind, classes, where].
 const AREA_CHOICES := [
 	["Painted bike lanes on collectors and arterials", Section.BIKE_LANE, [Roads.COLLECTOR, Roads.ARTERIAL], ""],
-	["Protected bike lanes on arterials", Section.BIKE_PROTECTED, [Roads.ARTERIAL], ""],
+	["Protected bike lanes on collectors and arterials", Section.BIKE_PROTECTED, [Roads.COLLECTOR, Roads.ARTERIAL], ""],
 	["Painted bike lanes on local streets", Section.BIKE_LANE, [Roads.LOCAL], ""],
 	["No parking on arterials", Section.NO_PARKING, [Roads.ARTERIAL], ""],
 	["No parking where trams run", Section.NO_PARKING, [Roads.LOCAL, Roads.COLLECTOR, Roads.ARTERIAL], "tram"],

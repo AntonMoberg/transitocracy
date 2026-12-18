@@ -882,10 +882,16 @@ static func _paint(additions:Array,identity:String,pieces:Array,origin:Vector2,f
 	var right:Vector2=-forward.orthogonal()
 	for index in range(pieces.size()):
 		var points:=PackedVector2Array()
+		# Also in metres from the anchor: map points (km, single precision
+		# far from the origin) hold only about 0.1 m, too coarse for a
+		# symbol's strokes; the 3D view draws these (CityView3D).
+		var metres:=PackedVector2Array()
 		for local in pieces[index]:
-			points.append(origin+(right*local.x+forward*local.y)*.001)
+			var offset:Vector2=right*local.x+forward*(local.y-length_m*.5)
+			points.append(anchor+offset*.001)
+			metres.append(offset)
 		# Over the lane's coloured strip (0.15), not level with it.
-		additions.append({"identity":"%s:%d"%[identity,index],"kind":"block","layer":"street_details","points":points,"color":PAINT_COLOR,"lift":0.16,"anchor":anchor,"min_ppk":2000.0})
+		additions.append({"identity":"%s:%d"%[identity,index],"kind":"block","layer":"street_details","points":points,"color":PAINT_COLOR,"lift":0.16,"anchor":anchor,"local_m":metres,"min_ppk":2000.0})
 
 
 static func _rect(x0:float,y0:float,x1:float,y1:float) -> PackedVector2Array:
@@ -972,29 +978,39 @@ static func _bus_symbol() -> Array:
 	return result
 
 
-## A bicycle seen from the side and an arrow ahead of it.
+## A bicycle seen from the side, upright to the rider coming along (its
+## wheels across the lane, its top ahead), and an arrow ahead of it.
 static func _bike_symbol() -> Array:
 	var result:Array=[]
-	for wheel in [Vector2(-.5,.38),Vector2(.5,.38)]:
-		for step in range(10):
-			var a:float=TAU*step/10.0
-			var b:float=TAU*(step+1)/10.0
-			result.append(PackedVector2Array([wheel+Vector2.from_angle(a)*.24,wheel+Vector2.from_angle(b)*.24,wheel+Vector2.from_angle(b)*.38,wheel+Vector2.from_angle(a)*.38]))
-	var rear:=Vector2(-.5,.38)
-	var front:=Vector2(.5,.38)
-	var crank:=Vector2(-.05,.38)
-	var seat:=Vector2(-.22,.9)
-	var head:=Vector2(.36,.9)
-	for bar in [[rear,crank],[rear,seat],[seat,crank],[seat,head],[head,crank],[head,front],[head,Vector2(.28,1.08)],[Vector2(-.34,.95),Vector2(-.1,.95)]]:
-		result.append(_bar(bar[0],bar[1],.13))
-	# Its profile along the lane, as seen from above: the front wheel
-	# ahead, its wheels toward the kerb (right), about 1.6 m long and 1 m
-	# high, between the lane's edge lines.
+	var rear:=Vector2(-.52,.38)
+	var front:=Vector2(.52,.38)
+	# Round wheels: rings of 32 quads.
+	for wheel in [rear,front]:
+		for step in range(32):
+			var a:float=TAU*step/32.0
+			var b:float=TAU*(step+1)/32.0
+			result.append(PackedVector2Array([wheel+Vector2.from_angle(a)*.3,wheel+Vector2.from_angle(b)*.3,wheel+Vector2.from_angle(b)*.38,wheel+Vector2.from_angle(a)*.38]))
+	var crank:=Vector2(-.04,.38)
+	var seat:=Vector2(-.2,.86)
+	var head_top:=Vector2(.34,.9)
+	var head_low:=Vector2(.38,.78)
+	var bars:Array=[
+		[rear,crank],[rear,seat],[seat,crank], # chain stay, seat stay, seat tube
+		[seat,head_top],[head_low,crank],[head_top,head_low],[head_low,front], # top and down tubes, head, fork
+		[seat,Vector2(-.22,.97)],[Vector2(-.34,.99),Vector2(-.08,.99)], # seat post, saddle
+		[head_top,Vector2(.3,1.04)],[Vector2(.3,1.04),Vector2(.45,1.04)], # stem, handlebar
+	]
+	for bar in bars:
+		result.append(_bar(bar[0],bar[1],.08))
+	# Joints rounded off: a small square where tubes meet.
+	for joint in [rear,front,crank,seat,head_top,head_low]:
+		result.append(_rect(joint.x-.05,joint.y-.05,joint.x+.05,joint.y+.05))
+	# True proportions, about 1.5 m across: inside the lane's edge lines.
 	for index in range(result.size()):
-		var turned:=PackedVector2Array()
+		var scaled:=PackedVector2Array()
 		for point in result[index]:
-			turned.append(Vector2(.55-point.y,point.x)*.92)
-		result[index]=turned
+			scaled.append(point*.85)
+		result[index]=scaled
 	for piece in _arrow(false,true,false):
 		var moved:=PackedVector2Array()
 		for point in piece:
