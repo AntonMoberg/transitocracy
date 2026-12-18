@@ -239,7 +239,7 @@ static func build(source: Dictionary, key: Vector3i, layer: String) -> Dictionar
 				# lanes only appear when their physical widths are resolvable.
 				var cuts: Array = feature.get("end_normals", [])
 				var breaks: Dictionary = feature.get("breaks", {})
-				append_line(buffer, chunks, points, rect, Color(road_half_m + (2.0 if highway else Style.KERB_DRAWN_M), body_min + (0.35 if local else 0.45), slot + 1, 1.0), 0.0, cuts, breaks)
+				append_line(buffer, chunks, points, rect, Color(road_half_m + (2.0 if highway else CrossSection.KERB_M), body_min + (0.35 if local else 0.45), slot + 1, 1.0), 0.0, cuts, breaks)
 				append_line(buffer, chunks, points, rect, Color(road_half_m, body_min, slot + 1, 4.0), 0.0, cuts, breaks)
 				if ppk >= 500.0 and not local:
 					for direction in range(2):
@@ -594,7 +594,7 @@ static func _prepare_end_cuts(source: Dictionary) -> void:
 		var highway: bool = feature.get("highway", false)
 		var half_m: float = CrossSection.carriageway(String(feature.section) if feature.has("section") else "Highway" if highway else String(feature.get("road_class", "Local")), feature.get("lanes", 1)) * 0.5
 		var style: int = int(feature.get("style", Style.RoadStyle.HIGHWAY if highway else Style.RoadStyle.ARTERIAL))
-		arms[key].append({"direction": direction, "half": half_m * 0.001, "casing": (half_m + (2.0 if highway else Style.KERB_DRAWN_M)) * 0.001, "style": style})
+		arms[key].append({"direction": direction, "half": half_m * 0.001, "casing": (half_m + (2.0 if highway else CrossSection.KERB_M)) * 0.001, "style": style})
 	var roads: Array = []
 	for feature in source.features:
 		if feature.layer != "roads" or feature.kind != "line" or feature.get("elevated", false) or feature.points.size() < 2:

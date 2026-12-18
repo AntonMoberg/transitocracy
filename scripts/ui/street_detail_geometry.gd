@@ -40,8 +40,6 @@ const PAINT_M:=.12
 const PAINT_COLOR:=Color(.96,.96,.94)
 const NO_PARKING_COLOR:=Color(.82,.32,.29)
 const MapStyle:=preload("res://scripts/ui/map_style.gd")
-## The kerb edge drawn along a street outside its kerb, in metres.
-const KERB_EDGE_M:=MapStyle.KERB_DRAWN_M
 
 ## A street stretch's markings: a centre line on collectors and arterials
 ## (none on local streets), lane lines between lanes going the same way, and
@@ -97,7 +95,7 @@ static func _markings(additions:Array,f:Dictionary,path:PackedVector2Array,ident
 			var stop_m:float=minf(NO_PARKING_M,length_m) if end==0 else maxf(length_m-NO_PARKING_M,0.0)
 			limits[end]=stop_m
 			var red:=PackedVector2Array()
-			for corner in [[walk_m,kerb_m],[stop_m,kerb_m],[stop_m,kerb_m+KERB_EDGE_M],[walk_m,kerb_m+KERB_EDGE_M]]:
+			for corner in [[walk_m,kerb_m],[stop_m,kerb_m],[stop_m,kerb_m+Section.KERB_M],[walk_m,kerb_m+Section.KERB_M]]:
 				red.append(_station_point(path,corner[0]*.001,side*corner[1]*.001))
 			additions.append({"identity":identity+":kerb:red:%s:%d" % [side,end],"kind":"block","layer":"junctions","points":red,"color":NO_PARKING_COLOR,"lift":0.13,"min_ppk":1000.0})
 		if limits[1]-limits[0]<STALL_M: continue
@@ -684,7 +682,7 @@ static func prepare(source:Dictionary) -> void:
 						limit=float(neighbour[2])-(float(neighbour[1].get("crosswalk",0.0))-(CROSSWALK_GAP_M+CROSSWALK_M*.5)*.001)
 					reach.append(limit)
 				var near_kerb:Vector2=node.point+across*a.half
-				var far_kerb:Vector2=node.point+across*(a.half+KERB_EDGE_M*.001)
+				var far_kerb:Vector2=node.point+across*(a.half+Section.KERB_M*.001)
 				var ahead:float=minf(outer,reach[0])
 				var back:float=minf(outer,reach[1])
 				additions.append({"identity":"kerb:straight:%s:%d" % [key,i],"kind":"block","layer":"junctions","points":PackedVector2Array([near_kerb+a.direction*ahead,far_kerb+a.direction*ahead,far_kerb-a.direction*back,near_kerb-a.direction*back]),"color":a.get("kerb",MapStyle.kerb_color(MapStyle.RoadStyle.LOCAL)),"lift":0.13,"min_ppk":1000.0})

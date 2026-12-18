@@ -815,7 +815,7 @@ func _street_feature(street_batch: Batch, feature: Dictionary) -> void:
 			# As on the map up close: a curb-coloured edge around the carriageway.
 			var cuts: Array = feature.get("end_normals", [])
 			var breaks: Dictionary = feature.get("breaks", {})
-			_ribbon(street_batch, points, (half + (2.0 if highway else MapStyle.KERB_DRAWN_M)) * 2.0, 0.09, base.lerp(CASING_TINT, 0.28), PackedFloat32Array(), true, cuts, breaks)
+			_ribbon(street_batch, points, (half + (2.0 if highway else Section.KERB_M)) * 2.0, 0.09, base.lerp(CASING_TINT, 0.28), PackedFloat32Array(), true, cuts, breaks)
 			_ribbon(street_batch, points, half * 2.0, 0.11, ROAD_TINT if style <= MapStyle.RoadStyle.COLLECTOR else base, PackedFloat32Array(), true, cuts, breaks)
 		"junctions":
 			if feature.kind == "block":
@@ -1470,7 +1470,7 @@ func _sync_parked_cars() -> void:
 		var batch := Batch.new()
 		for bay in parked_node.no_parking:
 			var along := Vector2(bay.z, bay.w)
-			_box(batch, Vector2(bay.x, bay.y) + Vector2(-along.y, along.x) * (StreetDetail.KERB_EDGE_M + Section.PARKING_M) * 0.0005, along, StreetDetail.STALL_M + 0.6, StreetDetail.KERB_EDGE_M, 0.1, 0.155, StreetDetail.NO_PARKING_COLOR)
+			_box(batch, Vector2(bay.x, bay.y) + Vector2(-along.y, along.x) * (Section.KERB_M + Section.PARKING_M) * 0.0005, along, StreetDetail.STALL_M + 0.6, Section.KERB_M, 0.1, 0.155, StreetDetail.NO_PARKING_COLOR)
 		_add_mesh(red_kerbs_node, batch, "roads")
 	parked_node.update(host.region, host.traffic_state, distance)
 
