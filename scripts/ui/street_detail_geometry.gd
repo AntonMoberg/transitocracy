@@ -41,7 +41,7 @@ const PAINT_COLOR:=Color(.96,.96,.94)
 const NO_PARKING_COLOR:=Color(.82,.32,.29)
 const MapStyle:=preload("res://scripts/ui/map_style.gd")
 ## The kerb edge drawn along a street outside its kerb, in metres.
-const KERB_EDGE_M:=0.8
+const KERB_EDGE_M:=MapStyle.KERB_DRAWN_M
 
 ## A street stretch's markings: a centre line on collectors and arterials
 ## (none on local streets), lane lines between lanes going the same way, and

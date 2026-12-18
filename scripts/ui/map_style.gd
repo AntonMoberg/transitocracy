@@ -13,6 +13,10 @@ const PARK = Color("b5e7cc")
 const SIDEWALK = Color("dcd7cc")
 ## The kerb edge between a street and its sidewalk: the road's casing
 ## (map_line.gdshader).
+## How wide the kerb is drawn, in metres, past the carriageway's edge (on
+## the map, in the city view and round its junctions alike): wider than the
+## kerb stone itself (StreetCrossSection.KERB_M) so it reads up close.
+const KERB_DRAWN_M := 0.4
 static func kerb_color(style: int) -> Color:
 	return ROAD_COLORS[clampi(style, 0, ROAD_COLORS.size() - 1)].lerp(Color(0.48, 0.57, 0.65), 0.28)
 ## Paved gap fills (GapFill): plazas and parking lots.
