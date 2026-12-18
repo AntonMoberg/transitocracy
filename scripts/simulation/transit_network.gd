@@ -825,6 +825,9 @@ static func settle_day(region, line_riders: Dictionary) -> void:
 		var area = region.jurisdictions[region.city_jurisdiction_ids[line.city_id]]
 		area.daily_transit_revenue += float(line_riders.get(int(line.id), 0.0)) * float(line.fare)
 		area.daily_transit_expense += daily_operating_cost(line, region)
+	# Street policies' upkeep (bus, tram and bike lanes) is the city's.
+	for city_area_id in region.city_jurisdiction_ids:
+		region.jurisdictions[city_area_id].daily_transit_expense += load("res://scripts/simulation/street_policies.gd").daily_upkeep(region, city_area_id)
 
 
 ## Per-neighborhood access to each line, cached on the region until lines change.

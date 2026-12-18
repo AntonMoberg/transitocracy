@@ -69,9 +69,9 @@ static func _build(region, city_id: int, main_only: bool = false, mode: String =
 		if Section.transit_only(section):
 			if main_only or (mode != "" and not Section.carries(section, Section.TRAM if mode == TRAM else Section.BUS)):
 				continue
-			_add_edge(result, link.points, link.road_class, TRANSITWAY_FACTOR)
+			_add_edge(result, link.points, link.road_class, TRANSITWAY_FACTOR, {"link_id": link.id})
 		else:
-			_add_edge(result, link.points, link.road_class)
+			_add_edge(result, link.points, link.road_class, -1.0, {"link_id": link.id})
 	for neighborhood_id in region.cities[city_id]["neighborhood_ids"]:
 		var neighborhood = region.neighborhoods[neighborhood_id]
 		var layout = neighborhood.street_layout
@@ -89,12 +89,12 @@ static func _build(region, city_id: int, main_only: bool = false, mode: String =
 			else:
 				var edge: Vector2 = layout.edges[edge_id]
 				path = PackedVector2Array([layout.nodes[int(edge.x)], layout.nodes[int(edge.y)]])
-			_add_edge(result, path, layout.classes[edge_id])
+			_add_edge(result, path, layout.classes[edge_id], -1.0, {"neighborhood_id": neighborhood_id, "edge_id": edge_id})
 	result.erase("lookup")
 	return result
 
 
-static func _add_edge(result: Dictionary, path: PackedVector2Array, road_class: String, factor: float = -1.0) -> void:
+static func _add_edge(result: Dictionary, path: PackedVector2Array, road_class: String, factor: float = -1.0, ref: Dictionary = {}) -> void:
 	var length := 0.0
 	for index in range(1, path.size()):
 		length += path[index - 1].distance_to(path[index])
@@ -105,7 +105,7 @@ static func _add_edge(result: Dictionary, path: PackedVector2Array, road_class: 
 	if a == b:
 		return
 	var edge_id: int = result.edges.size()
-	result.edges.append({"a": a, "b": b, "path": path, "length": length, "cost": length * (factor if factor > 0.0 else float(CLASS_FACTOR.get(road_class, 1.0))), "class": road_class})
+	result.edges.append({"a": a, "b": b, "path": path, "length": length, "cost": length * (factor if factor > 0.0 else float(CLASS_FACTOR.get(road_class, 1.0))), "class": road_class, "ref": ref})
 	result.adjacency[a].append(edge_id)
 	result.adjacency[b].append(edge_id)
 	var cells: Dictionary = {}
@@ -429,3 +429,59 @@ static func _pop(heap: Array) -> Vector2:
 		index = child
 	heap[index] = last
 	return top
+
+
+## How close a line runs to a street to run along it (km), and how finely
+## a street is sampled to measure it.
+const ALONG_KM = 0.004
+const SAMPLE_KM = 0.01
+
+
+## The streets a line's path runs along in a city (StreetPolicies): each
+## street's ref ({link_id} or {neighborhood_id, edge_id}) with "km", the
+## length the path covers, where that is most of the street or 30 m.
+static func roads_along(region, city_id: int, path: PackedVector2Array, kind: String = ALL) -> Array:
+	var result: Array = []
+	if path.size() < 2 or city_id < 0:
+		return result
+	var street_graph: Dictionary = graph(region, city_id, kind)
+	var segments: Dictionary = {}
+	var candidates: Dictionary = {}
+	for index in range(1, path.size()):
+		var first: Vector2 = path[index - 1]
+		var last: Vector2 = path[index]
+		var steps: int = maxi(1, ceili(first.distance_to(last) / (CELL_KM * 0.5)))
+		for step in range(steps + 1):
+			var cell: Vector2i = _cell(first.lerp(last, float(step) / float(steps)))
+			if not segments.has(cell):
+				segments[cell] = []
+			if not segments[cell].has(index):
+				segments[cell].append(index)
+			for edge_id in street_graph.cells.get(cell, []):
+				candidates[edge_id] = true
+	for edge_id in candidates:
+		var edge: Dictionary = street_graph.edges[edge_id]
+		if edge.ref.is_empty():
+			continue
+		var samples: int = maxi(2, ceili(float(edge.length) / SAMPLE_KM))
+		var near := 0
+		for sample in range(samples):
+			var point: Vector2 = _point_at(edge.path, float(edge.length) * (float(sample) + 0.5) / float(samples))
+			if _near_path(path, segments, point):
+				near += 1
+		var km: float = float(edge.length) * float(near) / float(samples)
+		if km >= minf(0.03, float(edge.length) * 0.5):
+			var found: Dictionary = edge.ref.duplicate()
+			found["km"] = km
+			result.append(found)
+	return result
+
+
+static func _near_path(path: PackedVector2Array, segments: Dictionary, point: Vector2) -> bool:
+	var home: Vector2i = _cell(point)
+	for dx in [-1, 0, 1]:
+		for dy in [-1, 0, 1]:
+			for index in segments.get(home + Vector2i(dx, dy), []):
+				if point.distance_to(Geometry2D.get_closest_point_to_segment(point, path[index - 1], path[index])) <= ALONG_KM:
+					return true
+	return false

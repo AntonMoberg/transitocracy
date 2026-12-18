@@ -62,6 +62,9 @@ static func _copy_region(source):
 	copy.road_reservations = source.road_reservations.duplicate(true)
 	copy.city_border_seams = source.city_border_seams.duplicate(true)
 	copy.transit_lines = source.transit_lines.duplicate(true)
+	copy.street_policies = source.street_policies.duplicate(true)
+	copy.next_street_policy_id = source.next_street_policy_id
+	copy.street_policy_coverage = source.street_policy_coverage.duplicate(true)
 	copy.next_transit_line_id = source.next_transit_line_id
 	copy.transit_stops = source.transit_stops.duplicate(true)
 	copy.next_transit_stop_id = source.next_transit_stop_id

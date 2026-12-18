@@ -13,6 +13,7 @@ static func build(source_region, previous_state, unix_seconds: int, changed_city
 	var started: int = Time.get_ticks_usec()
 	var stages_us: Dictionary = {}
 	var region = source_region if owned else RegionSnapshot.copy_region(source_region)
+	preload("res://scripts/simulation/street_policies.gd").resolve(region) # roads changed: treatments follow
 	stages_us["copy"] = Time.get_ticks_usec() - started
 	started = Time.get_ticks_usec()
 	if refresh_suggestions: DevelopmentPlanner.refresh_candidates(region, changed_city_ids)

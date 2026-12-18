@@ -27,6 +27,7 @@ static func advance_day(region, day_key: int, previous_flow, previous_state) -> 
 	var roads_changed: bool = DevelopmentBudget.advance_day(region, day_key, changed_city_ids) or project_roads_changed
 	roads_changed = GrowthDirector.advance_day(region, day_key, changed_city_ids) or roads_changed
 	if roads_changed:
+		preload("res://scripts/simulation/street_policies.gd").resolve(region) # new roads under area and line policies
 		var refresh_city_ids: Array[int] = []
 		if not project_roads_changed:
 			refresh_city_ids = changed_city_ids

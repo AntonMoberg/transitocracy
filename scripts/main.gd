@@ -57,6 +57,7 @@ const JunctionTool = preload("res://scripts/game/junction_tool.gd")
 const Section = preload("res://scripts/simulation/street_cross_section.gd")
 const CityView3D = preload("res://scripts/ui/city_view_3d.gd")
 const TransitNetwork = preload("res://scripts/simulation/transit_network.gd")
+const StreetPolicies = preload("res://scripts/simulation/street_policies.gd")
 ## Toolbar sections and road tool indices offered at each level.
 ## Tools: 1 Road, 2 Highway, 3 Interchange, 4 Demolish, 5 Signs & lights.
 const LEVEL_TOOLS = {
@@ -3618,7 +3619,10 @@ func record_transit_undo(label: String, undo: Callable) -> void:
 
 
 ## Lines changed: today's car demand, prepared days and the money all follow.
+## Line policies follow the lines (StreetPolicies.resolve).
 func _on_transit_changed() -> void:
+	if StreetPolicies.resolve(region).changed:
+		map_view.refresh_static()
 	TransitNetwork.settle_day(region, region.transit_riders)
 	if traffic_state != null and flow_profile != null:
 		MultiScaleTraffic.refresh_demand(region, flow_profile, traffic_state)
@@ -3633,6 +3637,57 @@ func _on_transit_changed() -> void:
 ## Kilometres per screen pixel in the view showing, for picking stops by click.
 func transit_pick_km() -> float:
 	return 1.0 / maxf(0.001, map_view._map_scale() * map_view.zoom)
+
+
+# --- Street policies ------------------------------------------------------------
+
+## Changes the street policies now, or once background workers release the
+## region: `change` returns the cost charged ({cost}); undo puts the policies
+## back and refunds it.
+func edit_street_policies(label: String, change: Callable) -> void:
+	if region == null:
+		return
+	if _region_snapshot_busy():
+		deferred_region_edits.append(func() -> void: edit_street_policies(label, change))
+		return
+	var before: Array = region.street_policies.duplicate(true)
+	var next_id: int = region.next_street_policy_id
+	var treasuries: Dictionary = {}
+	for index in range(region.jurisdictions.size()):
+		treasuries[index] = region.jurisdictions[index].treasury
+	change.call()
+	# What the change charged, by payer, to refund on undo.
+	var spent: Dictionary = {}
+	for index in treasuries:
+		var paid: float = float(treasuries[index]) - region.jurisdictions[index].treasury
+		if paid > 0.0:
+			spent[index] = paid
+	if recording_undo:
+		undo_stack.push_action(label, func() -> void:
+			region.street_policies.assign(before.duplicate(true))
+			region.next_street_policy_id = next_id
+			for index in spent:
+				region.jurisdictions[index].treasury += float(spent[index])
+			_on_transit_changed(), _current_day_key())
+	_on_transit_changed()
+
+
+## A transit line's priority (StreetPolicies.PRIORITY_*).
+func set_line_priority(line_id: int, priority: String) -> void:
+	edit_street_policies("Line priority", func() -> void:
+		var result: Dictionary = StreetPolicies.set_line_priority(region, line_id, priority, _current_day_key())
+		if not result.ok:
+			road_status_label.text = result.reason)
+
+
+## Enacts a corridor or area policy.
+func enact_street_policy(kind: String, scope: Dictionary, options: Dictionary = {}) -> void:
+	edit_street_policies(StreetPolicies.KIND_NAMES.get(kind, "Street policy"), func() -> void:
+		StreetPolicies.enact(region, kind, scope, options, -1, _current_day_key()))
+
+
+func repeal_street_policy(policy_id: int) -> void:
+	edit_street_policies("Repeal street policy", func() -> void: StreetPolicies.repeal(region, policy_id))
 
 
 # --- Signs and lights ---------------------------------------------------------
