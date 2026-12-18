@@ -134,10 +134,11 @@ static func roads_of(region, policy: Dictionary) -> Array:
 		var line: Dictionary = find_line(region, int(scope[LINE]))
 		if line.is_empty():
 			return result
+		var sides: Dictionary = line_sides(region, line)
 		for ref in line_roads(region, line):
 			if ref.has("edge_id") and road(region, ref).get("road_class", "") != Roads.LOCAL:
 				continue # a district's collector is also a region road
-			result.append({"ref": ref, "key": key_of(ref), "side": Section.BOTH})
+			result.append({"ref": ref, "key": key_of(ref), "side": String(sides.get(key_of(ref), Section.BOTH))})
 	elif scope.has(CORRIDOR):
 		for ref in scope[CORRIDOR]:
 			if road(region, ref).is_empty():
@@ -183,6 +184,88 @@ static func line_roads(region, line: Dictionary) -> Array:
 		line["road_refs"] = Streets.roads_along(region, int(line.city_id), line.path_points, Streets.TRAM if line.mode == "Tram" else Streets.BUS)
 		line["road_refs_key"] = stamp
 	return line.road_refs
+
+
+## The side of each road the line runs on (Section.FORWARD, REVERSE or
+## BOTH), by road key: a loop one way round runs on one side, a line run
+## back and forth on both, bar where its terminus is a single track on the
+## platform's side. A side the line uses for under a third of what it uses
+## the other is left out. Kept on the line with its roads.
+const SIDE_SHARE := 0.35
+static func line_sides(region, line: Dictionary) -> Dictionary:
+	var refs: Array = line_roads(region, line)
+	var stamp: int = int(line.get("road_refs_key", 0))
+	if int(line.get("road_sides_key", 0)) == stamp and line.has("road_sides"):
+		return line.road_sides
+	var Network = load("res://scripts/simulation/transit_network.gd")
+	var loop: bool = bool(line.get("loop", false))
+	var path: PackedVector2Array = Network.rounded_path(line.path_points, String(line.mode), loop)
+	if loop and path.size() > 1:
+		path = path.duplicate()
+		path.append(path[0])
+	var result: Dictionary = {}
+	var used: Dictionary = {}
+	if path.size() >= 2:
+		var roads: Array = []
+		for ref in refs:
+			var points: PackedVector2Array = road(region, ref).get("points", PackedVector2Array())
+			if points.size() >= 2:
+				roads.append([key_of(ref), points])
+		# An open line runs its path one way and back (CityView3D._add_line).
+		for direction in ([1] if loop else [1, -1]):
+			var run: PackedVector2Array = path.duplicate()
+			if direction < 0:
+				run.reverse()
+			_count_sides(Network.lane_layout(line, run), roads, used)
+	if not used.is_empty():
+		for key in used:
+			var forward: float = used[key][Section.FORWARD]
+			var reverse: float = used[key][Section.REVERSE]
+			if reverse < forward * SIDE_SHARE:
+				result[key] = Section.FORWARD
+			elif forward < reverse * SIDE_SHARE:
+				result[key] = Section.REVERSE
+			else:
+				result[key] = Section.BOTH
+	line["road_sides"] = result
+	line["road_sides_key"] = stamp
+	return result
+
+
+## Adds up, by road key, how far a run laid out as `layout`
+## (TransitNetwork.lane_layout) drives on each side of `roads` ([key, points]).
+static func _count_sides(layout: Dictionary, roads: Array, used: Dictionary) -> void:
+	var dense: PackedVector2Array = layout.points
+	var places: PackedFloat32Array = layout.place
+	for index in range(1, dense.size()):
+		var a: Vector2 = dense[index - 1]
+		var b: Vector2 = dense[index]
+		var length: float = a.distance_to(b)
+		if length <= 0.0:
+			continue
+		var middle: Vector2 = (a + b) * 0.5
+		var travel: Vector2 = (b - a) / length
+		var lane: float = 1.0 if places[index - 1] + places[index] >= 0.0 else -1.0
+		for entry in roads:
+			var points: PackedVector2Array = entry[1]
+			var found := false
+			for segment in range(1, points.size()):
+				var near: Vector2 = Geometry2D.get_closest_point_to_segment(middle, points[segment - 1], points[segment])
+				if near.distance_to(middle) > 0.012:
+					continue
+				var along: float = travel.dot((points[segment] - points[segment - 1]).normalized())
+				if absf(along) < 0.7:
+					continue
+				# In the right-hand lane of travel along the road's points: its
+				# forward side; in the left-hand lane, the other.
+				var side: String = Section.FORWARD if (along > 0.0) == (lane > 0.0) else Section.REVERSE
+				if not used.has(entry[0]):
+					used[entry[0]] = {Section.FORWARD: 0.0, Section.REVERSE: 0.0}
+				used[entry[0]][side] += length
+				found = true
+				break
+			if found:
+				break
 
 
 static func key_of(ref: Dictionary) -> String:

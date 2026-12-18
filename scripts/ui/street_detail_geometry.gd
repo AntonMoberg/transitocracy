@@ -862,7 +862,7 @@ static func prepare(source:Dictionary) -> void:
 const SYMBOL_EVERY_M:=60.0
 const SYMBOL_MARGIN_M:=6.0
 const BUS_SYMBOL_M:=13.5
-const BIKE_SYMBOL_M:=7.5
+const BIKE_SYMBOL_M:=6.5
 const LETTER_W:=.6
 const LETTER_H:=2.5
 const LETTER_GAP:=.15
@@ -881,7 +881,8 @@ static func _paint(additions:Array,identity:String,pieces:Array,origin:Vector2,f
 		var points:=PackedVector2Array()
 		for local in pieces[index]:
 			points.append(origin+(right*local.x+forward*local.y)*.001)
-		additions.append({"identity":"%s:%d"%[identity,index],"kind":"block","layer":"street_details","points":points,"color":PAINT_COLOR,"min_ppk":2000.0})
+		# Over the lane's coloured strip (0.15), not level with it.
+		additions.append({"identity":"%s:%d"%[identity,index],"kind":"block","layer":"street_details","points":points,"color":PAINT_COLOR,"lift":0.16,"min_ppk":2000.0})
 
 
 static func _rect(x0:float,y0:float,x1:float,y1:float) -> PackedVector2Array:
@@ -968,33 +969,33 @@ static func _bus_symbol() -> Array:
 	return result
 
 
-## A bicycle seen from the side, upright to the rider coming along, and an
-## arrow ahead of it.
+## A bicycle seen from the side and an arrow ahead of it.
 static func _bike_symbol() -> Array:
 	var result:Array=[]
 	for wheel in [Vector2(-.5,.38),Vector2(.5,.38)]:
 		for step in range(10):
 			var a:float=TAU*step/10.0
 			var b:float=TAU*(step+1)/10.0
-			result.append(PackedVector2Array([wheel+Vector2.from_angle(a)*.26,wheel+Vector2.from_angle(b)*.26,wheel+Vector2.from_angle(b)*.36,wheel+Vector2.from_angle(a)*.36]))
+			result.append(PackedVector2Array([wheel+Vector2.from_angle(a)*.24,wheel+Vector2.from_angle(b)*.24,wheel+Vector2.from_angle(b)*.38,wheel+Vector2.from_angle(a)*.38]))
 	var rear:=Vector2(-.5,.38)
 	var front:=Vector2(.5,.38)
 	var crank:=Vector2(-.05,.38)
 	var seat:=Vector2(-.22,.9)
 	var head:=Vector2(.36,.9)
 	for bar in [[rear,crank],[rear,seat],[seat,crank],[seat,head],[head,crank],[head,front],[head,Vector2(.28,1.08)],[Vector2(-.34,.95),Vector2(-.1,.95)]]:
-		result.append(_bar(bar[0],bar[1],.08))
-	# About 1.1 m across, in a 1.8 m lane, and stretched along it, as
-	# painted (it is seen at a slant).
+		result.append(_bar(bar[0],bar[1],.13))
+	# Its profile along the lane, as seen from above: the front wheel
+	# ahead, its wheels toward the kerb (right), about 1.6 m long and 1 m
+	# high, between the lane's edge lines.
 	for index in range(result.size()):
-		var scaled:=PackedVector2Array()
+		var turned:=PackedVector2Array()
 		for point in result[index]:
-			scaled.append(point*Vector2(.65,1.6))
-		result[index]=scaled
+			turned.append(Vector2(.55-point.y,point.x)*.92)
+		result[index]=turned
 	for piece in _arrow(false,true,false):
 		var moved:=PackedVector2Array()
 		for point in piece:
-			moved.append(point*Vector2(1.0,.7)+Vector2(0.0,2.6))
+			moved.append(point*Vector2(1.0,.7)+Vector2(0.0,1.5))
 		result.append(moved)
 	return result
 

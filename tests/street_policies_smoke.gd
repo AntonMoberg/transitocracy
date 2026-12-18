@@ -48,6 +48,21 @@ func _run() -> void:
 		_check(Section.car_lanes(section) == link.lanes_per_direction or Section.count(section, Section.BUS) == 0, "without a road diet road %d keeps its car lanes" % link.id)
 	for gap in covered.gaps:
 		_check(gap.reason in [Section.NO_ROOM, Section.LAST_CAR_LANE, Section.NEEDS_DIET, Section.BESIDE_TRANSIT, Section.NOT_HERE, Policies.TAKEN], "a gap says why (%s)" % gap.reason)
+	# A line run back and forth has lanes both ways; a tram turning back at a
+	# platform on one side runs on that side alone near the tip, so a short
+	# street there gets its lane on that side only.
+	for ref in refs:
+		_check(String(Policies.line_sides(region, Policies.find_line(region, line_id)).get(Policies.key_of(ref), Section.BOTH)) == Section.BOTH, "the open line's lanes run both ways")
+	var stub = null
+	for link in region.road_links:
+		if link.road_class == "Arterial" and link.points.size() == 2 and link.length_km > 0.06 and link.length_km < 0.12:
+			stub = link
+			break
+	if stub != null:
+		for single in [[1, Section.FORWARD], [-1, Section.REVERSE], [0, Section.BOTH]]:
+			var turning := {"id": -5, "mode": "Tram", "city_id": city_id, "loop": true, "path_points": PackedVector2Array([stub.points[0], stub.points[1], stub.points[0]]), "turnbacks": [{"tip": stub.points[1], "single": single[0]}]}
+			var side: String = String(Policies.line_sides(region, turning).get("r%d" % stub.id, ""))
+			_check(side == single[1], "a terminus with its platform on side %d takes the %s side (%s)" % [single[0], single[1], side])
 	# A worker's copy keeps them.
 	var copy = RegionSnapshot.copy_region(region)
 	_check(_treated(copy, Section.BUS_LANE).size() == bus_roads.size(), "a region copy keeps the treatments")

@@ -98,7 +98,7 @@ func _run() -> void:
 		view._update_camera()
 		await _shot(shot[0] + "_corner")
 		# The approach along the street to its right, closer.
-		view.look_at_km(shot[1] + Vector2(0.016, -0.004), 0.03)
+		view.look_at_km(shot[1] + Vector2(0.016, 0.004), 0.03)
 		view.distance = 35.0
 		view._update_camera()
 		await _shot(shot[0] + "_approach")
