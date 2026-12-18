@@ -539,7 +539,7 @@ static func mark_fronts(layout, roads: Array = []) -> void:
 			continue
 		var edge: Vector2 = layout.edges[edge_id]
 		lines.append(layout.edge_paths.get(edge_id, PackedVector2Array([layout.nodes[int(edge.x)], layout.nodes[int(edge.y)]])))
-		var section: String = Section.edge_section(layout, edge_id)
+		var section: String = Section.base_edge_section(layout, edge_id)
 		halves.append(half_width_m(section))
 		spares.append(Section.front(section))
 	for road in roads:

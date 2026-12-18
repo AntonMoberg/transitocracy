@@ -69,11 +69,13 @@ static func _streets_key(region) -> int:
 		parts.append(link.lanes_per_direction)
 		if link.section != "":
 			parts.append(link.section)
+		if not link.treatments.is_empty():
+			parts.append(link.treatments)
 	for neighborhood in region.neighborhoods:
 		if neighborhood.street_layout != null and neighborhood.development_plan != null:
 			parts.append([neighborhood.id, neighborhood.development_plan.completed_phase, neighborhood.street_layout.edges.size(), neighborhood.street_layout.closed_edges.size()])
-			if not neighborhood.street_layout.sections.is_empty():
-				parts.append(neighborhood.street_layout.sections)
+			if not neighborhood.street_layout.treatments.is_empty():
+				parts.append(neighborhood.street_layout.treatments)
 	return hash(parts)
 
 

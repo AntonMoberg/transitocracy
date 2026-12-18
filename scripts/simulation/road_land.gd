@@ -72,13 +72,12 @@ static func initialize(region) -> void:
 
 ## The land a generated arterial or highway keeps clear.
 static func reserve_link(region, link) -> void:
-	var own: bool = link.section != "" and not link.section.begins_with("@") # an edited section's land
-	if link.road_class not in ["Arterial", "Highway"] and not own:
+	if link.road_class not in ["Arterial", "Highway"]:
 		return
 	var surface_paths: Array[PackedVector2Array] = []
 	if region.terrain != null and not link.terrain_spans.is_empty():
 		surface_paths = RoadTerrain.surface_paths(region, link.points, link.road_class)
-	region.road_reservations.append(_reservation(link.points, link.road_class if not own else "Arterial", link.id, -1, surface_paths, Section.link_section(link) if own else ""))
+	region.road_reservations.append(_reservation(link.points, link.road_class, link.id, -1, surface_paths))
 
 
 ## Clear a generated district's blocks from highway land and set its baseline

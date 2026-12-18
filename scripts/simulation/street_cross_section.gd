@@ -110,17 +110,37 @@ static func preset_id(road_class: String, lanes: int = 1) -> String:
 	return "%s-%d" % [_class_of(road_class).to_lower(), lanes]
 
 
-## A road link's section id: its own, or its class's preset.
+## A road link's section id: its class's preset with its lanes on its right
+## of way, with the road's treatments fitted in (derive).
 static func link_section(link) -> String:
+	var base: String = resolve(link.section, link.road_class, link.lanes_per_direction)
+	if link.treatments.is_empty():
+		return base
+	return derive_id(link.road_class, link.lanes_per_direction, row_m(base), link.treatments)
+
+
+## A road link's section as built, before its treatments: what its land and
+## the lots beside it follow (a treatment never widens a road).
+static func base_link_section(link) -> String:
 	return resolve(link.section, link.road_class, link.lanes_per_direction)
 
 
-## A district street's section id: its own, or its class's one-lane preset on
-## the district's right of way for its role (StreetLayout.row_widths).
+## A district street's section id: its class's one-lane preset on the
+## district's right of way for its role (StreetLayout.row_widths), with the
+## street's treatments fitted in (derive).
 static func edge_section(layout, edge_id: int) -> String:
-	var own: String = layout.sections.get(edge_id, "")
+	var treatments: Dictionary = layout.treatments.get(edge_id, {})
+	var base: String = base_edge_section(layout, edge_id)
+	if treatments.is_empty():
+		return base
+	return derive_id(layout.classes[edge_id], 1, row_m(base), treatments)
+
+
+## A district street's section before its treatments.
+static func base_edge_section(layout, edge_id: int) -> String:
 	var road_class: String = layout.classes[edge_id]
-	if own == "" and layout.row_widths.has(road_class):
+	var own: String = ""
+	if layout.row_widths.has(road_class):
 		own = "@" + _number(float(layout.row_widths[road_class]))
 	return resolve(own, road_class, 1)
 
@@ -587,3 +607,264 @@ static func _derive(id: String, strips: Array, row: float) -> Dictionary:
 static func _number(value: float) -> String:
 	var rounded: float = snappedf(value, 0.01)
 	return str(int(rounded)) if is_equal_approx(rounded, roundf(rounded)) else String.num(rounded, 2)
+
+
+# --- Treatments ---------------------------------------------------------------
+# A street's policies (StreetPolicies) give it treatments: a bus lane, a tram
+# lane, a painted or protected bike lane, no parking. derive fits each into the
+# right of way the street already has, never widening it.
+
+const BUS_LANE := "bus_lane"
+const TRAM_LANE := "tram_lane"
+const BIKE_LANE := "bike_lane"
+const BIKE_PROTECTED := "bike_protected"
+const NO_PARKING := "no_parking"
+## The order treatments are fitted in: an earlier one takes room first.
+const TREATMENTS := [TRAM_LANE, BUS_LANE, BIKE_PROTECTED, BIKE_LANE, NO_PARKING]
+## Which way a treatment applies: both sides, or the forward (right) or
+## reverse (left) side alone.
+const BOTH := "both"
+const FORWARD := "forward"
+const REVERSE := "reverse"
+## Key of a street's treatments listing those allowed to take a car lane.
+const DIET_KEY := "road_diet"
+## Width each side a treatment needs, in metres. A protected bike lane is a
+## 2.0 m cycle track behind a 0.6 m buffer.
+const PROTECTED_BIKE_M := 2.0
+const PROTECTED_BUFFER_M := 0.6
+const TREATMENT_M := {TRAM_LANE: TRAM_M, BUS_LANE: LANE_M, BIKE_LANE: BIKE_M, BIKE_PROTECTED: PROTECTED_BIKE_M + PROTECTED_BUFFER_M, NO_PARKING: 0.0}
+## Sources of room, in the order they are taken from.
+const SPARE := "spare"
+const FROM_PARKING := "parking"
+const NARROWING := "narrowing"
+const DIET := "car_lane"
+## Why a treatment is missing on a street.
+const NO_ROOM := "no room"
+const LAST_CAR_LANE := "would take the last car lane"
+const NEEDS_DIET := "would take a car lane"
+const NOT_HERE := "not on this road"
+
+static var _derived: Dictionary = {}
+
+
+## The section id of a street with treatments (derive), cached.
+static func derive_id(road_class: String, lanes: int, row: float, treatments: Dictionary) -> String:
+	return String(derive(road_class, lanes, row, treatments, treatments.get(DIET_KEY, [])).id)
+
+
+## The section of a street of `road_class` with `lanes` car lanes each way on
+## a right of way of `row` metres, with `treatments` ({kind: side}) fitted in
+## the order of TREATMENTS. Each takes room, each side, from the first source
+## that has some, then the next: spare right of way (reserve lawn and unused
+## land; for a protected bike lane the verge too), the parking lane, car
+## lanes narrowed to their class's narrowest, and last one car lane where
+## `allow_diet` (true, or an Array of the kinds allowed) lets it and a car lane
+## each way would remain. Room taken and not used becomes verge. Tram lanes
+## are a pair: both sides or neither.
+## Returns {id, applied: {FORWARD/REVERSE: {kind: [{source, m}]}},
+## missing: [{kind, side, reason}]}; id is the class's preset where nothing
+## was applied.
+static func derive(road_class: String, lanes: int, row: float, treatments: Dictionary, allow_diet = false) -> Dictionary:
+	var key: String = "%s|%d|%s|%s|%s" % [road_class, lanes, _number(row), _treatment_key(treatments), str(allow_diet)]
+	_lock.lock()
+	var cached = _derived.get(key)
+	_lock.unlock()
+	if cached != null:
+		return cached
+	var result: Dictionary = _derive_treatments(road_class, lanes, row, treatments, allow_diet)
+	_lock.lock()
+	_derived[key] = result
+	_lock.unlock()
+	return result
+
+
+static func _treatment_key(treatments: Dictionary) -> String:
+	var parts := PackedStringArray()
+	for kind in TREATMENTS:
+		if treatments.has(kind):
+			parts.append("%s=%s" % [kind, treatments[kind]])
+	return ",".join(parts)
+
+
+## Whether `side` (FORWARD or REVERSE) gets a treatment applied `to`.
+static func on_side(to: String, side: String) -> bool:
+	return to == BOTH or to == side
+
+
+static func _derive_treatments(road_class: String, lanes: int, row: float, treatments: Dictionary, allow_diet) -> Dictionary:
+	var base: String = preset_id(road_class, lanes)
+	if not is_equal_approx(row, of(road_class, lanes).row_m):
+		base = with_row(base, row)
+	var result: Dictionary = {"id": base, "applied": {FORWARD: {}, REVERSE: {}}, "missing": []}
+	var wanted: Array = TREATMENTS.filter(func(kind: String) -> bool: return treatments.has(kind))
+	if wanted.is_empty():
+		return result
+	if road_class == "Highway" or lanes <= 0:
+		for kind in wanted:
+			for side in [FORWARD, REVERSE]:
+				if on_side(String(treatments[kind]), side):
+					result.missing.append({"kind": kind, "side": side, "reason": NOT_HERE})
+		return result
+	var sides: Dictionary = {FORWARD: _side_state(road_class, lanes, row), REVERSE: _side_state(road_class, lanes, row)}
+	var applied_any := false
+	for kind in wanted:
+		var to: String = String(treatments[kind])
+		var diet: bool = (allow_diet is bool and allow_diet) or (allow_diet is Array and (allow_diet as Array).has(kind))
+		if kind == TRAM_LANE:
+			to = BOTH # a pair, a track each way
+		var trial: Dictionary = {}
+		var reasons: Dictionary = {}
+		for side in [FORWARD, REVERSE]:
+			if not on_side(to, side):
+				continue
+			var state: Dictionary = sides[side].duplicate(true)
+			var taken: Variant = _fit(state, kind, diet, road_class, lanes)
+			if taken is String:
+				reasons[side] = taken
+			else:
+				trial[side] = [state, taken]
+		if kind == TRAM_LANE and not reasons.is_empty():
+			var why: String = reasons.values()[0]
+			for side in [FORWARD, REVERSE]:
+				result.missing.append({"kind": kind, "side": side, "reason": reasons.get(side, why)})
+			continue
+		for side in reasons:
+			result.missing.append({"kind": kind, "side": side, "reason": reasons[side]})
+		for side in trial:
+			sides[side] = trial[side][0]
+			result.applied[side][kind] = trial[side][1]
+			applied_any = applied_any or not trial[side][1].is_empty() or kind != NO_PARKING
+	if applied_any:
+		result.id = encode(row, _assemble(sides[FORWARD]), _assemble(sides[REVERSE]))
+	return result
+
+
+## One side of a class's preset, as parts to fit treatments into.
+static func _side_state(road_class: String, lanes: int, row: float) -> Dictionary:
+	var preset: Dictionary = of(road_class, lanes)
+	var state: Dictionary = {"median": 0.35, "cars": [], "tram": "", "bus": false, "parking": 0.0, "bike": 0.0, "protected": false,
+		"verge": 0.0, "sidewalk": 0.0, "reserve": 0.0, "unused": 0.0, "slack": 0.0}
+	var used := 0.0
+	for strip in preset.strips:
+		var width: float = float(strip[1])
+		used += width
+		match strip[0]:
+			MEDIAN: state.median = width
+			CAR: state.cars.append(width)
+			PARKING: state.parking = width
+			VERGE: state.verge = width
+			SIDEWALK: state.sidewalk = width
+			RESERVE: state.reserve = width
+	state.unused = maxf(0.0, row * 0.5 - used)
+	return state
+
+
+## Fits `kind` into a side, changing `state`: the room taken, [{source, m}],
+## or why it does not fit.
+static func _fit(state: Dictionary, kind: String, diet: bool, road_class: String, lanes: int) -> Variant:
+	if kind == NO_PARKING:
+		if state.parking <= 0.0:
+			return []
+		var freed: float = state.parking
+		state.parking = 0.0
+		state.slack += freed
+		return [{"source": FROM_PARKING, "m": freed}]
+	if (kind == BUS_LANE and state.bus) or (kind == TRAM_LANE and state.tram != "") or (kind == BIKE_LANE and (state.bike > 0.0 or state.protected)) or (kind == BIKE_PROTECTED and state.protected):
+		return []
+	var need: float = TREATMENT_M[kind]
+	var narrowest: float = LANE_M if road_class == "Arterial" else STREET_LANE_M
+	var spare: float = state.reserve + state.unused + state.slack + (state.verge if kind == BIKE_PROTECTED else 0.0)
+	var narrowing := 0.0
+	for width in state.cars:
+		narrowing += maxf(0.0, float(width) - narrowest)
+	var without_diet: float = spare + state.parking + narrowing
+	var lane_m_freed: float = float(state.cars.back()) if not state.cars.is_empty() else 0.0
+	var dieting := false
+	if without_diet + 0.001 < need:
+		if without_diet + lane_m_freed + 0.001 < need:
+			return NO_ROOM
+		if state.cars.size() < 2:
+			return LAST_CAR_LANE
+		if not diet:
+			return NEEDS_DIET
+		dieting = true
+	var taken: Array = []
+	var left: float = need
+	# Spare right of way: unused room first, then the reserve lawn (and for
+	# a cycle track the verge, which becomes its buffer).
+	var parts: Array = ["slack", "unused", "reserve"]
+	if kind == BIKE_PROTECTED:
+		parts.append("verge")
+	for part in parts:
+		var from: float = minf(left, float(state[part]))
+		if from > 0.0:
+			state[part] -= from
+			left -= from
+	if need - left > 0.0:
+		taken.append({"source": SPARE, "m": need - left})
+	if left > 0.001 and state.parking > 0.0:
+		var parked: float = state.parking
+		state.parking = 0.0
+		taken.append({"source": FROM_PARKING, "m": parked})
+		state.slack += maxf(0.0, parked - left)
+		left = maxf(0.0, left - parked)
+	if left > 0.001 and narrowing > 0.0:
+		var narrowed := 0.0
+		for index in range(state.cars.size()):
+			var cut: float = minf(left - narrowed, maxf(0.0, float(state.cars[index]) - narrowest))
+			state.cars[index] = float(state.cars[index]) - cut
+			narrowed += cut
+		taken.append({"source": NARROWING, "m": narrowed})
+		left -= narrowed
+	if left > 0.001 and dieting:
+		var lane: float = float(state.cars.pop_back())
+		taken.append({"source": DIET, "m": lane})
+		state.slack += maxf(0.0, lane - left)
+		left = 0.0
+	match kind:
+		BUS_LANE: state.bus = true
+		TRAM_LANE: state.tram = "kerb" if _tram_at_kerb(road_class, lanes) else "middle"
+		BIKE_LANE: state.bike = BIKE_M
+		BIKE_PROTECTED:
+			state.protected = true
+			state.bike = 0.0
+	return taken
+
+
+## Whether a reserved tram lane runs at the kerb: only on a road of two or
+## more car lanes each way without parking, where trams already keep to the
+## kerb lane; else it lies beside the middle.
+static func _tram_at_kerb(road_class: String, lanes: int) -> bool:
+	return road_class != "Highway" and lanes >= 2 and parking(road_class, lanes) <= 0.0
+
+
+## A side's strips from its parts, centre out. Room taken and not used is
+## verge.
+static func _assemble(state: Dictionary) -> Array:
+	var strips: Array = [[MEDIAN, state.median]]
+	if state.tram == "middle":
+		strips.append([TRAM, TRAM_M])
+	for width in state.cars:
+		strips.append([CAR, snappedf(float(width), 0.01)])
+	if state.bus:
+		strips.append([BUS, LANE_M])
+	if state.tram == "kerb":
+		strips.append([TRAM, TRAM_M])
+	if state.parking > 0.0:
+		strips.append([PARKING, state.parking])
+	if state.bike > 0.0:
+		strips.append([BIKE, state.bike])
+	strips.append([KERB, KERB_M])
+	var verge_m: float = float(state.verge) + float(state.slack)
+	if state.protected:
+		strips.append([VERGE, PROTECTED_BUFFER_M])
+		strips.append([BIKE, PROTECTED_BIKE_M])
+		if verge_m > 0.01:
+			strips.append([VERGE, snappedf(verge_m, 0.01)])
+	elif verge_m > 0.01:
+		strips.append([VERGE, snappedf(verge_m, 0.01)])
+	if state.sidewalk > 0.0:
+		strips.append([SIDEWALK, state.sidewalk])
+	if state.reserve > 0.01:
+		strips.append([RESERVE, snappedf(float(state.reserve), 0.01)])
+	return strips

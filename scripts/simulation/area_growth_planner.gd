@@ -430,5 +430,5 @@ static func district_streets(region, box: Rect2, except_id: int = -1) -> Array:
 			var first: Vector2 = layout.nodes[int(edge.x)]
 			var last: Vector2 = layout.nodes[int(edge.y)]
 			if Rect2(first, Vector2.ZERO).expand(last).grow(0.01).intersects(box):
-				result.append([first, last, layout.classes[edge_id], Section.edge_section(layout, edge_id)])
+				result.append([first, last, layout.classes[edge_id], Section.base_edge_section(layout, edge_id)])
 	return result

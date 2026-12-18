@@ -598,17 +598,12 @@ static func _stop_name(region, mode: String, point: Vector2) -> String:
 	return name
 
 
-## Kilometres of a tram path not already on another tram line's track, or on
-## a road whose section has tram tracks (a tramway, or a street rebuilt with
-## them: Roads › Street section), which were paid for with the road.
+## Kilometres of a tram path not already on another tram line's track.
 static func new_track_km(region, path: PackedVector2Array, loop: bool = false, ignore_line_id: int = -1) -> float:
 	var tracks: Array = []
 	for line in region.transit_lines:
 		if line.mode == TRAM and int(line.id) != ignore_line_id:
 			tracks.append(line.path_points)
-	for link in region.road_links:
-		if link.section != "" and not link.section.begins_with("@") and Section.count(Section.link_section(link), Section.TRAM) > 0:
-			tracks.append(link.points)
 	var points: PackedVector2Array = path
 	if loop and path.size() > 1:
 		points = path.duplicate()

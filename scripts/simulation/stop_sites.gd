@@ -108,7 +108,7 @@ static func section_at(region, point: Vector2, road_class: String) -> String:
 	var found: String = Section.preset_id(Roads.LOCAL, 1)
 	for neighborhood in region.neighborhoods:
 		var layout = neighborhood.street_layout
-		if layout == null or (layout.sections.is_empty() and layout.row_widths.is_empty()) or not layout.bounds.grow(LINK_REACH_KM).has_point(point):
+		if layout == null or (layout.treatments.is_empty() and layout.row_widths.is_empty()) or not layout.bounds.grow(LINK_REACH_KM).has_point(point):
 			continue
 		for edge_id in range(layout.edges.size()):
 			if layout.classes[edge_id] != Roads.LOCAL:

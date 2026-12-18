@@ -68,8 +68,6 @@ static func edit(source_region, previous_state, unix_seconds:int, previous_flow,
 	elif request.kind=="join_city":
 		outcome=load("res://scripts/world/city_unlocks.gd").join(region,int(request.city_id))
 		if outcome.get("ok",false): cities.append(int(request.city_id))
-	elif request.kind=="street_section":
-		outcome=load("res://scripts/simulation/section_edits.gd").apply(region,request.target,request.section)
 	elif request.kind=="explore":
 		outcome=load("res://scripts/world/city_unlocks.gd").explore(region,int(request.city_id))
 		if outcome.get("ok",false):
@@ -120,7 +118,7 @@ static func _build_segments(region,segments:Array,day_key:int) -> Dictionary:
 	for segment in segments:
 		var from:int=_node_at(region,segment.start)
 		var to:int=_node_at(region,segment.end)
-		var preview:Dictionary=planner.link_preview(region,from,to,segment.road_class,segment.guides,day_key,segment.mode,segment.end,{},segment.start,segment.get("section",""))
+		var preview:Dictionary=planner.link_preview(region,from,to,segment.road_class,segment.guides,day_key,segment.mode,segment.end,{},segment.start,int(segment.get("lanes",0)))
 		var result:Dictionary=planner.commit(region,preview,day_key) if preview.get("ok",false) else preview
 		if result.get("ok",false):
 			built+=1

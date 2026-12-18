@@ -20,12 +20,17 @@ func _run() -> void:
 	main.region.dev_mode = true
 	main._on_map_mode_selected(0)
 	main._on_road_tool_selected(1)
-	if main.road_tool_selector.get_item_text(main.road_tool_selector.selected) != "Road" or not main.road_draw_selector.visible or main.road_build_button.visible or not main.section_tool.visible:
-		errors.append("The Road tool must show its design, drawing modes and no Build button")
-	# The Arterial preset draws an ordinary arterial.
-	main.section_tool.use_preset(preload("res://scripts/simulation/street_cross_section.gd").preset_id("Arterial", 2), "Arterial")
-	if main.road_draw.road_class != "Arterial" or main.road_draw.section != "":
-		errors.append("The Arterial preset must draw an arterial of its usual section: %s %s" % [main.road_draw.road_class, main.road_draw.section])
+	if main.road_tool_selector.get_item_text(main.road_tool_selector.selected) != "Road" or not main.road_draw_selector.visible or main.road_build_button.visible or not main.road_design.visible:
+		errors.append("The Road tool must show its class and lanes, drawing modes and no Build button")
+	# Arterial draws an arterial of two lanes each way, a lane count as chosen.
+	main.road_class_selector.select(1)
+	main.road_class_selector.item_selected.emit(1)
+	if main.road_draw.road_class != "Arterial" or main.road_draw.drawn_lanes() != 2:
+		errors.append("Arterial must draw an arterial of two lanes each way: %s %d" % [main.road_draw.road_class, main.road_draw.drawn_lanes()])
+	main.road_lanes_spin.value = 3
+	if main.road_draw.drawn_lanes() != 3:
+		errors.append("The lane count must reach the roads drawn")
+	main.road_lanes_spin.value = 2
 	var origin_id: int = _edge_node(main.region)
 	if origin_id < 0:
 		return _finish(["No arterial junction to start from"])

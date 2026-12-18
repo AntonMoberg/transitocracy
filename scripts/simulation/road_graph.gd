@@ -1,6 +1,7 @@
 extends RefCounted
 
 const RoadLinkData = preload("res://scripts/simulation/road_link_data.gd")
+const CrossSection = preload("res://scripts/simulation/street_cross_section.gd")
 const LOCAL_ACCESS_MINUTES = 5.0
 const UNREACHABLE_MINUTES = 1000000.0
 const FREE_SPEEDS_KMH = {RoadLinkData.HIGHWAY: 90.0, RoadLinkData.ARTERIAL: 50.0, RoadLinkData.COLLECTOR: 50.0, RoadLinkData.LOCAL: 20.0}
@@ -41,7 +42,10 @@ static func capacity_per_lane(road_class: String) -> float:
 ## tram tracks and parking carry none; StreetCrossSection). A road without
 ## car lanes keeps a trickle, so congestion maths stays finite.
 static func link_capacity(link) -> float:
-	return capacity_per_lane(link.road_class) * maxf(float(link.lanes_per_direction), TRANSIT_ONLY_LANES)
+	var lanes: int = link.lanes_per_direction
+	if not link.treatments.is_empty(): # a road diet takes car lanes
+		lanes = mini(lanes, CrossSection.car_lanes(CrossSection.link_section(link)))
+	return capacity_per_lane(link.road_class) * maxf(float(lanes), TRANSIT_ONLY_LANES)
 
 
 # Costs stay per link: one (forward, reverse) minute pair for each whole road.

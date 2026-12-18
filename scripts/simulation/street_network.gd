@@ -58,7 +58,7 @@ static func mark_fronts(region, layout) -> void:
 		if link.points.size() < 2 or link.road_class == Roads.HIGHWAY:
 			continue
 		if Geography._bounds(link.points).intersects(box):
-			var section: String = Section.link_section(link)
+			var section: String = Section.base_link_section(link)
 			# The district holds more land along the road than the road
 			# does: its blocks keep back that far, the rest is lawn.
 			var held: float = float(layout.row_widths.get(link.road_class, 0.0))

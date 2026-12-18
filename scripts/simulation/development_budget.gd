@@ -50,7 +50,7 @@ static func advance_day(region, day_key: int, changed_city_ids: Array[int] = [])
 			plan.installed_multiplier = maxf(plan.installed_multiplier, plan.upgrade_target)
 			plan.upgrade_open_day = -1
 			for link in region.road_links:
-				if link.managed_neighborhood_id == neighborhood.id and (link.section == "" or link.section.begins_with("@")): # edited sections keep their lanes
+				if link.managed_neighborhood_id == neighborhood.id:
 					link.lanes_per_direction = maxi(link.lanes_per_direction, ceili(plan.installed_multiplier))
 			region.road_geometry_revision += 1
 			changed = true
