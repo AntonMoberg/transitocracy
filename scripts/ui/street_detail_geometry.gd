@@ -874,7 +874,10 @@ const ARROW_M:=4.2
 
 ## `pieces` (symbol frame, metres) painted with their origin at `origin` (km),
 ## y along `forward`.
-static func _paint(additions:Array,identity:String,pieces:Array,origin:Vector2,forward:Vector2) -> void:
+## Each piece carries the symbol's middle as its "anchor": what moves it
+## (round an island: CityView3D.arrow_shift) moves all of it alike.
+static func _paint(additions:Array,identity:String,pieces:Array,origin:Vector2,forward:Vector2,length_m:float=0.0) -> void:
+	var anchor:Vector2=origin+forward*length_m*.5*.001
 	# The right of `forward`, as offset_path's right side (-1).
 	var right:Vector2=-forward.orthogonal()
 	for index in range(pieces.size()):
@@ -882,7 +885,7 @@ static func _paint(additions:Array,identity:String,pieces:Array,origin:Vector2,f
 		for local in pieces[index]:
 			points.append(origin+(right*local.x+forward*local.y)*.001)
 		# Over the lane's coloured strip (0.15), not level with it.
-		additions.append({"identity":"%s:%d"%[identity,index],"kind":"block","layer":"street_details","points":points,"color":PAINT_COLOR,"lift":0.16,"min_ppk":2000.0})
+		additions.append({"identity":"%s:%d"%[identity,index],"kind":"block","layer":"street_details","points":points,"color":PAINT_COLOR,"lift":0.16,"anchor":anchor,"min_ppk":2000.0})
 
 
 static func _rect(x0:float,y0:float,x1:float,y1:float) -> PackedVector2Array:
@@ -1032,5 +1035,5 @@ static func _junction_arrows(additions:Array,key:Vector2i,node:Dictionary,nodes:
 				right=moves[2] and not left
 			# The right of coming in (against the arm) is the arm's orthogonal().
 			var origin:Vector2=node.point+Vector2(arm.direction)*(tip_m+ARROW_M)*.001+Vector2(arm.direction).orthogonal()*float(cars[index][1])*.001
-			_paint(additions,"arrow:%s:%d:%d"%[key,arm_id,index],_arrow(left,straight,right),origin,travel)
+			_paint(additions,"arrow:%s:%d:%d"%[key,arm_id,index],_arrow(left,straight,right),origin,travel,ARROW_M)
 

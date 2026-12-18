@@ -717,10 +717,11 @@ func _street_batches(source: Dictionary, ids: Array, zones: Array = [], jogs: Ar
 		elif not jogs.is_empty() and String(feature.get("identity", "")).begins_with("arrow:"):
 			# A lane arrow moves with its lane, whole, where the lane swings
 			# out round an island.
+			# The whole arrow by its middle, not each piece by its own.
 			var centre := Vector2.ZERO
 			for point in points:
 				centre += point
-			var moved: Vector2 = arrow_shift(centre / maxf(1.0, points.size()), jogs)
+			var moved: Vector2 = arrow_shift(feature.get("anchor", centre / maxf(1.0, points.size())), jogs)
 			if moved != Vector2.ZERO:
 				var shifted := PackedVector2Array()
 				for point in points:
