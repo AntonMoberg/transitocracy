@@ -670,6 +670,7 @@ const DIET := "car_lane"
 const NO_ROOM := "no room"
 const LAST_CAR_LANE := "would take the last car lane"
 const NEEDS_DIET := "would take a car lane"
+const BESIDE_TRANSIT := "no room beside the transit lane"
 const NOT_HERE := "not on this road"
 
 static var _derived: Dictionary = {}
@@ -815,6 +816,10 @@ static func _fit(state: Dictionary, kind: String, diet: bool, road_class: String
 	var lane_m_freed: float = float(state.cars.back()) if not state.cars.is_empty() else 0.0
 	var dieting := false
 	if without_diet + 0.001 < need:
+		# A bike lane that would need the only car lane, next to a bus or
+		# tram lane: that lane is what took the room.
+		if kind in [BIKE_LANE, BIKE_PROTECTED] and (state.bus or state.tram != "") and state.cars.size() < 2:
+			return BESIDE_TRANSIT
 		if without_diet + lane_m_freed + 0.001 < need:
 			return NO_ROOM
 		if state.cars.size() < 2:
@@ -916,8 +921,11 @@ static func _assemble(state: Dictionary) -> Array:
 	var room: float = float(state.slack) + float(state.unused) + float(state.reserve)
 	var filled: Vector2 = fill_roadside(float(state.verge), float(state.sidewalk), room) if state.sidewalk > 0.0 else Vector2(float(state.verge) + room, 0.0)
 	if state.protected:
-		strips.append([VERGE, PROTECTED_BUFFER_M])
+		# Grass left over goes into the buffer by the kerb, not a sliver
+		# between the track and the sidewalk.
+		strips.append([VERGE, snappedf(PROTECTED_BUFFER_M + filled.x, 0.01)])
 		strips.append([BIKE, PROTECTED_BIKE_M])
+		filled.x = 0.0
 	if filled.x > 0.01:
 		strips.append([VERGE, snappedf(filled.x, 0.01)])
 	if filled.y > 0.0:

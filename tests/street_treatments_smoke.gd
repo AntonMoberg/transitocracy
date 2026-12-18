@@ -40,7 +40,7 @@ func _initialize() -> void:
 	# A local street has 3.2 m to spare a side, short of a lane, and one car
 	# lane: never the last one.
 	var tight: Dictionary = Section.derive("Local", 1, local_row, {Section.BUS_LANE: Section.BOTH, Section.BIKE_PROTECTED: Section.BOTH}, true)
-	_check(tight.missing.size() == 2 and tight.missing[0].kind == Section.BIKE_PROTECTED and tight.missing[0].reason == Section.LAST_CAR_LANE and Section.car_lanes(tight.id) == 1, "a cycle track beside a local bus lane would take the last car lane (%s)" % str(tight.missing))
+	_check(tight.missing.size() == 2 and tight.missing[0].kind == Section.BIKE_PROTECTED and tight.missing[0].reason == Section.BESIDE_TRANSIT and Section.car_lanes(tight.id) == 1, "a cycle track has no room beside a local bus lane (%s)" % str(tight.missing))
 	# A local street's own bus or tram lane: 3.0 m in place of the parking, at
 	# the kerb (kerbside stops). A collector's tram lane is at the kerb too.
 	for kind in [Section.BUS_LANE, Section.TRAM_LANE]:
