@@ -1,0 +1,91 @@
+extends SceneTree
+## Close-ups of street corners in the city view, from above: a junction of
+## two main roads and one of a district's local streets, to see the kerbs,
+## the corner paving and the crosswalks meet.
+## Run with a graphical renderer; saves user://junction_*.png.
+
+const UiFixture = preload("res://tests/ui_fixture.gd")
+const Topology = preload("res://scripts/simulation/road_topology.gd")
+
+
+func _initialize() -> void:
+	call_deferred("_run")
+
+
+func _run() -> void:
+	root.size = Vector2i(1400, 1000)
+	var main = await UiFixture.attach_small(self)
+	main.playing = false
+	var region = main.region
+	var city_id: int = region.start_city_id
+	var center: Vector2 = region.cities[city_id].center_km
+	main._navigate_to(region.city_jurisdiction_ids[city_id])
+	await _settle(40)
+	var shots: Array = []
+	# Main roads crossing: the end shared by four non-highway links nearest
+	# the city's centre.
+	var ends: Dictionary = {}
+	for link in region.road_links:
+		if link.road_class == "Highway" or link.points.size() < 2:
+			continue
+		for point in [link.points[0], link.points[-1]]:
+			var key := Vector2i((point / 0.0005).round())
+			if not ends.has(key):
+				ends[key] = [point, []]
+			ends[key][1].append(link.road_class)
+	var best: Variant = null
+	for key in ends:
+		if ends[key][1].size() >= 4 and (best == null or ends[key][0].distance_to(center) < best.distance_to(center)):
+			best = ends[key][0]
+	if best != null:
+		shots.append(["main", best, Vector2.RIGHT])
+	# A district's local streets: a node where four of its streets meet.
+	for neighborhood in region.neighborhoods:
+		var layout = neighborhood.street_layout
+		if layout == null or neighborhood.development_plan == null:
+			continue
+		var degree: Dictionary = {}
+		for edge_id in range(layout.edges.size()):
+			if layout.phases[edge_id] > neighborhood.development_plan.completed_phase:
+				continue
+			for end in [int(layout.edges[edge_id].x), int(layout.edges[edge_id].y)]:
+				degree[end] = int(degree.get(end, 0)) + 1
+		for node in degree:
+			if degree[node] == 4:
+				shots.append(["local", layout.nodes[node], Vector2.RIGHT])
+				break
+		if shots.size() >= 2:
+			break
+	main.set_3d_view(true)
+	await _settle(20)
+	var view = main.city_view
+	for shot in shots:
+		view.show_city(city_id, shot[1], 0.07)
+		view.yaw = 0.0
+		view.set_top_down(true)
+		await _settle(5)
+		view.look_at_km(shot[1], 0.07)
+		await _shot(shot[0])
+		# One corner up close.
+		view.look_at_km(shot[1] + Vector2(0.0095, -0.0095), 0.012)
+		view.distance = 14.0
+		view._update_camera()
+		await _shot(shot[0] + "_corner")
+	# The same on the map.
+	main.set_3d_view(false)
+	for shot in shots:
+		main.map_view.focus_bounds(Rect2(shot[1] - Vector2(0.025, 0.018), Vector2(0.05, 0.036)), false)
+		await _shot(shot[0] + "_map")
+	quit(0)
+
+
+func _settle(frames: int) -> void:
+	for frame in range(frames):
+		await process_frame
+
+
+func _shot(name: String) -> void:
+	await _settle(150)
+	await RenderingServer.frame_post_draw
+	root.get_texture().get_image().save_png("user://junction_%s.png" % name)
+	print("saved junction_%s" % name)

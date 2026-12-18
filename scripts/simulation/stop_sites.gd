@@ -405,10 +405,11 @@ static func room_needed_km(mode: String, road_class: String, lanes: int) -> floa
 
 
 ## How far a junction's mouth reaches up a street from its middle (m): the
-## widest street crossing it, its crosswalk standing off that street's kerb
-## and the stretch kept clear past it (as StreetDetailGeometry paints them),
-## and a metre to spare. A street's own dead end has no crosswalk.
-const CROSSWALK_CLEAR_M := 0.3 + 3.0 + 1.5 + 1.0
+## widest street crossing it, its crosswalk continuing that street's
+## sidewalk (Section.crossing_line), the crosswalk's far half and the stretch
+## kept clear past it (as StreetDetailGeometry paints them), and a metre to
+## spare. A street's own dead end has no crosswalk.
+const CROSSWALK_CLEAR_M := 1.5 + 1.5 + 1.0
 
 static func _mouth_m(region, street_graph: Dictionary, node_id: int, heading: Vector2) -> float:
 	var node: Vector2 = street_graph.points[node_id]
@@ -421,7 +422,7 @@ static func _mouth_m(region, street_graph: Dictionary, node_id: int, heading: Ve
 			continue # the stop's own street, going on through
 		var road_class: String = String(edge.get("class", Roads.LOCAL))
 		var lanes: int = lanes_at(region, node + out.normalized() * 0.01, road_class)
-		var half: float = Section.carriageway(road_class, lanes) * 0.5 + Section.KERB_M
+		var half: float = Section.carriageway(road_class, lanes) * 0.5 + Section.crossing_line(road_class, lanes)
 		# At a slant the crossing street's kerb is further up this one.
 		var sine: float = maxf(0.3, absf(out.normalized().cross(heading)))
 		widest = maxf(widest, half / sine)

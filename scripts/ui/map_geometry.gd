@@ -222,7 +222,10 @@ static func build(source: Dictionary, key: Vector3i, layer: String) -> Dictionar
 			var slot: int = feature.get("slot", -1)
 			var width: float = feature.get("meters", 0.0)
 			var pixel_width: float = feature.get("pixels", 1.0)
-			if feature.get("slip_road",false):
+			if feature.get("kerb",false):
+				# A kerb round a corner: drawn as the roads' casing is.
+				append_line(buffer,chunks,points,rect,Color(width*.5,0.0,0.0,1.0))
+			elif feature.get("slip_road",false):
 				append_line(buffer,chunks,points,rect,Color(2.75,.85,slot+1,1.0))
 				append_line(buffer,chunks,points,rect,Color(1.75,.65,slot+1,4.0))
 			elif layer == "roads" or feature.get("elevated", false):

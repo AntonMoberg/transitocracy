@@ -45,6 +45,9 @@ const VERGE_M := 0.75
 const WALK_M := 1.5
 ## A sidewalk is widened to this; room beyond it is lawn verge.
 const WALK_MAX_M := 3.0
+## A crosswalk's middle stands at least this far past the kerb of the street
+## it runs along: half its 3 m and 0.3 m clear of the kerb.
+const CROSSING_MIN_M := 1.8
 
 const MEDIAN := "median"
 const CAR := "car"
@@ -311,6 +314,14 @@ static func front(street: String, lanes: int = 1) -> float:
 ## of grass (at least VERGE_M).
 static func verge(street: String, lanes: int = 1) -> float:
 	return of(street, lanes).verge
+
+
+## From the carriageway's edge to the middle of the sidewalk, in metres, but
+## at least CROSSING_MIN_M: where the middle of a crosswalk over a street
+## this one meets stands, past that street's kerb, so it continues this
+## street's sidewalk (StreetDetailGeometry, StopSites).
+static func crossing_line(street: String, lanes: int = 1) -> float:
+	return maxf(verge(street, lanes) + sidewalk(street, lanes) * 0.5, CROSSING_MIN_M)
 
 
 ## From the carriageway's edge to the lots: verge and sidewalk.
