@@ -1172,7 +1172,105 @@ func _add_rails(node: Node3D, line: Dictionary) -> void:
 					rails.append(centres[k] + Vector2(-along.y, along.x) * rail / 1000.0)
 				_ribbon(batch, rails, 0.16, 0.135, RAIL_COLOR, PackedFloat32Array(), false)
 		start = end
+	# Through a junction between two stretches of its own lane, the lane's
+	# red carries on over the track bed (on the stretches the lane's strip
+	# covers the bed).
+	# Every 2 m, so a junction crossed straight has points in it.
+	var fine := PackedVector2Array()
+	var fine_spread := PackedFloat32Array()
+	var fine_centres := PackedVector2Array()
+	var fine_near := PackedByteArray()
+	for k in range(points.size()):
+		if k > 0:
+			var steps: int = ceili(points[k - 1].distance_to(points[k]) / 0.002)
+			for step in range(1, steps):
+				var t: float = float(step) / float(steps)
+				fine.append(points[k - 1].lerp(points[k], t))
+				fine_spread.append(lerpf(spread[k - 1], spread[k], t))
+				fine_centres.append(centres[k - 1].lerp(centres[k], t))
+				fine_near.append(maxi(near[k - 1], near[k]))
+		fine.append(points[k])
+		fine_spread.append(spread[k])
+		fine_centres.append(centres[k])
+		fine_near.append(near[k])
+	points = fine
+	spread = fine_spread
+	centres = fine_centres
+	near = fine_near
+	var owned: PackedByteArray = _own_lane_points(region, line, points)
+	var index := 0
+	while index < points.size() - 1:
+		if owned[index] != 2 or owned[index + 1] != 2:
+			index += 1
+			continue
+		var first: int = index
+		while index < points.size() - 1 and owned[index + 1] == 2:
+			index += 1
+		var run_spread: PackedFloat32Array = spread.slice(maxi(0, first - 1), mini(points.size(), index + 2))
+		var run: PackedVector2Array = points.slice(maxi(0, first - 1), mini(points.size(), index + 2))
+		if near.slice(first, index + 1).has(1):
+			_ribbon(batch, centres.slice(maxi(0, first - 1), mini(points.size(), index + 2)), 3.2, 0.128, StreetDetail.STRIP_COLORS[Section.TRAM], PackedFloat32Array(), false)
+		else:
+			for track in [-1.75, 1.75]:
+				_ribbon(batch, _spread_path(run, track, run_spread, 0.0), 3.5, 0.128, StreetDetail.STRIP_COLORS[Section.TRAM], PackedFloat32Array(), false)
 	_add_mesh(node, batch, "roads")
+
+
+## Per point of a tram line's track: 1 on a street where it has its own
+## lane, 0 on one where it has not, 2 in a junction (on no street) between
+## two of its own lanes.
+static func _own_lane_points(region, line: Dictionary, points: PackedVector2Array) -> PackedByteArray:
+	var result := PackedByteArray()
+	result.resize(points.size())
+	result.fill(0)
+	if region == null or points.size() < 2:
+		return result
+	var Policies = load("res://scripts/simulation/street_policies.gd")
+	var roads: Array = []
+	for ref in Policies.line_roads(region, line):
+		var facts: Dictionary = Policies.road(region, ref)
+		var road_points: PackedVector2Array = facts.get("points", PackedVector2Array())
+		if road_points.size() < 2:
+			continue
+		var section: String = ""
+		if ref.has("link_id"):
+			var at: int = load("res://scripts/simulation/road_graph.gd").link_index(region, int(ref.link_id))
+			section = Section.link_section(region.road_links[at]) if at >= 0 else ""
+		else:
+			section = Section.edge_section(region.neighborhoods[int(ref.neighborhood_id)].street_layout, int(ref.edge_id))
+		roads.append([road_points, section != "" and Section.count(section, Section.TRAM) > 0])
+	# -1: on no street (in a junction).
+	var states: Array = []
+	for point in points:
+		var state := -1
+		for entry in roads:
+			var road_points: PackedVector2Array = entry[0]
+			# Not within the junction at either end of the street.
+			if point.distance_to(road_points[0]) < 0.012 or point.distance_to(road_points[road_points.size() - 1]) < 0.012:
+				continue
+			for segment in range(1, road_points.size()):
+				if Geometry2D.get_closest_point_to_segment(point, road_points[segment - 1], road_points[segment]).distance_to(point) < 0.008:
+					state = 1 if entry[1] else 0
+					break
+			if state >= 0:
+				break
+		states.append(state)
+	for index in range(points.size()):
+		if states[index] >= 0:
+			result[index] = states[index]
+			continue
+		var before := -1
+		for k in range(index - 1, -1, -1):
+			if states[k] >= 0:
+				before = states[k]
+				break
+		var after := -1
+		for k in range(index + 1, points.size()):
+			if states[k] >= 0:
+				after = states[k]
+				break
+		result[index] = 2 if before == 1 and after == 1 else 0
+	return result
 
 
 ## A polyline moved sideways by offset_m (positive = right of travel).
