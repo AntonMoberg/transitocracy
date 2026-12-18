@@ -79,7 +79,7 @@ static func _markings(additions:Array,f:Dictionary,path:PackedVector2Array,ident
 				var lane_path:=offset_path(path,side*float(placed[lane][1])*.001)
 				additions.append({"identity":identity+":lane:%s:%d" % [side,lane],"kind":"line","layer":"street_details","points":lane_path,"meters":PAINT_M*(2.0 if placed[lane][0]!=placed[lane-1][0] else 1.0),"slot":-7,"min_ppk":2000.0})
 		for lane in range(1,lanes if not edited else 0):
-			var lane_path:=offset_path(path,side*(lane*Section.lane_m(_road_class(f))+.35)*.001)
+			var lane_path:=offset_path(path,side*(lane*Section.lane_m(_road_class(f))+Section.median_half_m(_road_class(f)))*.001)
 			additions.append({"identity":identity+":lane:%s:%d" % [side,lane],"kind":"line","layer":"street_details","points":lane_path,"meters":PAINT_M,"slot":-7,"min_ppk":2000.0})
 		if parking_m<=0.0: continue
 		var kerb_m:float=edge_m+parking_m

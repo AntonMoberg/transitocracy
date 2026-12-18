@@ -41,7 +41,7 @@ const KERB_M := 0.2
 const BIKE_M := 1.8
 const TRAM_M := 3.25
 ## The narrowest verge (behind the kerb) and sidewalk of a street.
-const VERGE_M := 0.75
+const VERGE_M := 0.5
 const WALK_M := 1.5
 ## A sidewalk is widened to this; room beyond it is lawn verge.
 const WALK_MAX_M := 3.0
@@ -472,7 +472,8 @@ static func _preset(road_class: String, lanes: int, row_m: float = -1.0) -> Dict
 	var lane_width: float = lane_m(road_class)
 	var parking_m: float = 0.0 if highway or (not arterial and lanes >= 2) else PARKING_M
 	var row: float = row_m * 0.001 if row_m >= 0.0 else ROW_KM.get(road_class, ROW_KM["Local"])
-	var strips: Array = [[MEDIAN, 1.5 if highway else 0.35]]
+	var median_m: float = median_half_m(road_class)
+	var strips: Array = [[MEDIAN, median_m]] if median_m > 0.0 else []
 	for lane in range(lanes):
 		strips.append([CAR, lane_width])
 	if parking_m > 0.0:
@@ -490,10 +491,10 @@ static func _preset(road_class: String, lanes: int, row_m: float = -1.0) -> Dict
 		verge_m = KERB_M + filled.x
 		walk_m = filled.y
 		strips.append_array([[KERB, KERB_M], [VERGE, filled.x], [SIDEWALK, filled.y]])
-	var travel: float = lanes * 2.0 * lane_width + (3.0 if highway else .7)
+	var travel: float = lanes * 2.0 * lane_width + median_m * 2.0
 	var moving: Array = []
 	for lane in range(lanes):
-		moving.append([CAR, (1.5 if highway else 0.35) + lane_width * (lane + 0.5)])
+		moving.append([CAR, median_m + lane_width * (lane + 0.5)])
 	return {
 		"id": preset_id(road_class, lanes), "row_km": row, "row_m": row * 1000.0, "strips": strips, "car_lanes": lanes, "moving": moving,
 		"carriageway": travel + 2.0 * parking_m, "travelway": travel, "parking": parking_m,
@@ -769,7 +770,7 @@ static func _derive_treatments(road_class: String, lanes: int, row: float, treat
 ## One side of a class's preset, as parts to fit treatments into.
 static func _side_state(road_class: String, lanes: int, row: float) -> Dictionary:
 	var preset: Dictionary = of(road_class, lanes)
-	var state: Dictionary = {"median": 0.35, "cars": [], "tram": "", "bus": false, "parking": 0.0, "bike": 0.0, "protected": false,
+	var state: Dictionary = {"median": 0.0, "bus_m": LANE_M, "tram_m": TRAM_M, "cars": [], "tram": "", "bus": false, "parking": 0.0, "bike": 0.0, "protected": false,
 		"verge": 0.0, "sidewalk": 0.0, "reserve": 0.0, "unused": 0.0, "slack": 0.0}
 	var used := 0.0
 	for strip in preset.strips:
@@ -804,7 +805,7 @@ static func _fit(state: Dictionary, kind: String, diet: bool, road_class: String
 		return [{"source": FROM_PARKING, "m": freed}]
 	if (kind == BUS_LANE and state.bus) or (kind == TRAM_LANE and state.tram != "") or (kind == BIKE_LANE and (state.bike > 0.0 or state.protected)) or (kind == BIKE_PROTECTED and state.protected):
 		return []
-	var need: float = TREATMENT_M[kind]
+	var need: float = treatment_m(kind, road_class)
 	var narrowest: float = LANE_M if road_class == "Arterial" else STREET_LANE_M
 	var spare: float = state.reserve + state.unused + state.slack + (state.verge if kind == BIKE_PROTECTED else 0.0)
 	var narrowing := 0.0
@@ -855,8 +856,12 @@ static func _fit(state: Dictionary, kind: String, diet: bool, road_class: String
 		state.slack += maxf(0.0, lane - left)
 		left = 0.0
 	match kind:
-		BUS_LANE: state.bus = true
-		TRAM_LANE: state.tram = "kerb" if _tram_at_kerb(road_class, lanes) else "middle"
+		BUS_LANE:
+			state.bus = true
+			state.bus_m = need
+		TRAM_LANE:
+			state.tram = "kerb" if _tram_at_kerb(road_class, lanes) else "middle"
+			state.tram_m = need
 		BIKE_LANE: state.bike = BIKE_M
 		BIKE_PROTECTED:
 			state.protected = true
@@ -864,25 +869,45 @@ static func _fit(state: Dictionary, kind: String, diet: bool, road_class: String
 	return taken
 
 
-## Whether a reserved tram lane runs at the kerb: only on a road of two or
-## more car lanes each way without parking, where trams already keep to the
-## kerb lane; else it lies beside the middle.
+## Whether a reserved tram lane runs at the kerb: on local streets and
+## collectors (their stops kerbside, no island platforms), and on a road of
+## two or more car lanes each way without parking, where trams already keep
+## to the kerb lane; else (an arterial's) it lies beside the middle.
 static func _tram_at_kerb(road_class: String, lanes: int) -> bool:
-	return road_class != "Highway" and lanes >= 2 and parking(road_class, lanes) <= 0.0
+	return road_class in ["Local", "Collector"] or (road_class != "Highway" and lanes >= 2 and parking(road_class, lanes) <= 0.0)
+
+
+## Width a treatment needs each side on a street of `road_class`, in metres:
+## TREATMENT_M, but a local street's own bus or tram lane is as narrow as its
+## car lane (STREET_LANE_M): traffic there is slow.
+static func treatment_m(kind: String, road_class: String) -> float:
+	if road_class == "Local" and kind in [BUS_LANE, TRAM_LANE]:
+		return STREET_LANE_M
+	return TREATMENT_M[kind]
+
+
+## Half the strip between the two directions, in metres: a highway's
+## median, the painted centre line's room on collectors and arterials, and
+## none on a local street (no centre line).
+static func median_half_m(road_class: String) -> float:
+	match road_class:
+		"Highway": return 1.5
+		"Local": return 0.0
+	return 0.35
 
 
 ## A side's strips from its parts, centre out. Room left over widens the
 ## sidewalk and verge (fill_roadside).
 static func _assemble(state: Dictionary) -> Array:
-	var strips: Array = [[MEDIAN, state.median]]
+	var strips: Array = [[MEDIAN, state.median]] if float(state.median) > 0.0 else []
 	if state.tram == "middle":
-		strips.append([TRAM, TRAM_M])
+		strips.append([TRAM, state.tram_m])
 	for width in state.cars:
 		strips.append([CAR, snappedf(float(width), 0.01)])
 	if state.bus:
-		strips.append([BUS, LANE_M])
+		strips.append([BUS, state.bus_m])
 	if state.tram == "kerb":
-		strips.append([TRAM, TRAM_M])
+		strips.append([TRAM, state.tram_m])
 	if state.parking > 0.0:
 		strips.append([PARKING, state.parking])
 	if state.bike > 0.0:

@@ -13,7 +13,7 @@ func _initialize() -> void:
 			var highway: bool = road_class == "Highway"
 			var parking: float = 0.0 if highway or (road_class != "Arterial" and lanes >= 2) else 2.4
 			var lane: float = 3.6 if highway else (3.25 if road_class == "Arterial" else 3.0)
-			var travel: float = lanes * 2.0 * lane + (3.0 if highway else .7)
+			var travel: float = lanes * 2.0 * lane + Section.median_half_m(road_class) * 2.0
 			var label: String = "%s %d" % [road_class, lanes]
 			_check(Section.parking(road_class, lanes) == parking, label + " parking")
 			_check(Section.travelway(road_class, lanes) == travel, label + " travelway")
@@ -34,13 +34,13 @@ func _initialize() -> void:
 			var id: String = Section.preset_id(road_class, lanes)
 			_check(Section.carriageway(id) == Section.carriageway(road_class, lanes), label + " by id")
 			_check(Section.of(id + "@40").row_m == 40.0, label + " row override")
-		_check(is_equal_approx(Section.sidewalk(road_class), {"Highway": 0.0, "Local": 2.3, "Collector": 3.0, "Arterial": 3.0}[road_class]), road_class + " sidewalk (%.2f)" % Section.sidewalk(road_class))
-		_check(is_equal_approx(Section.verge(road_class), {"Highway": 0.0, "Local": 0.95, "Collector": 1.25, "Arterial": 6.0}[road_class]), road_class + " verge (%.2f)" % Section.verge(road_class))
+		_check(is_equal_approx(Section.sidewalk(road_class), {"Highway": 0.0, "Local": 2.9, "Collector": 3.0, "Arterial": 3.0}[road_class]), road_class + " sidewalk (%.2f)" % Section.sidewalk(road_class))
+		_check(is_equal_approx(Section.verge(road_class), {"Highway": 0.0, "Local": 0.7, "Collector": 1.25, "Arterial": 6.0}[road_class]), road_class + " verge (%.2f)" % Section.verge(road_class))
 	_check(RoadLand.width_for("Local") == 0.018 and RoadLand.width_for("Collector") == 0.020, "street land")
 	_check(RoadLand.width_for("Arterial") == 0.030 and RoadLand.width_for("Highway") == 0.050, "main road land")
 	_check(is_equal_approx(RoadLand.width_for("local-1@20"), 0.020), "a section's right of way is its land")
 	# On a wider right of way the sidewalk widens, then the verge.
-	_check(is_equal_approx(Section.sidewalk("local-1@20"), 3.0) and is_equal_approx(Section.verge("local-1@20"), 0.15 + 0.8 + 0.3), "a wider right of way widens the walk, then the lawn (%.2f, %.2f)" % [Section.sidewalk("local-1@20"), Section.verge("local-1@20")])
+	_check(is_equal_approx(Section.sidewalk("local-1@20"), 3.0) and is_equal_approx(Section.verge("local-1@20"), 10.0 - 3.0 - Section.PARKING_M - Section.WALK_MAX_M), "a wider right of way widens the walk, then the lawn (%.2f, %.2f)" % [Section.sidewalk("local-1@20"), Section.verge("local-1@20")])
 	_check(Section.front("local-1@20") == 0.0, "and leaves no lawn in front of the lots")
 	_check(is_equal_approx(Section.sidewalk("local-1@8"), 1.5), "a narrow right of way keeps the narrowest walk")
 	# An edited section: a tram pair in the middle, a car lane and a bike lane each way.
