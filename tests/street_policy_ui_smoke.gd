@@ -2,9 +2,10 @@ extends SceneTree
 ## Street policies in the running game: a line's Priority choice gives it
 ## its own lanes and shows their coverage, Undo takes them back and refunds
 ## them; the map marks treated roads and gaps while the Transit drawer is
-## open; a city's inspector enacts and repeals area policies, and picks
-## streets by hand to give just those protected bike lanes, repealed again
-## from the inspector.
+## open; a city's inspector sets area policies from a list of options, each
+## with its cost and fit, and picks streets by hand to give just those
+## protected bike lanes (previewed first), edited and repealed again from
+## the inspector.
 
 const UiFixture = preload("res://tests/ui_fixture.gd")
 const LineSmoke = preload("res://tests/transit_line_smoke.gd")
@@ -61,28 +62,36 @@ func _run() -> void:
 	_check(Policies.line_policy(region, int(line.id)).is_empty(), "Undo takes the priority back")
 	_check(is_equal_approx(region.jurisdictions[city_area].treasury, treasury), "and refunds it")
 	_check(region.road_links.filter(func(link) -> bool: return not link.treatments.is_empty()).is_empty(), "the roads lose their lanes")
-	# The city's inspector: area policies as checkboxes.
+	# The city's inspector: a row each area policy, its options in a list.
 	main._on_jurisdiction_selected(city_area)
 	await _frames(2)
-	var box: CheckBox = null
-	for child in main.street_policy_box.get_children():
-		if child is CheckBox and child.text == Policies.AREA_CHOICES[0][0]:
-			box = child
-	_check(main.street_policy_box.visible and box != null, "a city's inspector offers area policies")
-	if box != null:
-		box.button_pressed = true
+	var group: Dictionary = Policies.AREA_GROUPS[0]
+	var row_choice: OptionButton = _area_choice(main.street_policy_box, group.label)
+	_check(main.street_policy_box.visible and row_choice != null and row_choice.selected == 0, "a city's inspector offers area policies, none to start")
+	if row_choice != null:
+		row_choice.get_popup().about_to_popup.emit()
+		_check(row_choice.get_popup().get_item_tooltip(2).contains("$") or row_choice.get_popup().get_item_tooltip(2).contains("fit"), "each option says what it would cost and how much fits (%s)" % row_choice.get_popup().get_item_tooltip(2))
+		row_choice.select(2)
+		row_choice.item_selected.emit(2)
 		await _frames(2)
-		_check(not Policies.area_policy(region, city_area, Policies.AREA_CHOICES[0]).is_empty(), "ticking one enacts it")
-		var again: CheckBox = null
-		for child in main.street_policy_box.get_children():
-			if child is CheckBox and child.text == Policies.AREA_CHOICES[0][0]:
-				again = child
-		if again != null:
-			again.button_pressed = false
-			await _frames(2)
-		_check(Policies.area_policy(region, city_area, Policies.AREA_CHOICES[0]).is_empty(), "unticking repeals it")
+		var enacted: Dictionary = Policies.area_policy(region, city_area, group)
+		_check(not enacted.is_empty() and enacted.kind == Section.BIKE_PROTECTED, "choosing Protected enacts it")
+		row_choice = _area_choice(main.street_policy_box, group.label)
+		row_choice.select(1)
+		row_choice.item_selected.emit(1)
+		await _frames(2)
+		enacted = Policies.area_policy(region, city_area, group)
+		_check(not enacted.is_empty() and enacted.kind == Section.BIKE_LANE and region.street_policies.filter(func(one: Dictionary) -> bool: return one.scope.has(Policies.AREA)).size() == 1, "choosing Painted swaps it in its place")
+		main._undo()
+		await _frames(2)
+		_check(Policies.area_policy(region, city_area, group).get("kind", "") == Section.BIKE_PROTECTED, "Undo takes the swap back in one step")
+		row_choice = _area_choice(main.street_policy_box, group.label)
+		row_choice.select(0)
+		row_choice.item_selected.emit(0)
+		await _frames(2)
+		_check(Policies.area_policy(region, city_area, group).is_empty(), "None repeals it")
 	# Picking streets by hand: two streets along the line's way get
-	# protected bike lanes, and the inspector repeals them again.
+	# protected bike lanes, and the inspector edits and repeals them.
 	var pick: Button = _button(main.street_policy_box, "Pick streets…")
 	_check(pick != null, "the inspector offers picking streets")
 	if pick != null:
@@ -95,6 +104,9 @@ func _run() -> void:
 		main.map_view.street_pick_clicked.emit(points[2])
 		_check(main.street_pick_refs.size() == 1, "clicking a picked street drops it")
 		main.map_view.street_pick_clicked.emit(points[2])
+		main._on_street_pick_hover(points[0])
+		_check(main.map_view.street_pick_hover.size() >= 2, "the street under the pointer is highlighted")
+		_check(_text_in(main.street_policy_box).contains("fits"), "each lane policy says what it would cost and how much fits")
 		var protect: Button = _button(main.street_policy_box, "Protected bike lanes")
 		_check(protect != null and not protect.disabled, "the picked streets can be given protected bike lanes")
 		if protect != null:
@@ -105,12 +117,31 @@ func _run() -> void:
 		_check(main.street_pick_refs.is_empty() and main.street_pick_area == city_area, "the pick starts afresh, still picking")
 		var treated: bool = region.road_links.any(func(link) -> bool: return Section.count(Section.link_section(link), Section.SEPARATOR) > 0) or region.neighborhoods.any(func(n) -> bool: return n.street_layout != null and n.street_layout.treatments.keys().any(func(edge_id) -> bool: return Section.count(Section.edge_section(n.street_layout, edge_id), Section.SEPARATOR) > 0))
 		_check(treated, "the streets get a bike lane behind a separator")
+		if not picked.is_empty():
+			var policy_id: int = int(picked[0].id)
+			# Hovering its row highlights its streets.
+			var listed: Button = _button(main.street_policy_box, "Edit")
+			_check(listed != null, "the inspector lists the policy to edit")
+			if listed != null:
+				listed.get_parent().mouse_entered.emit()
+				_check(main.map_view.street_focus.size() == 2, "the pointer on its row highlights its streets")
+				listed.pressed.emit()
+				await _frames(2)
+				_check(main.street_pick_editing == policy_id and main.street_pick_refs.size() == 2, "Edit picks its streets again")
+				main.map_view.street_pick_clicked.emit(points[2])
+				var save: Button = _button(main.street_policy_box, "Save streets")
+				_check(save != null and not save.disabled, "dropping one leaves it to save")
+				if save != null:
+					save.pressed.emit()
+					await _frames(2)
+				_check(Policies.find(region, policy_id).scope[Policies.CORRIDOR].size() == 1 and main.street_pick_area < 0, "Save gives the policy its new streets and stops picking")
 		var repeal: Button = _button(main.street_policy_box, "Repeal")
 		_check(repeal != null, "the inspector lists the policy to repeal")
 		if repeal != null:
 			repeal.pressed.emit()
 			await _frames(2)
 		_check(Policies.picked_policies(region, city_area).is_empty(), "Repeal takes it away")
+		main.start_street_picking(city_area)
 		var escape := InputEventKey.new()
 		escape.keycode = KEY_ESCAPE
 		escape.pressed = true
@@ -130,6 +161,13 @@ func _priority_choice(node: Node) -> OptionButton:
 		var found: OptionButton = _priority_choice(child)
 		if found != null:
 			return found
+	return null
+
+
+func _area_choice(node: Node, label: String) -> OptionButton:
+	for child in node.get_children():
+		if child is HBoxContainer and child.get_child_count() == 2 and child.get_child(0) is Label and child.get_child(0).text == label and child.get_child(1) is OptionButton:
+			return child.get_child(1)
 	return null
 
 

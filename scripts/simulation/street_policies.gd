@@ -337,11 +337,83 @@ static func _owner_of(region, scope: Dictionary) -> int:
 ## re-derives their sections; charges each policy for the roads it newly
 ## covers. Returns {changed, charged: {policy id: cost}}.
 static func resolve(region) -> Dictionary:
+	var plan: Dictionary = _plan(region, region.street_policies)
+	var charged: Dictionary = {}
+	for policy in region.street_policies:
+		for key in plan.newly_paid.get(int(policy.id), []):
+			policy.paid[key] = true
+		var cost: int = int(plan.costs.get(int(policy.id), 0))
+		if cost > 0:
+			charged[int(policy.id)] = cost
+			if not region.dev_mode and int(policy.jurisdiction_id) >= 0 and int(policy.jurisdiction_id) < region.jurisdictions.size():
+				region.jurisdictions[int(policy.jurisdiction_id)].treasury -= float(cost)
+	region.street_policy_coverage = plan.coverage
+	return {"changed": _apply(region, plan.by_road, plan.refs), "charged": charged}
+
+
+## What enacting `kind` on `scope` would do now, changing nothing: {cost,
+## km_applied, km_missing, gaps}. It fits around the policies already
+## enacted, as a new one would, bar `replacing` (a policy id) which it would
+## take the place of.
+static func preview(region, kind: String, scope: Dictionary, options: Dictionary = {}, replacing: int = -1) -> Dictionary:
+	var trial: Dictionary = {"id": region.next_street_policy_id, "kind": kind, "scope": scope, "options": {"road_diet": bool(options.get("road_diet", false))}, "jurisdiction_id": -1, "enacted_day": 0, "paid": {}}
+	var policies: Array = region.street_policies.filter(func(policy: Dictionary) -> bool: return int(policy.id) != replacing)
+	policies.append(trial)
+	return _preview_of(region, policies, int(trial.id))
+
+
+## What set_streets would do now, changing nothing (as preview).
+static func preview_streets(region, policy_id: int, refs: Array) -> Dictionary:
+	var policies: Array = []
+	for policy in region.street_policies:
+		if int(policy.id) != policy_id:
+			policies.append(policy)
+			continue
+		var changed: Dictionary = policy.duplicate(true)
+		changed.scope[CORRIDOR] = refs.duplicate(true)
+		var keys: Array = refs.map(func(ref: Dictionary) -> String: return key_of(ref))
+		for key in changed.paid.keys():
+			if not keys.has(key):
+				changed.paid.erase(key)
+		policies.append(changed)
+	return _preview_of(region, policies, policy_id)
+
+
+static func _preview_of(region, policies: Array, policy_id: int) -> Dictionary:
+	var plan: Dictionary = _plan(region, policies)
+	var covered: Dictionary = plan.coverage.get(policy_id, {})
+	return {"cost": int(plan.costs.get(policy_id, 0)), "km_applied": float(covered.get("km_applied", 0.0)), "km_missing": float(covered.get("km_missing", 0.0)), "gaps": covered.get("gaps", [])}
+
+
+## A short account of a preview: "$1.2M · fits on 0.8 of 1.1 km".
+static func preview_text(previewed: Dictionary) -> String:
+	var total: float = previewed.km_applied + previewed.km_missing
+	if total <= 0.0:
+		return "No streets to cover."
+	if previewed.km_applied <= 0.0:
+		var why: String = String(previewed.gaps[0].reason) if not previewed.gaps.is_empty() else Section.NO_ROOM
+		return "Does not fit: %s." % why
+	var fits: String = "fits all %.1f km" % total if previewed.km_missing <= 0.001 else "fits %.1f of %.1f km" % [previewed.km_applied, total]
+	return "%s · %s" % [money_text(int(previewed.cost)), fits]
+
+
+static func money_text(amount: int) -> String:
+	if amount >= 1000000:
+		return "$%.1fM" % (amount / 1000000.0)
+	if amount >= 1000:
+		return "$%dk" % roundi(amount / 1000.0)
+	return "$%d" % amount
+
+
+## The policies fitted in order, earliest first, changing nothing: {by_road,
+## refs, coverage, costs: {id: cost}, newly_paid: {id: [road keys]}}.
+static func _plan(region, from: Array) -> Dictionary:
 	var by_road: Dictionary = {} # road key -> treatments
 	var refs: Dictionary = {} # road key -> ref
 	var coverage: Dictionary = {}
-	var charged: Dictionary = {}
-	var policies: Array = region.street_policies.duplicate()
+	var costs: Dictionary = {}
+	var newly_paid: Dictionary = {}
+	var policies: Array = from.duplicate()
 	policies.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return int(a.id) < int(b.id))
 	for policy in policies:
 		var kind: String = policy.kind
@@ -390,21 +462,20 @@ static func resolve(region) -> Dictionary:
 				covered.gaps.append({"ref": entry.ref, "key": key, "km": km * (1.0 - share), "reason": reason if reason != "" else Section.NO_ROOM})
 			if share > 0.0:
 				covered.upkeep += Costs.upkeep(kind, km * share)
-				if not policy.paid.has(key):
+				if not policy.paid.has(key) and not newly_paid.get(int(policy.id), []).has(key):
 					# Lanes already there from another policy cost nothing more.
 					var built: Dictionary = {}
 					for one in applied_sides:
 						if not before.applied[one].has(kind):
 							built[one] = after.applied[one][kind]
 					cost += Costs.one_off(kind, built, km)
-					policy.paid[key] = true
+					if not newly_paid.has(int(policy.id)):
+						newly_paid[int(policy.id)] = []
+					newly_paid[int(policy.id)].append(key)
 		if cost > 0:
-			charged[int(policy.id)] = cost
-			if not region.dev_mode and int(policy.jurisdiction_id) >= 0 and int(policy.jurisdiction_id) < region.jurisdictions.size():
-				region.jurisdictions[int(policy.jurisdiction_id)].treasury -= float(cost)
+			costs[int(policy.id)] = cost
 		coverage[int(policy.id)] = covered
-	region.street_policy_coverage = coverage
-	return {"changed": _apply(region, by_road, refs), "charged": charged}
+	return {"by_road": by_road, "refs": refs, "coverage": coverage, "costs": costs, "newly_paid": newly_paid}
 
 
 ## Whether everything applied before is still applied after.
@@ -471,22 +542,38 @@ static func coverage_text(region, policy_id: int) -> String:
 	return "On %d%% of %.1f km%s" % [roundi(100.0 * float(covered.km_applied) / total), total, "; %d gap%s" % [gaps, "s" if gaps != 1 else ""] if gaps > 0 else ""]
 
 
-## The area policies the inspector offers: [label, kind, classes, where].
-const AREA_CHOICES := [
-	["Painted bike lanes on collectors and arterials", Section.BIKE_LANE, [Roads.COLLECTOR, Roads.ARTERIAL], ""],
-	["Protected bike lanes on collectors and arterials", Section.BIKE_PROTECTED, [Roads.COLLECTOR, Roads.ARTERIAL], ""],
-	["Painted bike lanes on local streets", Section.BIKE_LANE, [Roads.LOCAL], ""],
-	["No parking on arterials", Section.NO_PARKING, [Roads.ARTERIAL], ""],
-	["No parking where trams run", Section.NO_PARKING, [Roads.LOCAL, Roads.COLLECTOR, Roads.ARTERIAL], "tram"],
+## The area policies the inspector offers, a row each: its label, the road
+## classes it covers ("where": "tram" for only those trams run along) and its
+## options, [name, kind] ("" kind for none). One option of a row at a time.
+const AREA_GROUPS := [
+	{"label": "Bike lanes, main roads", "classes": [Roads.COLLECTOR, Roads.ARTERIAL], "where": "",
+		"options": [["None", ""], ["Painted", Section.BIKE_LANE], ["Protected", Section.BIKE_PROTECTED]],
+		"tip": "Collectors and arterials. Painted: a 1.8 m lane outside the parking. Protected: a 2 m lane at the kerb behind a raised separator."},
+	{"label": "Bike lanes, local streets", "classes": [Roads.LOCAL], "where": "",
+		"options": [["None", ""], ["Painted", Section.BIKE_LANE]], "tip": "A 1.8 m painted lane outside the parking."},
+	{"label": "Parking on arterials", "classes": [Roads.ARTERIAL], "where": "",
+		"options": [["Allowed", ""], ["Banned", Section.NO_PARKING]], "tip": "Banning it frees the kerb lane for other treatments."},
+	{"label": "Parking where trams run", "classes": [Roads.LOCAL, Roads.COLLECTOR, Roads.ARTERIAL], "where": "tram",
+		"options": [["Allowed", ""], ["Banned", Section.NO_PARKING]], "tip": "Every street a tram line runs along."},
 ]
 
 
-## The scope of an area choice (AREA_CHOICES) for one area.
-static func area_scope(area_id: int, choice: Array) -> Dictionary:
-	var scope: Dictionary = {AREA: area_id, "classes": choice[2].duplicate()}
-	if String(choice[3]) != "":
-		scope["where"] = choice[3]
+## The scope of an area row (AREA_GROUPS) for one area.
+static func area_scope(area_id: int, group: Dictionary) -> Dictionary:
+	var scope: Dictionary = {AREA: area_id, "classes": group.classes.duplicate()}
+	if String(group.where) != "":
+		scope["where"] = group.where
 	return scope
+
+
+## The policy enacted for an area row, or {}.
+static func area_policy(region, area_id: int, group: Dictionary) -> Dictionary:
+	var scope: Dictionary = area_scope(area_id, group)
+	var kinds: Array = group.options.map(func(option: Array) -> String: return option[1])
+	for policy in region.street_policies:
+		if policy.kind in kinds and policy.scope == scope:
+			return policy
+	return {}
 
 
 ## The lane policies the inspector offers for streets picked by hand:
@@ -516,15 +603,40 @@ static func picked_policies(region, area_id: int) -> Array:
 static func pick_candidates(region, area_id: int) -> Array:
 	var result: Array = []
 	for entry in roads_of(region, {"scope": {AREA: area_id, "classes": [Roads.LOCAL, Roads.COLLECTOR, Roads.ARTERIAL]}}):
-		var facts: Dictionary = road(region, entry.ref)
-		var points: PackedVector2Array = facts.get("points", PackedVector2Array())
-		if points.size() < 2:
-			continue
-		var bounds := Rect2(points[0], Vector2.ZERO)
-		for point in points:
-			bounds = bounds.expand(point)
-		result.append({"ref": entry.ref, "key": entry.key, "points": points, "km": float(facts.km), "bounds": bounds})
+		var picked: Dictionary = pick_entry(region, entry.ref)
+		if not picked.is_empty():
+			result.append(picked)
 	return result
+
+
+## A road as a pick: {ref, key, points, km, bounds}, or {} where it is gone.
+static func pick_entry(region, ref: Dictionary) -> Dictionary:
+	var facts: Dictionary = road(region, ref)
+	var points: PackedVector2Array = facts.get("points", PackedVector2Array())
+	if points.size() < 2:
+		return {}
+	var bounds := Rect2(points[0], Vector2.ZERO)
+	for point in points:
+		bounds = bounds.expand(point)
+	return {"ref": ref, "key": key_of(ref), "points": points, "km": float(facts.km), "bounds": bounds}
+
+
+## Gives a policy on picked streets other streets: those dropped lose its
+## lanes (and are charged again if picked once more), those added are
+## charged. {ok, cost}.
+static func set_streets(region, policy_id: int, refs: Array) -> Dictionary:
+	var policy: Dictionary = find(region, policy_id)
+	if policy.is_empty() or not policy.scope.has(CORRIDOR):
+		return {"ok": false, "cost": 0}
+	policy.scope[CORRIDOR] = refs.duplicate(true)
+	var keys: Dictionary = {}
+	for ref in refs:
+		keys[key_of(ref)] = true
+	for key in policy.paid.keys():
+		if not keys.has(key):
+			policy.paid.erase(key)
+	var resolved: Dictionary = resolve(region)
+	return {"ok": true, "cost": int(resolved.charged.get(policy_id, 0))}
 
 
 ## The candidate (pick_candidates) nearest `point`, within `reach_km`, or {}
@@ -542,12 +654,3 @@ static func road_at(candidates: Array, point: Vector2, reach_km: float) -> Dicti
 				nearest = distance
 				best = candidate
 	return best
-
-
-## The policy enacted for an area choice, or {}.
-static func area_policy(region, area_id: int, choice: Array) -> Dictionary:
-	var scope: Dictionary = area_scope(area_id, choice)
-	for policy in region.street_policies:
-		if policy.kind == choice[1] and policy.scope == scope:
-			return policy
-	return {}

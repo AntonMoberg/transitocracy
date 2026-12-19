@@ -170,6 +170,8 @@ var street_picking := false
 var street_picks: Array = [] # [PackedVector2Array], km
 ## The street under the pointer while picking, highlighted faintly.
 var street_pick_hover := PackedVector2Array()
+## Streets highlighted apart from picking: a listed policy's under the pointer.
+var street_focus: Array = [] # [PackedVector2Array], km
 var street_pick_color := Color("1f9bb0")
 var policy_items: Array = []
 var policy_items_key: int = 0
@@ -2486,6 +2488,8 @@ func _draw_transit(pen) -> void:
 						pen.draw_dashed_line(screen[index], screen[index + 1], item.color, ribbon + 2.0, 6.0, true)
 				else:
 					pen.draw_polyline(screen, Color(item.color, 0.8), ribbon + 3.0, true)
+		for focused in street_focus:
+			pen.draw_polyline(_screen_polyline(focused), Color(street_pick_color, 0.45), ribbon + 7.0, true)
 		if street_picking and street_pick_hover.size() >= 2:
 			pen.draw_polyline(_screen_polyline(street_pick_hover), Color(street_pick_color, 0.4), ribbon + 7.0, true)
 		for picked in street_picks:

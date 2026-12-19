@@ -1841,7 +1841,7 @@ func _sync_draft() -> void:
 	if map == null:
 		return
 	var hover: Vector2 = map.transit_hover_point
-	var key: int = hash([map.transit_drawing, map.transit_draft_points, map.transit_draft_line.get("length_km", 0.0), map.transit_draft_line.get("segments", []), map.transit_draft_line.get("mode", ""), map.transit_draft_line.get("path_points", PackedVector2Array()).size(), hover, map.transit_selected_stop, map.transit_mode, map.transit_hover_stop, map.transit_hover_travel, map.transit_ghost_path, line_scale_step, top_down, host.region.transit_revision if host != null and host.region != null else 0, map.policy_overlay, map.policy_items_key if map.policy_overlay else 0, map.street_picks, map.street_pick_hover if map.street_picking else PackedVector2Array()])
+	var key: int = hash([map.transit_drawing, map.transit_draft_points, map.transit_draft_line.get("length_km", 0.0), map.transit_draft_line.get("segments", []), map.transit_draft_line.get("mode", ""), map.transit_draft_line.get("path_points", PackedVector2Array()).size(), hover, map.transit_selected_stop, map.transit_mode, map.transit_hover_stop, map.transit_hover_travel, map.transit_ghost_path, line_scale_step, top_down, host.region.transit_revision if host != null and host.region != null else 0, map.policy_overlay, map.policy_items_key if map.policy_overlay else 0, map.street_picks, map.street_pick_hover if map.street_picking else PackedVector2Array(), map.street_focus])
 	if map.policy_overlay:
 		key = hash([key, map.street_policy_items().size(), map.policy_items_key])
 	if key == draft_key:
@@ -1850,21 +1850,25 @@ func _sync_draft() -> void:
 	var node := Node3D.new()
 	node.name = "Draft"
 	var pick_hover: PackedVector2Array = map.street_pick_hover if map.street_picking else PackedVector2Array()
-	if map.policy_overlay or not map.street_picks.is_empty() or pick_hover.size() >= 2:
+	if map.policy_overlay or not map.street_picks.is_empty() or pick_hover.size() >= 2 or not map.street_focus.is_empty():
 		# Street policies: treated roads tinted, gaps dashed; streets picked
 		# for a district's lane policies highlighted over them.
 		var policies := Batch.new()
-		var width_m: float = maxf(4.0, 6.0 * _metres_per_pixel())
+		# Six pixels across, but no wider than a lane up close, so the
+		# street's own lanes show either side.
+		var width_m: float = maxf(1.5, 6.0 * _metres_per_pixel())
 		for item in (map.street_policy_items() if map.policy_overlay else []):
 			if item.gap:
 				_dashes(policies, item.points, width_m, 1.2, item.color, width_m * 3.0)
 			else:
 				_ribbon(policies, item.points, width_m, 1.1, Color(item.color, 0.85))
+		for focused in map.street_focus:
+			_ribbon(policies, focused, width_m * 1.6, 1.25, Color(map.street_pick_color).lerp(Color.WHITE, 0.6))
 		if pick_hover.size() >= 2:
 			# Paler than a picked street (these meshes are opaque).
-			_ribbon(policies, pick_hover, width_m * 2.2, 1.25, Color(map.street_pick_color).lerp(Color.WHITE, 0.6))
+			_ribbon(policies, pick_hover, width_m * 1.6, 1.25, Color(map.street_pick_color).lerp(Color.WHITE, 0.6))
 		for picked in map.street_picks:
-			_ribbon(policies, picked, width_m * 1.8, 1.3, map.street_pick_color)
+			_ribbon(policies, picked, width_m * 1.3, 1.3, map.street_pick_color)
 		_add_mesh(node, policies, "transit")
 	if map.transit_drawing:
 		if not map.transit_draft_line.is_empty():
