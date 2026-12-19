@@ -62,9 +62,12 @@ static func _markings(additions:Array,f:Dictionary,path:PackedVector2Array,ident
 	if edited:
 		_strips(additions,f.section,path,identity)
 	for side in [-1.0,1.0]:
-		# The red no-parking paint goes on the kerb; where a bike lane runs
-		# outside the parking, on the road at the parking's outer edge.
+		# The red no-parking paint goes on the kerb: the street's, or a
+		# separator's where one runs outside the parking (its whole top);
+		# where a painted bike lane does, on the road at the parking's outer
+		# edge.
 		var red_inside:bool=false
+		var separator_m:float=0.0
 		if edited:
 			# This side of the section (offset_path's -1 is its right side).
 			var own:int=Section.SIDE_RIGHT if side<0.0 else Section.SIDE_LEFT
@@ -72,6 +75,8 @@ static func _markings(additions:Array,f:Dictionary,path:PackedVector2Array,ident
 			for index in range(strips.size()-1):
 				if strips[index][0]==Section.PARKING:
 					red_inside=strips[index+1][0]!=Section.KERB
+					if strips[index+1][0]==Section.SEPARATOR:
+						separator_m=float(strips[index+1][2])-float(strips[index+1][1])
 			var travel:Array=Section.layout(f.section,1,own).filter(func(strip:Array)->bool:return strip[0] in Section.MOVING or strip[0]==Section.MEDIAN)
 			edge_m=float(travel[-1][2]) if not travel.is_empty() else edge_m
 			# Stalls lie in the parking strip itself.
@@ -104,12 +109,17 @@ static func _markings(additions:Array,f:Dictionary,path:PackedVector2Array,ident
 			var stop_m:float=minf(NO_PARKING_M,length_m) if end==0 else maxf(length_m-NO_PARKING_M,0.0)
 			limits[end]=stop_m
 			var red:=PackedVector2Array()
-			var red_in:float=kerb_m-(Section.KERB_M if red_inside else 0.0)
+			var red_in:float=kerb_m-(Section.KERB_M if red_inside and separator_m<=0.0 else 0.0)
+			var red_m:float=separator_m if separator_m>0.0 else Section.KERB_M
 			# Inside, it starts where the parking does: at the crosswalk.
 			var red_from:float=(0.0 if end==0 else length_m) if red_inside else walk_m
-			for corner in [[red_from,red_in],[stop_m,red_in],[stop_m,red_in+Section.KERB_M],[red_from,red_in+Section.KERB_M]]:
+			for corner in [[red_from,red_in],[stop_m,red_in],[stop_m,red_in+red_m],[red_from,red_in+red_m]]:
 				red.append(_station_point(path,corner[0]*.001,side*corner[1]*.001))
-			additions.append({"identity":identity+":kerb:red:%s:%d" % [side,end],"kind":"block","layer":"junctions","points":red,"color":NO_PARKING_COLOR,"lift":0.13,"min_ppk":1000.0})
+			if separator_m>0.0:
+				# Painted on the separator: drawn after it, just above its top.
+				additions.append({"identity":identity+":kerb:red:%s:%d" % [side,end],"kind":"block","layer":"street_details","points":red,"color":NO_PARKING_COLOR,"lift":0.22,"min_ppk":700.0})
+			else:
+				additions.append({"identity":identity+":kerb:red:%s:%d" % [side,end],"kind":"block","layer":"junctions","points":red,"color":NO_PARKING_COLOR,"lift":0.13,"min_ppk":1000.0})
 		if limits[1]-limits[0]<STALL_M: continue
 		for end in range(2):
 			if _side_back(backs[end],side)>=0.0:
@@ -132,6 +142,11 @@ static func _markings(additions:Array,f:Dictionary,path:PackedVector2Array,ident
 ## Colours of an edited section's own strips, painted on the street.
 ## A tram's own lane is red as a bus lane is (its rails on top).
 const STRIP_COLORS:={"bus":Color(.74,.30,.25),"tram":Color(.74,.30,.25),"bike":Color(.36,.62,.40),"median":Color(.62,.72,.56)}
+## A protected bike lane's separator: a raised concrete kerb island, its
+## top this light, its edges the kerb's grey; it runs as far as its lane.
+const SEPARATOR_COLOR:=Color(.88,.87,.84)
+const SEPARATOR_EDGE_COLOR:=Color(.62,.63,.64)
+const SEPARATOR_EDGE_M:=.12
 const RAIL_COLOR:=Color(.36,.37,.39)
 ## The narrower side's walk, painted over the paving its wider side needs.
 const FILL_COLOR:=Color(.80,.79,.75)
@@ -140,11 +155,11 @@ const RAIL_GAUGE_M:=1.435
 const BIKE_LINE_M:=.15
 
 
-## An edited section's bus lanes, tram tracks, bike lanes and planted
-## medians as coloured strips along `path`, each side its own (one quad a
-## stretch, so each stays convex), with a tram track's rails. The street is
-## paved as wide as its wider side: the narrower side's kerb, verge and walk
-## are painted over the paving beyond it.
+## An edited section's bus lanes, tram tracks, bike lanes, separators and
+## planted medians as coloured strips along `path`, each side its own (one
+## quad a stretch, so each stays convex), with a tram track's rails. The
+## street is paved as wide as its wider side: the narrower side's kerb, verge
+## and walk are painted over the paving beyond it.
 static func _strips(additions:Array,section:String,path:PackedVector2Array,identity:String) -> void:
 	var envelope:float=Section.carriageway(section)*.5
 	for side in [-1.0,1.0]:
@@ -162,6 +177,9 @@ static func _side_strips(additions:Array,section:String,path:PackedVector2Array,
 	var mirrored:bool=Section.mirrored(section)
 	for placed in Section.layout(section,1,own):
 		var kind:String=placed[0]
+		if kind==Section.SEPARATOR:
+			_separator(additions,path,"%s:separator:%s"%[identity,side],side,float(placed[1]),float(placed[2]))
+			continue
 		if not STRIP_COLORS.has(kind): continue
 		if kind==Section.MEDIAN and float(placed[2])<1.0: continue # a painted line, not a planted median
 		# A mirrored median at the centre line is drawn whole, across it,
@@ -174,10 +192,10 @@ static func _side_strips(additions:Array,section:String,path:PackedVector2Array,
 		var far:=offset_path(path,outer)
 		for i in range(1,path.size()):
 			additions.append({"identity":"%s:strip:%s:%s:%d"%[identity,kind,side,i],"kind":"block","layer":"street_details","points":PackedVector2Array([near[i-1],near[i],far[i],far[i-1]]),"color":STRIP_COLORS[kind],"min_ppk":700.0})
-		# A painted bike lane (one not behind a buffer) has a line each side.
+		# A painted bike lane (one not behind a separator) has a line each side.
 		var layout:Array=Section.layout(section,1,own)
 		var at_index:int=layout.find(placed)
-		if kind==Section.BIKE and (at_index<=0 or layout[at_index-1][0]!=Section.VERGE):
+		if kind==Section.BIKE and (at_index<=0 or layout[at_index-1][0]!=Section.SEPARATOR):
 			# Painted over the strip (blocks, one a stretch, drawn after it).
 			for edge in [float(placed[1]),float(placed[2])-BIKE_LINE_M]:
 				var line_in:=offset_path(path,side*edge*.001)
@@ -193,6 +211,20 @@ static func _side_strips(additions:Array,section:String,path:PackedVector2Array,
 				for i in range(1,path.size()):
 					additions.append({"identity":"%s:rail:%s:%s:%d"%[identity,side,rail,i],"kind":"block","layer":"street_details","points":PackedVector2Array([a[i-1],a[i],b[i],b[i-1]]),"color":RAIL_COLOR,"min_ppk":1500.0})
 	_lane_symbols(additions,section,path,identity,side,own)
+
+
+## A separator from `inner` to `outer` m off `path` on `side`: a light top
+## inside grey kerb edges, raised above the paint, the stretch's whole length
+## as its bike lane is.
+static func _separator(additions:Array,path:PackedVector2Array,identity:String,side:float,inner:float,outer:float) -> void:
+	var run:=path
+	var near:=offset_path(run,side*inner*.001)
+	var far:=offset_path(run,side*outer*.001)
+	var near_top:=offset_path(run,side*(inner+SEPARATOR_EDGE_M)*.001)
+	var far_top:=offset_path(run,side*(outer-SEPARATOR_EDGE_M)*.001)
+	for i in range(1,run.size()):
+		additions.append({"identity":"%s:%d"%[identity,i],"kind":"block","layer":"street_details","points":PackedVector2Array([near[i-1],near[i],far[i],far[i-1]]),"color":SEPARATOR_EDGE_COLOR,"lift":0.2,"min_ppk":700.0})
+		additions.append({"identity":"%s:top:%d"%[identity,i],"kind":"block","layer":"street_details","points":PackedVector2Array([near_top[i-1],near_top[i],far_top[i],far_top[i-1]]),"color":SEPARATOR_COLOR,"lift":0.21,"min_ppk":1500.0})
 
 
 ## Painted symbols along a stretch's bus and bike lanes on one side, read by

@@ -2,8 +2,9 @@ extends RefCounted
 ## A street's shape across, in metres: its right of way (the land it holds)
 ## and its section, the strips from its centre line out to one side (the
 ## other side mirrors it). Strip kinds: median (half of it on each side), car
-## lane, bus lane, tram track, parking, bike lane, kerb, verge, sidewalk and
-## reserve (lawn; only in old saves).
+## lane, bus lane, tram track, parking, separator (a raised kerb island
+## between the traffic and a protected bike lane), bike lane, kerb, verge,
+## sidewalk and reserve (lawn; only in old saves).
 ## A street's strips fill its right of way: what its lanes leave widens the
 ## sidewalk, up to WALK_MAX_M, and past that the lawn verge between the kerb
 ## and the sidewalk (fill_roadside). That room is also what a bus or bike
@@ -59,15 +60,18 @@ const KERB := "kerb"
 const VERGE := "verge"
 const SIDEWALK := "sidewalk"
 const RESERVE := "reserve"
+## A raised kerb island on the carriageway: it keeps the traffic out of the
+## protected bike lane beside it.
+const SEPARATOR := "separator"
 const TRANSITWAY_ROW_M := 14.0
 const SIDE_RIGHT := 0
 const SIDE_LEFT := 1
-const KINDS := [MEDIAN, CAR, BUS, TRAM, PARKING, BIKE, KERB, VERGE, SIDEWALK, RESERVE]
-const CODES := {MEDIAN: "m", CAR: "c", BUS: "b", TRAM: "t", PARKING: "p", BIKE: "y", KERB: "k", VERGE: "v", SIDEWALK: "w", RESERVE: "r"}
+const KINDS := [MEDIAN, CAR, BUS, TRAM, PARKING, SEPARATOR, BIKE, KERB, VERGE, SIDEWALK, RESERVE]
+const CODES := {MEDIAN: "m", CAR: "c", BUS: "b", TRAM: "t", PARKING: "p", SEPARATOR: "d", BIKE: "y", KERB: "k", VERGE: "v", SIDEWALK: "w", RESERVE: "r"}
 ## Strips vehicles drive in.
 const MOVING := [CAR, BUS, TRAM]
 ## Strips that lie on the carriageway, inside the kerb.
-const CARRIAGEWAY := [MEDIAN, CAR, BUS, TRAM, PARKING]
+const CARRIAGEWAY := [MEDIAN, CAR, BUS, TRAM, PARKING, SEPARATOR]
 ## Strips outside the carriageway: the kerb and what lies behind it.
 const ROADSIDE := [KERB, VERGE, SIDEWALK, RESERVE]
 
@@ -657,10 +661,10 @@ const REVERSE := "reverse"
 ## Key of a street's treatments listing those allowed to take a car lane.
 const DIET_KEY := "road_diet"
 ## Width each side a treatment needs, in metres. A protected bike lane is a
-## 2.0 m cycle track behind a 0.6 m buffer.
+## 2.0 m lane on the road at the kerb, behind a 0.55 m raised separator.
 const PROTECTED_BIKE_M := 2.0
-const PROTECTED_BUFFER_M := 0.55
-const TREATMENT_M := {TRAM_LANE: TRAM_M, BUS_LANE: LANE_M, BIKE_LANE: BIKE_M, BIKE_PROTECTED: PROTECTED_BIKE_M + PROTECTED_BUFFER_M, NO_PARKING: 0.0}
+const SEPARATOR_M := 0.55
+const TREATMENT_M := {TRAM_LANE: TRAM_M, BUS_LANE: LANE_M, BIKE_LANE: BIKE_M, BIKE_PROTECTED: PROTECTED_BIKE_M + SEPARATOR_M, NO_PARKING: 0.0}
 ## Sources of room, in the order they are taken from.
 const SPARE := "spare"
 const FROM_PARKING := "parking"
@@ -685,7 +689,8 @@ static func derive_id(road_class: String, lanes: int, row: float, treatments: Di
 ## a right of way of `row` metres, with `treatments` ({kind: side}) fitted in
 ## the order of TREATMENTS. Each takes room, each side, from the first source
 ## that has some, then the next: spare right of way (reserve lawn and unused
-## land; for a protected bike lane the verge too), the parking lane, car
+## land; for a protected bike lane the verge too, its kerb moved out), the
+## parking lane, car
 ## lanes narrowed to their class's narrowest, and last one car lane where
 ## `allow_diet` (true, or an Array of the kinds allowed) lets it and a car lane
 ## each way would remain. Room taken and not used becomes verge. Tram lanes
@@ -830,7 +835,7 @@ static func _fit(state: Dictionary, kind: String, diet: bool, road_class: String
 	var taken: Array = []
 	var left: float = need
 	# Spare right of way: unused room first, then the reserve lawn (and for
-	# a cycle track the verge, which becomes its buffer).
+	# a protected bike lane the verge: the kerb moves out over it).
 	var parts: Array = ["slack", "unused", "reserve"]
 	if kind == BIKE_PROTECTED:
 		parts.append("verge")
@@ -917,15 +922,14 @@ static func _assemble(state: Dictionary) -> Array:
 		strips.append([PARKING, state.parking])
 	if state.bike > 0.0:
 		strips.append([BIKE, state.bike])
+	if state.protected:
+		# On the road at the kerb, behind a raised separator: outside the
+		# parking, so parked cars shield it too and no door opens into it.
+		strips.append([SEPARATOR, SEPARATOR_M])
+		strips.append([BIKE, PROTECTED_BIKE_M])
 	strips.append([KERB, KERB_M])
 	var room: float = float(state.slack) + float(state.unused) + float(state.reserve)
 	var filled: Vector2 = fill_roadside(float(state.verge), float(state.sidewalk), room) if state.sidewalk > 0.0 else Vector2(float(state.verge) + room, 0.0)
-	if state.protected:
-		# Grass left over goes into the buffer by the kerb, not a sliver
-		# between the track and the sidewalk.
-		strips.append([VERGE, snappedf(PROTECTED_BUFFER_M + filled.x, 0.01)])
-		strips.append([BIKE, PROTECTED_BIKE_M])
-		filled.x = 0.0
 	if filled.x > 0.01:
 		strips.append([VERGE, snappedf(filled.x, 0.01)])
 	if filled.y > 0.0:

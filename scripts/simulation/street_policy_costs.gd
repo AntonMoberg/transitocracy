@@ -8,7 +8,7 @@ const Section = preload("res://scripts/simulation/street_cross_section.gd")
 ## Work a treatment needs on a street.
 const PAINT := "paint"     # lines, symbols and signs only
 const KERB := "kerb"       # a kerb moved: the carriageway rebuilt wider or narrower
-const BARRIER := "barrier" # a protected bike lane's kerbed buffer
+const BARRIER := "barrier" # a protected bike lane's raised separator
 const TRACK := "track"     # tram track (laid by the line itself: never charged here)
 
 ## One-off cost a km of street, both sides.
@@ -25,7 +25,7 @@ static func works(kind: String, taken: Array) -> Array:
 	var result: Array = [PAINT]
 	for entry in taken:
 		# Room from beyond the kerb moves the kerb; room taken inside it is paint.
-		if entry.source == Section.SPARE and kind != Section.BIKE_PROTECTED:
+		if entry.source == Section.SPARE:
 			result.append(KERB)
 			break
 	if kind == Section.BIKE_PROTECTED:

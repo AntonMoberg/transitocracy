@@ -2,8 +2,9 @@ extends SceneTree
 ## Street policies in the running game: a line's Priority choice gives it
 ## its own lanes and shows their coverage, Undo takes them back and refunds
 ## them; the map marks treated roads and gaps while the Transit drawer is
-## open; the Bike tool draws a corridor and enacts bike lanes along it; a
-## city's inspector enacts and repeals area policies.
+## open; a city's inspector enacts and repeals area policies, and picks
+## streets by hand to give just those protected bike lanes, repealed again
+## from the inspector.
 
 const UiFixture = preload("res://tests/ui_fixture.gd")
 const LineSmoke = preload("res://tests/transit_line_smoke.gd")
@@ -60,20 +61,6 @@ func _run() -> void:
 	_check(Policies.line_policy(region, int(line.id)).is_empty(), "Undo takes the priority back")
 	_check(is_equal_approx(region.jurisdictions[city_area].treasury, treasury), "and refunds it")
 	_check(region.road_links.filter(func(link) -> bool: return not link.treatments.is_empty()).is_empty(), "the roads lose their lanes")
-	# The Bike tool: a corridor along the line's way, then painted lanes.
-	var tool = main.transit_tool
-	tool.bike_button.button_pressed = true
-	_check(tool.task == tool.BIKE and tool.bike_row.visible, "the Bike tool takes map clicks")
-	for point in [points[0], points[2]]:
-		main.map_view.transit_point_added.emit(point)
-	_check(tool.bike_corridor.get("ok", false) and main.map_view.policy_draft.size() >= 2, "two clicks draw a corridor along streets (%s)" % tool.bike_corridor.get("reason", ""))
-	tool.bike_kind.select(0)
-	tool.enact_bike()
-	await _frames(2)
-	var bike: Array = region.street_policies.filter(func(one: Dictionary) -> bool: return one.kind == Section.BIKE_LANE and one.scope.has(Policies.CORRIDOR))
-	_check(bike.size() == 1, "Enact makes a corridor bike policy")
-	_check(region.road_links.any(func(link) -> bool: return link.treatments.has(Section.BIKE_LANE)) or region.neighborhoods.any(func(n) -> bool: return n.street_layout != null and not n.street_layout.treatments.is_empty()), "streets along it get bike lanes")
-	tool.cancel()
 	# The city's inspector: area policies as checkboxes.
 	main._on_jurisdiction_selected(city_area)
 	await _frames(2)
@@ -94,6 +81,42 @@ func _run() -> void:
 			again.button_pressed = false
 			await _frames(2)
 		_check(Policies.area_policy(region, city_area, Policies.AREA_CHOICES[0]).is_empty(), "unticking repeals it")
+	# Picking streets by hand: two streets along the line's way get
+	# protected bike lanes, and the inspector repeals them again.
+	var pick: Button = _button(main.street_policy_box, "Pick streets…")
+	_check(pick != null, "the inspector offers picking streets")
+	if pick != null:
+		pick.button_pressed = true
+		await _frames(2)
+		_check(main.street_pick_area == city_area and main.map_view.street_picking, "picking streets takes map clicks")
+		for point in [points[0], points[2]]:
+			main.map_view.street_pick_clicked.emit(point)
+		_check(main.street_pick_refs.size() == 2 and main.map_view.street_picks.size() == 2, "each click picks a street (%d)" % main.street_pick_refs.size())
+		main.map_view.street_pick_clicked.emit(points[2])
+		_check(main.street_pick_refs.size() == 1, "clicking a picked street drops it")
+		main.map_view.street_pick_clicked.emit(points[2])
+		var protect: Button = _button(main.street_policy_box, "Protected bike lanes")
+		_check(protect != null and not protect.disabled, "the picked streets can be given protected bike lanes")
+		if protect != null:
+			protect.pressed.emit()
+			await _frames(2)
+		var picked: Array = Policies.picked_policies(region, city_area)
+		_check(picked.size() == 1 and picked[0].kind == Section.BIKE_PROTECTED and picked[0].scope[Policies.CORRIDOR].size() == 2, "they get a protected bike lane policy")
+		_check(main.street_pick_refs.is_empty() and main.street_pick_area == city_area, "the pick starts afresh, still picking")
+		var treated: bool = region.road_links.any(func(link) -> bool: return Section.count(Section.link_section(link), Section.SEPARATOR) > 0) or region.neighborhoods.any(func(n) -> bool: return n.street_layout != null and n.street_layout.treatments.keys().any(func(edge_id) -> bool: return Section.count(Section.edge_section(n.street_layout, edge_id), Section.SEPARATOR) > 0))
+		_check(treated, "the streets get a bike lane behind a separator")
+		var repeal: Button = _button(main.street_policy_box, "Repeal")
+		_check(repeal != null, "the inspector lists the policy to repeal")
+		if repeal != null:
+			repeal.pressed.emit()
+			await _frames(2)
+		_check(Policies.picked_policies(region, city_area).is_empty(), "Repeal takes it away")
+		var escape := InputEventKey.new()
+		escape.keycode = KEY_ESCAPE
+		escape.pressed = true
+		main._input(escape)
+		await _frames(1)
+		_check(main.street_pick_area < 0 and not main.map_view.street_picking and main.map_view.street_picks.is_empty(), "Escape stops picking")
 	main.hud.select_section("")
 	await _frames(2)
 	_check(not main.map_view.policy_overlay, "the marks go when the drawer closes")
@@ -105,6 +128,16 @@ func _priority_choice(node: Node) -> OptionButton:
 		if child is OptionButton and child.item_count == 3 and child.get_item_text(1) == "Own lanes where they fit":
 			return child
 		var found: OptionButton = _priority_choice(child)
+		if found != null:
+			return found
+	return null
+
+
+func _button(node: Node, text: String) -> Button:
+	for child in node.get_children():
+		if child is Button and not child is CheckBox and child.text == text:
+			return child
+		var found: Button = _button(child, text)
 		if found != null:
 			return found
 	return null

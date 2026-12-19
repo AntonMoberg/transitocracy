@@ -127,6 +127,11 @@ var junction_tool
 var road_design: HBoxContainer
 ## The selected city's or neighbourhood's street policies (StreetPolicies.AREA_CHOICES).
 var street_policy_box: VBoxContainer
+## Picking streets by hand in an area's inspector, for lane policies on just
+## those (StreetPolicies.PICK_CHOICES): the area (-1 when not picking) and the
+## streets picked, as StreetPolicies.road_at gives them.
+var street_pick_area: int = -1
+var street_pick_refs: Array = []
 var road_class_selector: OptionButton
 var road_lanes_spin: SpinBox
 ## The active info view (InfoViews), and whether it switched the road traffic colours on.
@@ -443,6 +448,10 @@ func _input(event: InputEvent) -> void:
 	var focused_control := get_viewport().gui_get_focus_owner()
 	if focused_control is LineEdit or focused_control is TextEdit:
 		return
+	if street_pick_area >= 0 and key_event.keycode == KEY_ESCAPE:
+		stop_street_picking()
+		get_viewport().set_input_as_handled()
+		return
 	if transit_tool.drawing and key_event.keycode in [KEY_ESCAPE, KEY_BACKSPACE, KEY_ENTER, KEY_KP_ENTER]:
 		match key_event.keycode:
 			KEY_ESCAPE:
@@ -495,6 +504,7 @@ func _build_interface() -> void:
 	map_view.neighborhood_selected.connect(_on_neighborhood_selected)
 	map_view.candidate_selected.connect(_on_candidate_selected)
 	map_view.policy_point_clicked.connect(_on_policy_point)
+	map_view.street_pick_clicked.connect(_on_street_pick)
 	map_view.local_street_selected.connect(_on_local_street_selected)
 	map_view.jurisdiction_selected.connect(_on_map_jurisdiction_selected)
 	map_view.road_node_clicked.connect(_on_road_node_clicked)
@@ -941,9 +951,7 @@ func _on_hud_section(value: String) -> void:
 	if value != "Transit" and transit_tool.drawing:
 		transit_tool.cancel()
 	# Street policies show on the map while transit is planned.
-	map_view.set_policy_overlay(value == "Transit")
-	if city_view != null:
-		city_view.tooltip_text = " " if value == "Transit" else ""
+	_show_street_policies(value == "Transit" or street_pick_area >= 0)
 	_on_map_mode_selected(2 if value=="Zoning" else 0)
 	_on_road_tool_selected(0)
 	var available: Array = LEVEL_TOOLS.get(levels.level() if region != null else "State", [[], []])[1]
@@ -3847,7 +3855,8 @@ func edit_street_policies(label: String, change: Callable) -> void:
 
 
 ## The selected city's or neighbourhood's area policies as checkboxes, each
-## with its coverage.
+## with its coverage; then picking streets by hand for lane policies on just
+## those, and the policies made so.
 func _refresh_street_policy_box() -> void:
 	if street_policy_box == null:
 		return
@@ -3857,6 +3866,8 @@ func _refresh_street_policy_box() -> void:
 	var area_id: int = selected_jurisdiction_id
 	var shown: bool = region != null and area_id >= 0 and area_id < region.jurisdictions.size() and region.jurisdictions[area_id].kind in ["City", "Neighborhood"] and _area_joined(area_id)
 	street_policy_box.visible = shown
+	if street_pick_area >= 0 and (not shown or street_pick_area != area_id):
+		stop_street_picking(false)
 	if not shown:
 		return
 	var heading := Label.new()
@@ -3879,6 +3890,7 @@ func _refresh_street_policy_box() -> void:
 				repeal_street_policy(int(enacted.id))
 			_refresh_street_policy_box())
 		street_policy_box.add_child(box)
+	_add_street_picking(area_id)
 	var area = region.jurisdictions[area_id]
 	if area.kind == "Neighborhood" and not area.neighborhood_ids.is_empty():
 		var neighborhood = region.neighborhoods[area.neighborhood_ids[0]]
@@ -3889,6 +3901,125 @@ func _refresh_street_policy_box() -> void:
 			redesign.tooltip_text = "Give this district's grid lines another class. Streets stay where they are; lots that no longer fit beside a wider street are demolished and rebuilt, and their residents move out."
 			redesign.pressed.connect(redesign_district_streets.bind(neighborhood.id))
 			street_policy_box.add_child(redesign)
+
+
+## The inspector's streets picked by hand: a button to start or stop
+## picking; while picking, what is picked and the lane policies to give it;
+## and the policies already given picked streets here, each to repeal.
+func _add_street_picking(area_id: int) -> void:
+	var picking: bool = street_pick_area == area_id
+	var pick_button := Button.new()
+	pick_button.text = "Done picking streets" if picking else "Pick streets…"
+	pick_button.toggle_mode = true
+	pick_button.button_pressed = picking
+	pick_button.focus_mode = Control.FOCUS_NONE
+	pick_button.tooltip_text = "Click streets here to pick them, then give just those a lane policy. It fits into each street's right of way; streets are never widened."
+	pick_button.toggled.connect(func(on: bool) -> void:
+		if on:
+			start_street_picking(area_id)
+		else:
+			stop_street_picking())
+	street_policy_box.add_child(pick_button)
+	if picking:
+		var km := 0.0
+		for picked in street_pick_refs:
+			km += float(picked.km)
+		var status := Label.new()
+		status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		status.add_theme_font_size_override("font_size", 12)
+		status.add_theme_color_override("font_color", GameHUD.MUTED)
+		status.text = "Click streets to pick them; click again to drop one. Escape stops." if street_pick_refs.is_empty() else "%d street%s picked, %.1f km. Click more, or give them:" % [street_pick_refs.size(), "s" if street_pick_refs.size() != 1 else "", km]
+		street_policy_box.add_child(status)
+		var choices := HFlowContainer.new()
+		for choice in StreetPolicies.PICK_CHOICES:
+			var enact := Button.new()
+			enact.text = choice[0]
+			enact.focus_mode = Control.FOCUS_NONE
+			enact.disabled = street_pick_refs.is_empty()
+			enact.pressed.connect(enact_picked_streets.bind(String(choice[1])))
+			choices.add_child(enact)
+		street_policy_box.add_child(choices)
+	for policy in StreetPolicies.picked_policies(region, area_id):
+		var row := HBoxContainer.new()
+		var label := Label.new()
+		var count: int = policy.scope[StreetPolicies.CORRIDOR].size()
+		label.text = "%s on %d street%s · %s" % [StreetPolicies.KIND_NAMES.get(policy.kind, "Street policy"), count, "s" if count != 1 else "", StreetPolicies.coverage_text(region, int(policy.id))]
+		label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		label.add_theme_font_size_override("font_size", 12)
+		label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.add_child(label)
+		var repeal := Button.new()
+		repeal.text = "Repeal"
+		repeal.focus_mode = Control.FOCUS_NONE
+		repeal.tooltip_text = "Take these lanes away again; repealing is free."
+		repeal.pressed.connect(repeal_street_policy.bind(int(policy.id)))
+		row.add_child(repeal)
+		street_policy_box.add_child(row)
+
+
+## Starts picking streets in an area's inspector: map clicks pick them, and
+## the map shows street policies.
+func start_street_picking(area_id: int) -> void:
+	if transit_tool.drawing:
+		transit_tool.cancel()
+	street_pick_area = area_id
+	street_pick_refs.clear()
+	_sync_street_picks()
+	_refresh_street_policy_box()
+
+
+func stop_street_picking(refresh: bool = true) -> void:
+	street_pick_area = -1
+	street_pick_refs.clear()
+	_sync_street_picks()
+	if refresh:
+		_refresh_street_policy_box()
+
+
+## A click while picking streets: picks the street there, or drops it if it
+## was picked.
+func _on_street_pick(world: Vector2) -> void:
+	if region == null or street_pick_area < 0:
+		return
+	var found: Dictionary = StreetPolicies.road_at(region, street_pick_area, world, 12.0 * transit_pick_km())
+	if found.is_empty():
+		return
+	var at: int = street_pick_refs.map(func(picked: Dictionary) -> String: return picked.key).find(found.key)
+	if at >= 0:
+		street_pick_refs.remove_at(at)
+	else:
+		street_pick_refs.append(found)
+	_sync_street_picks()
+	_refresh_street_policy_box()
+
+
+## Gives the picked streets a lane policy (undone with Undo) and starts a
+## new pick.
+func enact_picked_streets(kind: String) -> void:
+	if street_pick_area < 0 or street_pick_refs.is_empty():
+		return
+	var refs: Array = street_pick_refs.map(func(picked: Dictionary) -> Dictionary: return picked.ref)
+	var area_id: int = street_pick_area
+	street_pick_refs.clear()
+	_sync_street_picks()
+	enact_street_policy(kind, StreetPolicies.pick_scope(area_id, refs))
+	_refresh_street_policy_box()
+
+
+func _sync_street_picks() -> void:
+	if map_view == null:
+		return
+	map_view.street_picking = street_pick_area >= 0
+	map_view.street_picks = street_pick_refs.map(func(picked: Dictionary) -> PackedVector2Array: return picked.points)
+	_show_street_policies(street_pick_area >= 0 or (hud != null and hud.section == "Transit"))
+	map_view.queue_redraw()
+
+
+## Street policies' marks on the map, and their tooltips.
+func _show_street_policies(on: bool) -> void:
+	map_view.set_policy_overlay(on)
+	if city_view != null:
+		city_view.tooltip_text = " " if on else ""
 
 
 ## Opens Streets mode on a built district: its lines are picked and given

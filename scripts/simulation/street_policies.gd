@@ -9,7 +9,8 @@ extends RefCounted
 ## jurisdiction_id, enacted_day, paid: {road key: true}}. A scope is one of
 ##  - {line: <line id>}: every road the line runs on; it follows the line
 ##    when it is rerouted, and covers nothing once the line is gone;
-##  - {corridor: [road refs]}: roads clicked by the player;
+##  - {corridor: [road refs]}: roads picked by the player; with "in": <area
+##    id> where they were picked in a district's inspector (PICK_CHOICES);
 ##  - {area: <jurisdiction id>, classes: [...]}: every road of those classes
 ##    in that neighbourhood or city.
 ## A road ref is {link_id} for a region road or {neighborhood_id, edge_id}
@@ -470,38 +471,6 @@ static func coverage_text(region, policy_id: int) -> String:
 	return "On %d%% of %.1f km%s" % [roundi(100.0 * float(covered.km_applied) / total), total, "; %d gap%s" % [gaps, "s" if gaps != 1 else ""] if gaps > 0 else ""]
 
 
-## A corridor drawn as a line is: clicked points in one city, joined along
-## its streets. {ok, reason, path, refs (for a CORRIDOR scope), km}.
-static func corridor_from_points(region, points: Array) -> Dictionary:
-	if points.size() < 2:
-		return {"ok": false, "reason": "Click at least two points on streets.", "path": PackedVector2Array(), "refs": [], "km": 0.0}
-	var city_id: int = Streets.city_at(region, points[0])
-	if city_id < 0:
-		return {"ok": false, "reason": "Start on a street in a city.", "path": PackedVector2Array(), "refs": [], "km": 0.0}
-	var street_graph: Dictionary = Streets.graph(region, city_id)
-	var snapped: Array = []
-	for point in points:
-		var stop: Dictionary = Streets.snap(street_graph, point)
-		if stop.is_empty() or Streets.city_at(region, point) != city_id:
-			return {"ok": false, "reason": "Keep the corridor on streets in one city.", "path": PackedVector2Array(), "refs": [], "km": 0.0}
-		snapped.append(stop)
-	var path := PackedVector2Array([snapped[0].point])
-	for index in range(1, snapped.size()):
-		var leg: Dictionary = Streets.route(street_graph, snapped[index - 1], snapped[index])
-		if leg.is_empty():
-			return {"ok": false, "reason": "No street joins those points.", "path": path, "refs": [], "km": 0.0}
-		for at in range(1, leg.points.size()):
-			path.append(leg.points[at])
-	var refs: Array = []
-	var km := 0.0
-	for ref in Streets.roads_along(region, city_id, path):
-		if ref.has("edge_id") and road(region, ref).get("road_class", "") != Roads.LOCAL:
-			continue
-		refs.append(ref)
-		km += float(ref.km)
-	return {"ok": not refs.is_empty(), "reason": "" if not refs.is_empty() else "No street along that way.", "path": path, "refs": refs, "km": km}
-
-
 ## The area policies the inspector offers: [label, kind, classes, where].
 const AREA_CHOICES := [
 	["Painted bike lanes on collectors and arterials", Section.BIKE_LANE, [Roads.COLLECTOR, Roads.ARTERIAL], ""],
@@ -518,6 +487,44 @@ static func area_scope(area_id: int, choice: Array) -> Dictionary:
 	if String(choice[3]) != "":
 		scope["where"] = choice[3]
 	return scope
+
+
+## The lane policies the inspector offers for streets picked by hand:
+## [label, kind].
+const PICK_CHOICES := [
+	["Painted bike lanes", Section.BIKE_LANE],
+	["Protected bike lanes", Section.BIKE_PROTECTED],
+	["Bus lanes", Section.BUS_LANE],
+	["No parking", Section.NO_PARKING],
+]
+
+
+## The scope of a policy on streets picked in an area's inspector.
+static func pick_scope(area_id: int, refs: Array) -> Dictionary:
+	return {CORRIDOR: refs.duplicate(true), "in": area_id}
+
+
+## The policies enacted on streets picked in an area's inspector, earliest
+## first.
+static func picked_policies(region, area_id: int) -> Array:
+	return region.street_policies.filter(func(policy: Dictionary) -> bool: return policy.scope.has(CORRIDOR) and int(policy.scope.get("in", -1)) == area_id)
+
+
+## The street of an area nearest `point`, within `reach_km`: {ref, key,
+## points, km}, or {} where none is that near. Its arterials, collectors and
+## local streets, as an area policy would cover them.
+static func road_at(region, area_id: int, point: Vector2, reach_km: float) -> Dictionary:
+	var best: Dictionary = {}
+	var nearest: float = reach_km
+	for entry in roads_of(region, {"scope": {AREA: area_id, "classes": [Roads.LOCAL, Roads.COLLECTOR, Roads.ARTERIAL]}}):
+		var facts: Dictionary = road(region, entry.ref)
+		var points: PackedVector2Array = facts.get("points", PackedVector2Array())
+		for index in range(1, points.size()):
+			var distance: float = point.distance_to(Geometry2D.get_closest_point_to_segment(point, points[index - 1], points[index]))
+			if distance < nearest:
+				nearest = distance
+				best = {"ref": entry.ref, "key": entry.key, "points": points, "km": float(facts.km)}
+	return best
 
 
 ## The policy enacted for an area choice, or {}.

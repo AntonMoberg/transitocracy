@@ -27,7 +27,7 @@ func _initialize() -> void:
 	# A collector holds a transit lane and a protected bike lane.
 	for transit in [Section.BUS_LANE, Section.TRAM_LANE]:
 		var both_ways: Dictionary = Section.derive("Collector", 1, Section.row_m("Collector"), {transit: Section.BOTH, Section.BIKE_PROTECTED: Section.BOTH})
-		_check(both_ways.missing.is_empty() and Section.car_lanes(both_ways.id) == 1, "a collector holds a %s and a cycle track (%s)" % [transit, str(both_ways.missing)])
+		_check(both_ways.missing.is_empty() and Section.car_lanes(both_ways.id) == 1, "a collector holds a %s and a protected bike lane (%s)" % [transit, str(both_ways.missing)])
 	# On a collector the lawn alone holds it, so the parking stays and the
 	# bike lane lies outside it.
 	var wide_bike: Dictionary = Section.derive("Collector", 1, collector_row, {Section.BIKE_LANE: Section.BOTH})
@@ -40,7 +40,7 @@ func _initialize() -> void:
 	# A local street has 3.2 m to spare a side, short of a lane, and one car
 	# lane: never the last one.
 	var tight: Dictionary = Section.derive("Local", 1, local_row, {Section.BUS_LANE: Section.BOTH, Section.BIKE_PROTECTED: Section.BOTH}, true)
-	_check(tight.missing.size() == 2 and tight.missing[0].kind == Section.BIKE_PROTECTED and tight.missing[0].reason == Section.BESIDE_TRANSIT and Section.car_lanes(tight.id) == 1, "a cycle track has no room beside a local bus lane (%s)" % str(tight.missing))
+	_check(tight.missing.size() == 2 and tight.missing[0].kind == Section.BIKE_PROTECTED and tight.missing[0].reason == Section.BESIDE_TRANSIT and Section.car_lanes(tight.id) == 1, "a protected bike lane has no room beside a local bus lane (%s)" % str(tight.missing))
 	# A local street's own bus or tram lane: 3.0 m in place of the parking, at
 	# the kerb (kerbside stops). A collector's tram lane is at the kerb too.
 	for kind in [Section.BUS_LANE, Section.TRAM_LANE]:
@@ -48,10 +48,9 @@ func _initialize() -> void:
 		var moving: Array = Section.moving(local_lane.id)
 		_check(local_lane.missing.is_empty() and moving[-1][0] == (Section.BUS if kind == Section.BUS_LANE else Section.TRAM) and is_equal_approx(float(Section.strips(local_lane.id).filter(func(strip: Array) -> bool: return strip[0] == moving[-1][0])[0][1]), Section.STREET_LANE_M) and Section.parking(local_lane.id) == 0.0, "a local %s at the kerb, 3.0 m (%s)" % [kind, str(Section.strips(local_lane.id))])
 	_check(Section.moving(Section.derive("Collector", 1, collector_row, {Section.TRAM_LANE: Section.BOTH}).id)[-1][0] == Section.TRAM, "a collector's tram lane at the kerb")
-	# A collector keeps its parking beside a protected cycle track; a local
-	# street gives it up.
+	# A local street keeps its parking beside a protected bike lane.
 	var local_track: Dictionary = Section.derive("Local", 1, local_row, {Section.BIKE_PROTECTED: Section.BOTH})
-	_check(local_track.missing.is_empty() and Section.parking(local_track.id) == Section.PARKING_M, "a local street keeps its parking beside a cycle track")
+	_check(local_track.missing.is_empty() and Section.parking(local_track.id) == Section.PARKING_M, "a local street keeps its parking beside a protected bike lane")
 	# An arterial: the reserve lawn holds a bus lane; the parking stays and the
 	# bus lane lies inside it.
 	var arterial: Dictionary = Section.derive("Arterial", 2, arterial_row, {Section.BUS_LANE: Section.BOTH})
@@ -75,10 +74,14 @@ func _initialize() -> void:
 	# A bus lane one way only.
 	var forward: Dictionary = Section.derive("Collector", 1, collector_row, {Section.BUS_LANE: Section.FORWARD})
 	_check(Section.count(forward.id, Section.BUS, 1, Section.SIDE_RIGHT) == 1 and Section.count(forward.id, Section.BUS, 1, Section.SIDE_LEFT) == 0, "a one-way bus lane")
-	# A protected bike lane: a cycle track behind the kerb, on the verge and lawn.
+	# A protected bike lane: on the road at the kerb, behind a raised
+	# separator outside the parking; the kerb moves out over the verge.
 	var track: Dictionary = Section.derive("Collector", 1, collector_row, {Section.BIKE_PROTECTED: Section.BOTH})
 	kinds = Section.strips(track.id).map(func(strip: Array) -> String: return strip[0])
-	_check(track.missing.is_empty() and kinds.find(Section.BIKE) > kinds.find(Section.KERB) and Section.parking(track.id) == Section.PARKING_M, "a collector's cycle track lies behind the kerb and keeps the parking (%s)" % str(kinds))
+	_check(track.missing.is_empty() and kinds.find(Section.BIKE) == kinds.find(Section.KERB) - 1 and kinds.find(Section.SEPARATOR) == kinds.find(Section.BIKE) - 1 and kinds.find(Section.PARKING) == kinds.find(Section.SEPARATOR) - 1, "a collector's protected bike lane lies on the road at the kerb, behind a separator outside the parking (%s)" % str(kinds))
+	var plain: float = Section.carriageway(Section.preset_id("Collector", 1))
+	_check(is_equal_approx(Section.carriageway(track.id), plain + 2.0 * (Section.PROTECTED_BIKE_M + Section.SEPARATOR_M)), "the carriageway holds the bike lane and its separator (%.2f m)" % Section.carriageway(track.id))
+	_check(Section.problems(track.id).is_empty(), "the protected section is valid (%s)" % str(Section.problems(track.id)))
 	# No parking frees the parking lanes.
 	_check(Section.parking(Section.derive("Local", 1, local_row, {Section.NO_PARKING: Section.BOTH}).id) == 0.0, "no parking")
 	# Never wider than the right of way, whatever is asked.

@@ -43,6 +43,8 @@ signal transit_finish_requested
 signal transit_hovered(world_position: Vector2)
 ## A click while placing a growth policy (G5).
 signal policy_point_clicked(world_position: Vector2)
+## Picking streets for a district's lane policies: a click picks or drops one.
+signal street_pick_clicked(world_position: Vector2)
 
 const FlowProfile = preload("res://scripts/simulation/flow_profile.gd")
 const StateGeography = preload("res://scripts/simulation/state_geography.gd")
@@ -161,8 +163,11 @@ var transit_hover_travel := Vector2.ZERO
 var transit_ghost_path := PackedVector2Array()
 ## Street policies shown (StreetPolicyOverlay): on while the Transit drawer is open.
 var policy_overlay := false
-## A bike corridor being drawn (TransitTool).
-var policy_draft := PackedVector2Array()
+## Picking streets for a district's lane policies (Main): clicks go to
+## street_pick_clicked, and the streets picked so far are highlighted.
+var street_picking := false
+var street_picks: Array = [] # [PackedVector2Array], km
+var street_pick_color := Color("1f9bb0")
 var policy_items: Array = []
 var policy_items_key: int = 0
 ## The built line being reshaped: the draft stands in for it.
@@ -2478,8 +2483,8 @@ func _draw_transit(pen) -> void:
 						pen.draw_dashed_line(screen[index], screen[index + 1], item.color, ribbon + 2.0, 6.0, true)
 				else:
 					pen.draw_polyline(screen, Color(item.color, 0.8), ribbon + 3.0, true)
-		if policy_draft.size() >= 2:
-			pen.draw_polyline(_screen_polyline(policy_draft), Color(StreetPolicyOverlay.COLORS["bike_lane"], 0.9), ribbon + 4.0, true)
+		for picked in street_picks:
+			pen.draw_polyline(_screen_polyline(picked), Color(street_pick_color, 0.9), ribbon + 5.0, true)
 		for line in region.transit_lines:
 			if int(line.id) != transit_editing_line:
 				_draw_transit_line(pen, line, Color(String(line.color)), ribbon, false)
@@ -3489,6 +3494,12 @@ func _gui_input(event: InputEvent) -> void:
 						transit_finish_requested.emit()
 					else:
 						transit_point_added.emit(_screen_to_world(mouse_button.position))
+					pointer_down = false
+					pointer_double_clicked = false
+					accept_event()
+					return
+				if pointer_down and not pointer_dragged and street_picking:
+					street_pick_clicked.emit(_screen_to_world(mouse_button.position))
 					pointer_down = false
 					pointer_double_clicked = false
 					accept_event()
