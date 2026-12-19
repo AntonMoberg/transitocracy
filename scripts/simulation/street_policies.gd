@@ -510,20 +510,37 @@ static func picked_policies(region, area_id: int) -> Array:
 	return region.street_policies.filter(func(policy: Dictionary) -> bool: return policy.scope.has(CORRIDOR) and int(policy.scope.get("in", -1)) == area_id)
 
 
-## The street of an area nearest `point`, within `reach_km`: {ref, key,
-## points, km}, or {} where none is that near. Its arterials, collectors and
-## local streets, as an area policy would cover them.
-static func road_at(region, area_id: int, point: Vector2, reach_km: float) -> Dictionary:
-	var best: Dictionary = {}
-	var nearest: float = reach_km
+## The streets of an area that can be picked: its arterials, collectors and
+## local streets, as an area policy would cover them. [{ref, key, points, km,
+## bounds}], bounds a Rect2 round the points.
+static func pick_candidates(region, area_id: int) -> Array:
+	var result: Array = []
 	for entry in roads_of(region, {"scope": {AREA: area_id, "classes": [Roads.LOCAL, Roads.COLLECTOR, Roads.ARTERIAL]}}):
 		var facts: Dictionary = road(region, entry.ref)
 		var points: PackedVector2Array = facts.get("points", PackedVector2Array())
+		if points.size() < 2:
+			continue
+		var bounds := Rect2(points[0], Vector2.ZERO)
+		for point in points:
+			bounds = bounds.expand(point)
+		result.append({"ref": entry.ref, "key": entry.key, "points": points, "km": float(facts.km), "bounds": bounds})
+	return result
+
+
+## The candidate (pick_candidates) nearest `point`, within `reach_km`, or {}
+## where none is that near.
+static func road_at(candidates: Array, point: Vector2, reach_km: float) -> Dictionary:
+	var best: Dictionary = {}
+	var nearest: float = reach_km
+	for candidate in candidates:
+		if not (candidate.bounds as Rect2).grow(nearest).has_point(point):
+			continue
+		var points: PackedVector2Array = candidate.points
 		for index in range(1, points.size()):
 			var distance: float = point.distance_to(Geometry2D.get_closest_point_to_segment(point, points[index - 1], points[index]))
 			if distance < nearest:
 				nearest = distance
-				best = {"ref": entry.ref, "key": entry.key, "points": points, "km": float(facts.km)}
+				best = candidate
 	return best
 
 

@@ -117,7 +117,7 @@ static func _markings(additions:Array,f:Dictionary,path:PackedVector2Array,ident
 				red.append(_station_point(path,corner[0]*.001,side*corner[1]*.001))
 			if separator_m>0.0:
 				# Painted on the separator: drawn after it, just above its top.
-				additions.append({"identity":identity+":kerb:red:%s:%d" % [side,end],"kind":"block","layer":"street_details","points":red,"color":NO_PARKING_COLOR,"lift":0.22,"min_ppk":700.0})
+				additions.append({"identity":identity+":kerb:red:%s:%d" % [side,end],"kind":"block","layer":"street_details","points":red,"color":NO_PARKING_COLOR,"lift":SEPARATOR_TOP+.02,"min_ppk":700.0})
 			else:
 				additions.append({"identity":identity+":kerb:red:%s:%d" % [side,end],"kind":"block","layer":"junctions","points":red,"color":NO_PARKING_COLOR,"lift":0.13,"min_ppk":1000.0})
 		if limits[1]-limits[0]<STALL_M: continue
@@ -147,6 +147,11 @@ const STRIP_COLORS:={"bus":Color(.74,.30,.25),"tram":Color(.74,.30,.25),"bike":C
 const SEPARATOR_COLOR:=Color(.88,.87,.84)
 const SEPARATOR_EDGE_COLOR:=Color(.62,.63,.64)
 const SEPARATOR_EDGE_M:=.12
+## How high its top stands over the 3D view's street surface (at .11): a kerb's
+## 13 cm. Its sides go down to the road in this grey.
+const SEPARATOR_TOP:=.24
+const SEPARATOR_BASE:=.11
+const SEPARATOR_SIDE_COLOR:=Color(.55,.56,.57)
 const RAIL_COLOR:=Color(.36,.37,.39)
 ## The narrower side's walk, painted over the paving its wider side needs.
 const FILL_COLOR:=Color(.80,.79,.75)
@@ -223,8 +228,8 @@ static func _separator(additions:Array,path:PackedVector2Array,identity:String,s
 	var near_top:=offset_path(run,side*(inner+SEPARATOR_EDGE_M)*.001)
 	var far_top:=offset_path(run,side*(outer-SEPARATOR_EDGE_M)*.001)
 	for i in range(1,run.size()):
-		additions.append({"identity":"%s:%d"%[identity,i],"kind":"block","layer":"street_details","points":PackedVector2Array([near[i-1],near[i],far[i],far[i-1]]),"color":SEPARATOR_EDGE_COLOR,"lift":0.2,"min_ppk":700.0})
-		additions.append({"identity":"%s:top:%d"%[identity,i],"kind":"block","layer":"street_details","points":PackedVector2Array([near_top[i-1],near_top[i],far_top[i],far_top[i-1]]),"color":SEPARATOR_COLOR,"lift":0.21,"min_ppk":1500.0})
+		additions.append({"identity":"%s:%d"%[identity,i],"kind":"block","layer":"street_details","points":PackedVector2Array([near[i-1],near[i],far[i],far[i-1]]),"color":SEPARATOR_EDGE_COLOR,"lift":SEPARATOR_TOP,"walls":SEPARATOR_BASE,"wall_color":SEPARATOR_SIDE_COLOR,"min_ppk":700.0})
+		additions.append({"identity":"%s:top:%d"%[identity,i],"kind":"block","layer":"street_details","points":PackedVector2Array([near_top[i-1],near_top[i],far_top[i],far_top[i-1]]),"color":SEPARATOR_COLOR,"lift":SEPARATOR_TOP+.01,"min_ppk":1500.0})
 
 
 ## Painted symbols along a stretch's bus and bike lanes on one side, read by

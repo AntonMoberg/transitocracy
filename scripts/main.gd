@@ -132,6 +132,10 @@ var street_policy_box: VBoxContainer
 ## streets picked, as StreetPolicies.road_at gives them.
 var street_pick_area: int = -1
 var street_pick_refs: Array = []
+## The area's streets that can be picked (StreetPolicies.pick_candidates),
+## and the roads and policies they were found for.
+var street_pick_candidates: Array = []
+var street_pick_candidates_key: int = 0
 var road_class_selector: OptionButton
 var road_lanes_spin: SpinBox
 ## The active info view (InfoViews), and whether it switched the road traffic colours on.
@@ -505,6 +509,7 @@ func _build_interface() -> void:
 	map_view.candidate_selected.connect(_on_candidate_selected)
 	map_view.policy_point_clicked.connect(_on_policy_point)
 	map_view.street_pick_clicked.connect(_on_street_pick)
+	map_view.street_pick_hovered.connect(_on_street_pick_hover)
 	map_view.local_street_selected.connect(_on_local_street_selected)
 	map_view.jurisdiction_selected.connect(_on_map_jurisdiction_selected)
 	map_view.road_node_clicked.connect(_on_road_node_clicked)
@@ -3981,7 +3986,7 @@ func stop_street_picking(refresh: bool = true) -> void:
 func _on_street_pick(world: Vector2) -> void:
 	if region == null or street_pick_area < 0:
 		return
-	var found: Dictionary = StreetPolicies.road_at(region, street_pick_area, world, 12.0 * transit_pick_km())
+	var found: Dictionary = StreetPolicies.road_at(_street_pick_candidates(), world, 12.0 * transit_pick_km())
 	if found.is_empty():
 		return
 	var at: int = street_pick_refs.map(func(picked: Dictionary) -> String: return picked.key).find(found.key)
@@ -3991,6 +3996,26 @@ func _on_street_pick(world: Vector2) -> void:
 		street_pick_refs.append(found)
 	_sync_street_picks()
 	_refresh_street_policy_box()
+
+
+## The pointer while picking streets: the street a click would pick or drop,
+## highlighted faintly.
+func _on_street_pick_hover(world: Vector2) -> void:
+	if region == null or street_pick_area < 0:
+		return
+	var found: Dictionary = StreetPolicies.road_at(_street_pick_candidates(), world, 12.0 * transit_pick_km())
+	var points: PackedVector2Array = found.get("points", PackedVector2Array())
+	if points != map_view.street_pick_hover:
+		map_view.street_pick_hover = points
+		map_view.queue_redraw()
+
+
+func _street_pick_candidates() -> Array:
+	var key: int = hash([street_pick_area, region.road_geometry_revision, region.neighborhoods.size(), region.road_links.size()])
+	if key != street_pick_candidates_key:
+		street_pick_candidates_key = key
+		street_pick_candidates = StreetPolicies.pick_candidates(region, street_pick_area)
+	return street_pick_candidates
 
 
 ## Gives the picked streets a lane policy (undone with Undo) and starts a
@@ -4010,6 +4035,10 @@ func _sync_street_picks() -> void:
 	if map_view == null:
 		return
 	map_view.street_picking = street_pick_area >= 0
+	if street_pick_area < 0:
+		map_view.street_pick_hover = PackedVector2Array()
+		street_pick_candidates = []
+		street_pick_candidates_key = 0
 	map_view.street_picks = street_pick_refs.map(func(picked: Dictionary) -> PackedVector2Array: return picked.points)
 	_show_street_policies(street_pick_area >= 0 or (hud != null and hud.section == "Transit"))
 	map_view.queue_redraw()

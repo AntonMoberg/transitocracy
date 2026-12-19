@@ -883,6 +883,9 @@ func _street_feature(street_batch: Batch, feature: Dictionary) -> void:
 					street_batch.triangle(first, Vector3(base.x + corners[index].x, height, base.y + corners[index].y), Vector3(base.x + corners[index + 1].x, height, base.y + corners[index + 1].y), Vector3.UP, feature.get("color", LANE_LINE_COLOR))
 			elif feature.kind == "block":
 				_fan(street_batch, points, float(feature.get("lift", 0.15)), feature.get("color", LANE_LINE_COLOR))
+				if feature.has("walls"):
+					# A raised piece (a separator): its sides down to the road.
+					_walls(street_batch, points, float(feature.walls), float(feature.get("lift", 0.15)), feature.get("wall_color", feature.get("color", LANE_LINE_COLOR)))
 			else:
 				var slot: int = feature.get("slot", -7)
 				if slot == -9:
@@ -1838,7 +1841,7 @@ func _sync_draft() -> void:
 	if map == null:
 		return
 	var hover: Vector2 = map.transit_hover_point
-	var key: int = hash([map.transit_drawing, map.transit_draft_points, map.transit_draft_line.get("length_km", 0.0), map.transit_draft_line.get("segments", []), map.transit_draft_line.get("mode", ""), map.transit_draft_line.get("path_points", PackedVector2Array()).size(), hover, map.transit_selected_stop, map.transit_mode, map.transit_hover_stop, map.transit_hover_travel, map.transit_ghost_path, line_scale_step, top_down, host.region.transit_revision if host != null and host.region != null else 0, map.policy_overlay, map.policy_items_key if map.policy_overlay else 0, map.street_picks])
+	var key: int = hash([map.transit_drawing, map.transit_draft_points, map.transit_draft_line.get("length_km", 0.0), map.transit_draft_line.get("segments", []), map.transit_draft_line.get("mode", ""), map.transit_draft_line.get("path_points", PackedVector2Array()).size(), hover, map.transit_selected_stop, map.transit_mode, map.transit_hover_stop, map.transit_hover_travel, map.transit_ghost_path, line_scale_step, top_down, host.region.transit_revision if host != null and host.region != null else 0, map.policy_overlay, map.policy_items_key if map.policy_overlay else 0, map.street_picks, map.street_pick_hover if map.street_picking else PackedVector2Array()])
 	if map.policy_overlay:
 		key = hash([key, map.street_policy_items().size(), map.policy_items_key])
 	if key == draft_key:
@@ -1846,7 +1849,8 @@ func _sync_draft() -> void:
 	draft_key = key
 	var node := Node3D.new()
 	node.name = "Draft"
-	if map.policy_overlay or not map.street_picks.is_empty():
+	var pick_hover: PackedVector2Array = map.street_pick_hover if map.street_picking else PackedVector2Array()
+	if map.policy_overlay or not map.street_picks.is_empty() or pick_hover.size() >= 2:
 		# Street policies: treated roads tinted, gaps dashed; streets picked
 		# for a district's lane policies highlighted over them.
 		var policies := Batch.new()
@@ -1856,6 +1860,9 @@ func _sync_draft() -> void:
 				_dashes(policies, item.points, width_m, 1.2, item.color, width_m * 3.0)
 			else:
 				_ribbon(policies, item.points, width_m, 1.1, Color(item.color, 0.85))
+		if pick_hover.size() >= 2:
+			# Paler than a picked street (these meshes are opaque).
+			_ribbon(policies, pick_hover, width_m * 2.2, 1.25, Color(map.street_pick_color).lerp(Color.WHITE, 0.6))
 		for picked in map.street_picks:
 			_ribbon(policies, picked, width_m * 1.8, 1.3, map.street_pick_color)
 		_add_mesh(node, policies, "transit")
@@ -2083,6 +2090,28 @@ func _flat_polygon(batch: Batch, polygon: PackedVector2Array, height: float, col
 
 
 ## A convex outline (junction pads, curb patches, crosswalk stripes) as a fan.
+## Upright sides round a convex polygon, from `base` to `top`, each facing
+## out from its middle.
+func _walls(batch: Batch, polygon: PackedVector2Array, base: float, top: float, color: Color) -> void:
+	if polygon.size() < 3 or top <= base:
+		return
+	var corners: Array = []
+	var centre := Vector2.ZERO
+	for point in polygon:
+		corners.append(_to_metres(point))
+		centre += corners[-1]
+	centre /= float(corners.size())
+	for index in range(corners.size()):
+		var a: Vector2 = corners[index]
+		var b: Vector2 = corners[(index + 1) % corners.size()]
+		if a.distance_to(b) < 0.01:
+			continue
+		var out: Vector2 = (b - a).orthogonal().normalized()
+		if out.dot((a + b) * 0.5 - centre) < 0.0:
+			out = -out
+		batch.quad(Vector3(a.x, base, a.y), Vector3(b.x, base, b.y), Vector3(b.x, top, b.y), Vector3(a.x, top, a.y), Vector3(out.x, 0.0, out.y), color)
+
+
 func _fan(batch: Batch, polygon: PackedVector2Array, height: float, color: Color) -> void:
 	if polygon.size() < 3:
 		return
