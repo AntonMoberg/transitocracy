@@ -23,6 +23,11 @@ static func build(seed_value: int, state_tax_rate: float, progress=null) -> Dict
 	if not region.generation_errors.is_empty():
 		return {"region":region,"flow":null,"traffic_state":null,"clock":CalendarClock.new(),"errors":PackedStringArray(region.generation_errors)}
 	if progress!=null: progress.report("Preparing land and buildings",region)
+	# Every district's lots front its streets as they finally stand: roads
+	# and neighbouring districts laid after it was attached included.
+	for neighborhood in region.neighborhoods:
+		if neighborhood.street_layout != null:
+			preload("res://scripts/simulation/street_network.gd").mark_fronts(region, neighborhood.street_layout)
 	measured_start=Time.get_ticks_usec()
 	RoadLand.initialize(region)
 	if progress!=null: progress.measure("Land reservations",measured_start)

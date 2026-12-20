@@ -195,8 +195,10 @@ static func ghost_leg(region, mode: String, from_point: Vector2, to_point: Vecto
 	return rounded_path(piece.points, mode)
 
 
-static func _street_kind(_mode: String) -> String:
-	return Streets.ALL # buses and trams alike run on any street
+## Buses and trams alike run on any street, and on busways or tramways of
+## their own mode only.
+static func _street_kind(mode: String) -> String:
+	return mode if mode in [BUS, TRAM] else Streets.ALL
 
 
 ## Where a stop placed at this point would go: {point, city_id} or {}.
@@ -403,7 +405,7 @@ static func _kerb_lane_roads(region) -> Array:
 	var result: Array = []
 	for link in region.road_links:
 		if link.points.size() >= 2 and tram_kerb_lane(String(link.road_class), int(link.lanes_per_direction)):
-			result.append([link.points, int(link.lanes_per_direction)])
+			result.append([link.points, int(link.lanes_per_direction), Section.lane_m(String(link.road_class))])
 	return result
 
 
@@ -450,7 +452,7 @@ static func tram_spread(region, points: PackedVector2Array) -> PackedFloat32Arra
 					found = true
 					break
 			if found:
-				result[index] = (TRAM_TRACK_KM + Section.LANE_M * 0.001 * float(int(road[1]) - 1)) / TRAM_TRACK_KM
+				result[index] = (TRAM_TRACK_KM + float(road[2]) * 0.001 * float(int(road[1]) - 1)) / TRAM_TRACK_KM
 				break
 	return result
 
@@ -823,6 +825,9 @@ static func settle_day(region, line_riders: Dictionary) -> void:
 		var area = region.jurisdictions[region.city_jurisdiction_ids[line.city_id]]
 		area.daily_transit_revenue += float(line_riders.get(int(line.id), 0.0)) * float(line.fare)
 		area.daily_transit_expense += daily_operating_cost(line, region)
+	# Street policies' upkeep (bus, tram and bike lanes) is the city's.
+	for city_area_id in region.city_jurisdiction_ids:
+		region.jurisdictions[city_area_id].daily_transit_expense += load("res://scripts/simulation/street_policies.gd").daily_upkeep(region, city_area_id)
 
 
 ## Per-neighborhood access to each line, cached on the region until lines change.

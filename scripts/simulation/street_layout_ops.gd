@@ -57,9 +57,18 @@ static func _append_edge(layout, first: int, last: int, road_class: String, phas
 	layout.phases.append(phase)
 	var length: float = layout.nodes[first].distance_to(layout.nodes[last])
 	layout.lengths.append(length)
-	if road_class != Roads.ARTERIAL:
-		layout.phase_costs[phase - 1] += roundi(length * Roads.construction_cost(road_class))
-		layout.phase_upkeep[phase - 1] += length * Roads.upkeep(road_class)
+	layout.phase_costs[phase - 1] += edge_cost(road_class, length)
+	layout.phase_upkeep[phase - 1] += edge_upkeep(road_class, length)
+
+
+## Building a district street of a class: a lane each way, an arterial its
+## usual lanes (RoadLinkData.default_lanes).
+static func edge_cost(road_class: String, length: float) -> int:
+	return roundi(length * Roads.default_lanes(road_class) * Roads.construction_cost(road_class))
+
+
+static func edge_upkeep(road_class: String, length: float) -> float:
+	return length * Roads.default_lanes(road_class) * Roads.upkeep(road_class)
 
 
 static func _append_block_polygon(layout, polygon: PackedVector2Array, nodes: PackedInt32Array, phase: int, seed_value: int, park: bool, fringe: bool) -> void:
@@ -71,10 +80,18 @@ static func _append_block_polygon(layout, polygon: PackedVector2Array, nodes: Pa
 # dead ends in the street graph rather than merely bowing a rectangular grid.
 
 
+## The district's through streets as runs between junctions: its collectors
+## and any arterial painted on it (StreetLines), each built as region roads
+## the district manages (StreetNetwork.open_phase).
 static func _build_core_paths(layout, boundary_corners: PackedInt32Array = PackedInt32Array()) -> void:
+	for road_class in [Roads.COLLECTOR, Roads.ARTERIAL]:
+		_build_class_paths(layout, road_class, boundary_corners)
+
+
+static func _build_class_paths(layout, road_class: String, boundary_corners: PackedInt32Array) -> void:
 	var neighbors: Dictionary = {}
 	for edge_id in range(layout.edges.size()):
-		if layout.closed_edges.has(edge_id) or layout.classes[edge_id] != Roads.COLLECTOR:
+		if layout.closed_edges.has(edge_id) or layout.classes[edge_id] != road_class:
 			continue
 		var edge: Vector2 = layout.edges[edge_id]
 		for node_id in [int(edge.x), int(edge.y)]:
@@ -111,4 +128,7 @@ static func _build_core_paths(layout, boundary_corners: PackedInt32Array = Packe
 				if neighbors[cursor].size() != 2 or layout.arterial_nodes.has(cursor) or boundary_corners.has(cursor) or phase_boundary:
 					break
 				edge_id = neighbors[cursor][0] if neighbors[cursor][1] == edge_id else neighbors[cursor][1]
-			layout.core_paths.append({"from": node_id, "to": cursor, "points": points, "edges": edges, "phase": stage})
+			var path: Dictionary = {"from": node_id, "to": cursor, "points": points, "edges": edges, "phase": stage}
+			if road_class != Roads.COLLECTOR:
+				path["road_class"] = road_class
+			layout.core_paths.append(path)

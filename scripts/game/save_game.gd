@@ -19,7 +19,9 @@ const WorldField = preload("res://scripts/world/world_field.gd")
 const WorldTerrain = preload("res://scripts/world/world_terrain.gd")
 const CalendarClock = preload("res://scripts/simulation/calendar_clock.gd")
 
-const FORMAT := 1
+## 2: streets on their current rights of way (local 20 m, collector 22 m);
+## worlds saved before cannot be read.
+const FORMAT := 2
 const DEFAULT_PATH := "user://saves/world.save"
 ## Region properties that are caches, rebuilt on demand.
 const SKIPPED := ["street_spatial_cache", "road_corridor_cache", "neighborhood_spatial_cache", "development_area_cache"]

@@ -43,10 +43,14 @@ signal transit_finish_requested
 signal transit_hovered(world_position: Vector2)
 ## A click while placing a growth policy (G5).
 signal policy_point_clicked(world_position: Vector2)
+## Picking streets for a district's lane policies: a click picks or drops one.
+signal street_pick_clicked(world_position: Vector2)
+signal street_pick_hovered(world_position: Vector2)
 
 const FlowProfile = preload("res://scripts/simulation/flow_profile.gd")
 const StateGeography = preload("res://scripts/simulation/state_geography.gd")
 const TransitNetwork = preload("res://scripts/simulation/transit_network.gd")
+const StreetPolicyOverlay = preload("res://scripts/ui/street_policy_overlay.gd")
 const JurisdictionData = preload("res://scripts/simulation/jurisdiction_data.gd")
 const ChunkRenderer = preload("res://scripts/ui/map_chunk_renderer.gd")
 const TerrainLayer = preload("res://scripts/ui/map_terrain_layer.gd")
@@ -158,6 +162,19 @@ var transit_draft_stop_ids: Array = []
 var transit_hover_travel := Vector2.ZERO
 ## Drawing a line: the way it would take from its last stop to the pointer (km).
 var transit_ghost_path := PackedVector2Array()
+## Street policies shown (StreetPolicyOverlay): on while the Transit drawer is open.
+var policy_overlay := false
+## Picking streets for a district's lane policies (Main): clicks go to
+## street_pick_clicked, and the streets picked so far are highlighted.
+var street_picking := false
+var street_picks: Array = [] # [PackedVector2Array], km
+## The street under the pointer while picking, highlighted faintly.
+var street_pick_hover := PackedVector2Array()
+## Streets highlighted apart from picking: a listed policy's under the pointer.
+var street_focus: Array = [] # [PackedVector2Array], km
+var street_pick_color := Color("1f9bb0")
+var policy_items: Array = []
+var policy_items_key: int = 0
 ## The built line being reshaped: the draft stands in for it.
 var transit_editing_line := -1
 const TRANSIT_ARROW_SPACING = 70.0
@@ -704,7 +721,7 @@ func _controlling_junctions() -> bool:
 
 
 func _drawing_roads() -> bool:
-	return map_mode == "Roads" and road_tool in ["Collector", "Arterial", "Highway"] and road_draw != null
+	return map_mode == "Roads" and road_tool in ["Road", "Highway"] and road_draw != null
 
 
 func set_road_preview(_start_node: int, _waypoints: PackedVector2Array, preview: Dictionary, _start_position: Vector2 = Vector2.INF) -> void:
@@ -1633,7 +1650,7 @@ func _pixels_per_meter() -> float:
 
 
 func _road_lane_spacing(road_class: String) -> float:
-	var lane_meters: float = 3.6 if road_class == "Highway" else 3.25
+	var lane_meters: float = preload("res://scripts/simulation/street_cross_section.gd").lane_m(road_class)
 	if road_class in ["Collector", "Rural"] and _pixels_per_meter() >= 0.025:
 		return maxf(0.9, lane_meters * _pixels_per_meter())
 	return maxf(clampf(2.7 * sqrt(view_zoom), 2.3, 4.2), lane_meters * _pixels_per_meter())
@@ -1718,7 +1735,7 @@ func _road_load_ratio(link_index: int, link) -> Vector3:
 	var sample: Vector4 = _road_sample(link_index, link)
 	if not is_finite(sample.x):
 		return Vector3.ZERO
-	var capacity: float = RoadGraph.capacity_per_lane(link.road_class) * link.lanes_per_direction
+	var capacity: float = RoadGraph.link_capacity(link)
 	return Vector3(maxf(sample.x / capacity, sample.z / (capacity * 0.5)), maxf(sample.y / capacity, sample.w / (capacity * 0.5)), 1.0)
 
 
@@ -1756,7 +1773,7 @@ func _has_live_road_sample(link_index: int, link) -> bool:
 
 
 func _live_road_time(link_index: int, link, queue: Vector2) -> Vector2:
-	var capacity: float = RoadGraph.capacity_per_lane(link.road_class) * link.lanes_per_direction
+	var capacity: float = RoadGraph.link_capacity(link)
 	var free_minutes: float = live_traffic_state.free_link_costs[link_index].x
 	return Vector2(free_minutes + 60.0 * queue.x / capacity, free_minutes + 60.0 * queue.y / capacity)
 
@@ -2463,6 +2480,20 @@ func _draw_transit(pen) -> void:
 	var ribbon: float = clampf(1.5 + zoom * 0.35, 2.0, 6.0)
 	# With the world hidden the 3D view draws lines, stops and the draft line.
 	if not world_hidden:
+		if policy_overlay:
+			for item in street_policy_items():
+				var screen: PackedVector2Array = _screen_polyline(item.points)
+				if item.gap:
+					for index in range(screen.size() - 1):
+						pen.draw_dashed_line(screen[index], screen[index + 1], item.color, ribbon + 2.0, 6.0, true)
+				else:
+					pen.draw_polyline(screen, Color(item.color, 0.8), ribbon + 3.0, true)
+		for focused in street_focus:
+			pen.draw_polyline(_screen_polyline(focused), Color(street_pick_color, 0.45), ribbon + 7.0, true)
+		if street_picking and street_pick_hover.size() >= 2:
+			pen.draw_polyline(_screen_polyline(street_pick_hover), Color(street_pick_color, 0.4), ribbon + 7.0, true)
+		for picked in street_picks:
+			pen.draw_polyline(_screen_polyline(picked), Color(street_pick_color, 0.9), ribbon + 5.0, true)
 		for line in region.transit_lines:
 			if int(line.id) != transit_editing_line:
 				_draw_transit_line(pen, line, Color(String(line.color)), ribbon, false)
@@ -3476,6 +3507,12 @@ func _gui_input(event: InputEvent) -> void:
 					pointer_double_clicked = false
 					accept_event()
 					return
+				if pointer_down and not pointer_dragged and street_picking:
+					street_pick_clicked.emit(_screen_to_world(mouse_button.position))
+					pointer_down = false
+					pointer_double_clicked = false
+					accept_event()
+					return
 				if pointer_down and not pointer_dragged and _controlling_junctions():
 					junction_clicked.emit(_screen_to_world(mouse_button.position))
 					pointer_down = false
@@ -3577,6 +3614,8 @@ func _gui_input(event: InputEvent) -> void:
 			return
 		if transit_drawing:
 			transit_hovered.emit(_screen_to_world(motion.position))
+		if street_picking:
+			street_pick_hovered.emit(_screen_to_world(motion.position))
 		if _controlling_junctions():
 			junction_hovered.emit(_screen_to_world(motion.position))
 		_sync_view()
@@ -4093,7 +4132,7 @@ func set_district_placing(template_id:String) -> void:
 
 ## Left click places, right click turns; dragging with the middle button pans.
 func _district_input(event:InputEvent) -> bool:
-	if map_mode!="Zoning" or district_placing.is_empty(): return false
+	if map_mode!="Zoning" or (district_placing.is_empty() and not district_ghost.get("staged",false)): return false
 	if district_ghost.get("staged",false):
 		# A staged district stays put: clicks pick its blocks.
 		if event is InputEventMouseButton and not event.pressed and event.button_index==MOUSE_BUTTON_LEFT and pointer_down and not pointer_dragged:
@@ -4128,6 +4167,20 @@ func _draw_staged_district(pen,outline:PackedVector2Array) -> void:
 		pen.draw_colored_polygon(polygon,color)
 		polygon.append(polygon[0])
 		pen.draw_polyline(polygon,Color(color.darkened(.3),.9),1.0,true)
+	# Streets by class (line weight), picked grid lines highlighted.
+	for line in district_ghost.get("lines", []):
+		var weight: float = {"Arterial": 6.0, "Collector": 3.5}.get(line["class"], 1.5)
+		var screen := _screen_polyline(line.points)
+		if line.selected:
+			pen.draw_polyline(screen, Color("ffd65c"), weight + 4.0, true)
+		pen.draw_polyline(screen, Color("f4f1e8") if line["class"] != "Arterial" else Color("fbe3a4"), weight, true)
+	# Blocks a redesign demolishes and rebuilds.
+	for polygon in district_ghost.get("lost", []):
+		var lost_outline := _screen_polyline(polygon)
+		if lost_outline.size() >= 3:
+			pen.draw_colored_polygon(lost_outline, Color(0.85, 0.2, 0.15, 0.35))
+			lost_outline.append(lost_outline[0])
+			pen.draw_polyline(lost_outline, Color("d9452b"), 2.0, true)
 	# Selected blocks last, so their outlines sit on top of their neighbours'.
 	for tile in district_ghost.tiles:
 		if not tile.selected: continue
@@ -4158,7 +4211,7 @@ func _draw_districts_under_construction(pen) -> void:
 		_draw_dashed_polyline(pen,outline,Color("2f8f68",.9),2.0)
 
 func _draw_district_ghost(pen) -> void:
-	if district_placing.is_empty() or district_ghost.is_empty(): return
+	if district_ghost.is_empty() or (district_placing.is_empty() and not district_ghost.get("staged",false)): return
 	var ok:bool=district_ghost.get("ok",false)
 	var outline:=_screen_polyline(district_ghost.polygon)
 	var tint:Color=Color("6fb7d6",.28)
@@ -4180,3 +4233,26 @@ func _draw_district_ghost(pen) -> void:
 			pen.draw_polyline(_screen_polyline(street),Color("f4f1e8",.85),1.5,true)
 		shape.append(shape[0])
 		pen.draw_polyline(shape,Color("a33a2c"),2.5,true)
+
+
+## Street policies' marks, worked out again when policies or roads change.
+func street_policy_items() -> Array:
+	if region == null:
+		return []
+	var key: int = hash([region.road_geometry_revision, region.street_policies.size(), region.street_policy_coverage.hash()])
+	if key != policy_items_key:
+		policy_items_key = key
+		policy_items = StreetPolicyOverlay.items(region)
+	return policy_items
+
+
+func set_policy_overlay(on: bool) -> void:
+	policy_overlay = on
+	tooltip_text = " " if on else "" # _get_tooltip names what is under the pointer
+	queue_redraw()
+
+
+func _get_tooltip(at_position: Vector2) -> String:
+	if not policy_overlay or region == null:
+		return ""
+	return StreetPolicyOverlay.text_at(street_policy_items(), _screen_to_world(at_position), 8.0 / maxf(1.0, _map_scale() * zoom))

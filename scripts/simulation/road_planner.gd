@@ -10,6 +10,7 @@ const RoadTerrain = preload("res://scripts/simulation/road_terrain.gd")
 const StreetSpatial = preload("res://scripts/simulation/street_spatial_index.gd")
 const Topology = preload("res://scripts/simulation/road_topology.gd")
 const BuildPlan = preload("res://scripts/simulation/road_build_plan.gd")
+const Section = preload("res://scripts/simulation/street_cross_section.gd")
 
 const INTERCHANGE_COST = 10000000
 const INTERCHANGE_UPKEEP = 1000.0
@@ -19,15 +20,15 @@ const DEMOLISH = "Demolish"
 static var surface_phase_us: Dictionary = {}
 
 
-static func link_preview(region, from_id: int, to_id: int, road_class: String, waypoints: PackedVector2Array, day_key: int, draw_mode: String = RoadRouteBuilder.AUTO, end_position: Vector2 = Vector2.ZERO, crossing_choices: Dictionary = {}, start_position: Vector2 = Vector2.INF) -> Dictionary:
-	return BuildPlan.preview(region,{"from":from_id,"to":to_id,"road_class":road_class,"waypoints":waypoints,"day_key":day_key,"draw_mode":draw_mode,"end_position":end_position,"crossing_choices":crossing_choices,"start_position":start_position},Callable(get_script_static(),"_single_preview"),Callable(get_script_static(),"_crossings_for_route"))
+static func link_preview(region, from_id: int, to_id: int, road_class: String, waypoints: PackedVector2Array, day_key: int, draw_mode: String = RoadRouteBuilder.AUTO, end_position: Vector2 = Vector2.ZERO, crossing_choices: Dictionary = {}, start_position: Vector2 = Vector2.INF, lanes: int = 0) -> Dictionary:
+	return BuildPlan.preview(region,{"from":from_id,"to":to_id,"road_class":road_class,"waypoints":waypoints,"day_key":day_key,"draw_mode":draw_mode,"end_position":end_position,"crossing_choices":crossing_choices,"start_position":start_position,"lanes":lanes},Callable(get_script_static(),"_single_preview"),Callable(get_script_static(),"_crossings_for_route"))
 
 
 static func get_script_static():
 	return load("res://scripts/simulation/road_planner.gd")
 
 
-static func _single_preview(region, from_id: int, to_id: int, road_class: String, waypoints: PackedVector2Array, day_key: int, draw_mode: String = RoadRouteBuilder.AUTO, end_position: Vector2 = Vector2.ZERO, crossing_choices: Dictionary = {}) -> Dictionary:
+static func _single_preview(region, from_id: int, to_id: int, road_class: String, waypoints: PackedVector2Array, day_key: int, draw_mode: String = RoadRouteBuilder.AUTO, end_position: Vector2 = Vector2.ZERO, crossing_choices: Dictionary = {}, lanes: int = 0) -> Dictionary:
 	if from_id < 0 or from_id >= region.road_nodes.size() or to_id < -1 or to_id >= region.road_nodes.size() or from_id == to_id or (to_id < 0 and (road_class == RoadLinkData.HIGHWAY or draw_mode == RoadRouteBuilder.AUTO)):
 		return {"ok": false, "reason": "Choose two different road nodes."}
 	if road_class not in [RoadLinkData.COLLECTOR, RoadLinkData.ARTERIAL, RoadLinkData.HIGHWAY]:
@@ -68,7 +69,7 @@ static func _single_preview(region, from_id: int, to_id: int, road_class: String
 	var length := _length(points)
 	if length < 0.1:
 		return {"ok": false, "reason": "Road is too short."}
-	var lanes := RoadLinkData.default_lanes(road_class)
+	lanes = clampi(lanes, 1, Section.max_lanes(road_class)) if lanes > 0 else RoadLinkData.default_lanes(road_class)
 	var terrain_impact: Dictionary = RoadTerrain.preview(region, points, road_class)
 	if not terrain_impact["ok"]:
 		return terrain_impact
@@ -82,26 +83,6 @@ static func _single_preview(region, from_id: int, to_id: int, road_class: String
 	var base_days := maxi(45, ceili(20.0 + 4.0 * length)) if road_class == RoadLinkData.HIGHWAY else maxi(14, ceili(7.0 + 2.0 * length))
 	var days := _construction_days(base_days)
 	return {"ok": true, "kind": RoadProjectData.NEW_LINK, "from": from_id, "to": to_id, "end_position": end_position, "draw_mode": draw_mode, "road_class": road_class, "lanes": lanes, "waypoints": waypoints.duplicate(), "points": points, "length_km": length, "construction_cost": construction_cost, "structure_cost": structure_cost, "terrain_impact": terrain_impact, "land_impact": land_impact, "crossings": crossings, "cost": cost, "days": days, "open_day_key": day_key + days, "owner_id": region.road_owner_for_points(points, road_class)}
-
-
-static func widen_preview(region, link_id: int, day_key: int) -> Dictionary:
-	if BuildPlan.reserved(region,link_id): return {"ok":false,"reason":"Finish construction on the shared road before widening it."}
-	var index: int = RoadGraph.link_index(region, link_id)
-	if index < 0:
-		return {"ok": false, "reason": "Select an open road."}
-	var link = region.road_links[index]
-	if link.managed_neighborhood_id >= 0:
-		return {"ok": false, "reason": "This street is managed by its neighborhood development plan."}
-	var maximum: int = preload("res://scripts/simulation/street_cross_section.gd").max_lanes(link.road_class)
-	if link.lanes_per_direction >= maximum:
-		return {"ok": false, "reason": "This road is already at its lane limit."}
-	for project in region.road_projects:
-		if project.target_link_id == link_id and (project.kind == RoadProjectData.WIDEN or project.kind == RoadProjectData.INTERCHANGE_EXIT):
-			return {"ok": false, "reason": "A project is already under construction on this road."}
-	var cost := roundi(link.length_km * RoadLinkData.construction_cost(link.road_class))
-	var full_days := maxi(45, ceili(20.0 + 4.0 * link.length_km)) if link.road_class == RoadLinkData.HIGHWAY else maxi(14, ceili(7.0 + 2.0 * link.length_km))
-	var days := _construction_days(maxi(7, ceili(float(full_days) * 0.5)))
-	return {"ok": true, "kind": RoadProjectData.WIDEN, "target_link_id": link_id, "cost": cost, "days": days, "open_day_key": day_key + days, "lanes": link.lanes_per_direction + 1, "owner_id": link.owner_jurisdiction_id}
 
 
 static func demolish_preview(region, link_id: int) -> Dictionary:
@@ -188,8 +169,6 @@ static func commit(region, preview: Dictionary, day_key: int) -> Dictionary:
 				var choices: Dictionary = {}
 				for crossing in preview.get("crossings", []): choices[crossing["key"]] = crossing["above"]
 				preview = link_preview(region, preview["from"], preview["to"], preview["road_class"], preview.get("waypoints", PackedVector2Array()), day_key, preview.get("draw_mode", RoadRouteBuilder.AUTO), preview.get("end_position", Vector2.ZERO), choices)
-		RoadProjectData.WIDEN:
-			preview = widen_preview(region, preview["target_link_id"], day_key)
 		RoadProjectData.INTERCHANGE_NODE:
 			preview = interchange_preview(region, preview["target_node_id"], -1, Vector2.ZERO, day_key)
 		RoadProjectData.INTERCHANGE_EXIT:
@@ -237,7 +216,7 @@ static func commit(region, preview: Dictionary, day_key: int) -> Dictionary:
 			project.terrain_spans.assign(preview["terrain_impact"]["spans"].duplicate(true))
 			project.terrain_surface_paths.assign(preview["terrain_impact"]["surface_paths"].duplicate(true))
 			project.redevelopment_impact.assign(preview["land_impact"]["neighborhoods"].duplicate(true))
-		RoadProjectData.WIDEN, RoadProjectData.INTERCHANGE_EXIT:
+		RoadProjectData.INTERCHANGE_EXIT:
 			project.target_link_id = preview["target_link_id"]
 			if project.kind == RoadProjectData.INTERCHANGE_EXIT:
 				project.position_km = preview["position_km"]
@@ -513,6 +492,8 @@ static func _split_link(region, link_id: int, new_node_id: int, point: Vector2) 
 	old_link.recalculate_length()
 	old_link.junctions = _rebased_junctions(region, first_junctions, first)
 	_append_link(region, new_node_id, old_to, old_link.road_class, old_link.lanes_per_direction, second, old_link.owner_jurisdiction_id)
+	region.road_links[-1].section = old_link.section
+	region.road_links[-1].treatments = old_link.treatments.duplicate(true)
 	region.road_links[-1].crossings = moved_crossings
 	region.road_links[-1].elevation_profile_m = RoadTerrain.slice_profile(original_points, original_profile, second)
 	region.road_links[-1].terrain_spans = RoadTerrain.clip_spans(original_spans, second, region.road_links[-1].elevation_profile_m) if not original_profile.is_empty() else RoadTerrain.spans(region, second, old_link.road_class)

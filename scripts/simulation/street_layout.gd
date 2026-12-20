@@ -17,6 +17,9 @@ var nodes: PackedVector2Array = PackedVector2Array()
 var edges: PackedVector2Array = PackedVector2Array()
 var edge_paths: Dictionary = {}
 var classes: PackedStringArray = PackedStringArray()
+## Treatments of edges by edge id, {kind: side} (StreetCrossSection.derive);
+## set by StreetPolicies.resolve.
+var treatments: Dictionary = {}
 var phases: PackedInt32Array = PackedInt32Array()
 var lengths: PackedFloat32Array = PackedFloat32Array()
 var core_paths: Array = []

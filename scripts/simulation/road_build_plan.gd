@@ -6,6 +6,8 @@ const Roads=preload("res://scripts/simulation/road_link_data.gd")
 const Nodes=preload("res://scripts/simulation/road_node_data.gd")
 const Land=preload("res://scripts/simulation/road_land.gd")
 const Terrain=preload("res://scripts/simulation/road_terrain.gd")
+const Section=preload("res://scripts/simulation/street_cross_section.gd")
+## (loaded, not preloaded: the planner preloads this script)
 
 static func fingerprint(link) -> int:
 	return hash([link.points,link.from_node_id,link.to_node_id,link.road_class,link.lanes_per_direction,link.owner_jurisdiction_id])
@@ -86,7 +88,7 @@ static func preview(source,request:Dictionary,single:Callable,crossings_for_rout
 		for id in [from,to]:
 			if Topology.node_approaches(region,id).is_empty(): return {"ok":false,"reason":"Highways need a road connection at both ends."}
 			region.road_nodes[id].is_interchange=true
-	var raw:Dictionary=single.call(region,from,to,road_class,request.waypoints,request.day_key,request.draw_mode,last.point,request.crossing_choices)
+	var raw:Dictionary=single.call(region,from,to,road_class,request.waypoints,request.day_key,request.draw_mode,last.point,request.crossing_choices,int(request.get("lanes",0)))
 	if not raw.get("ok",false): return raw
 	var proposed=Roads.new()
 	proposed.id=region.next_road_link_id
@@ -151,7 +153,8 @@ static func preview(source,request:Dictionary,single:Callable,crossings_for_rout
 			if path.size()<2: continue
 			var terrain:Dictionary=raw.terrain_impact if old==null and path==raw.points else Terrain.preview(source,path,link.road_class)
 			if not terrain.ok: return terrain
-			var land:Dictionary=raw.land_impact if old==null and path==raw.points else Land.preview(source,path,link.road_class,terrain.surface_paths)
+			var land_class:String=link.road_class
+			var land:Dictionary=raw.land_impact if old==null and path==raw.points else Land.preview(source,path,land_class,terrain.surface_paths)
 			var crosses:Array=crossings_for_route.call(region,path,link.road_class,request.crossing_choices,link.id)
 			var km:float=Topology.length(path)
 			raw.owner_id=source.lowest_common_jurisdiction(raw.owner_id,source.road_owner_for_points(path,link.road_class))
@@ -162,7 +165,7 @@ static func preview(source,request:Dictionary,single:Callable,crossings_for_rout
 			construction_cost+=construction
 			structure_cost+=structures
 			build_km+=km
-			work.append({"points":path,"road_class":link.road_class,"terrain":terrain,"land":land,"crossings":crosses})
+			work.append({"points":path,"road_class":land_class,"terrain":terrain,"land":land,"crossings":crosses})
 			surface_paths.append_array(terrain.surface_paths)
 			for name in ["cost","bridge_km","tunnel_km","earthwork_km"]: terrain_summary[name]+=terrain.get(name,0)
 			terrain_summary.max_grade=maxf(terrain_summary.max_grade,terrain.get("max_grade",0.0))

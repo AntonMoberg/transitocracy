@@ -398,15 +398,15 @@ static func _prune_redundant_edges(region, layout) -> void:
 	var kept_phases := PackedInt32Array()
 	var kept_lengths := PackedFloat32Array()
 	var kept_paths: Dictionary = {}
+	var kept_treatments: Dictionary = {}
 	for index in range(layout.edges.size()):
 		var edge: Vector2 = layout.edges[index]
 		var first: Vector2 = layout.nodes[int(edge.x)]
 		var last: Vector2 = layout.nodes[int(edge.y)]
 		var redundant_local: bool = layout.classes[index] == Roads.LOCAL and StreetLayoutOps._near_field_arterial(first, last, full_context, StreetLayoutOps.ARTERIAL_SERVED_KM)
 		if _on_shared_city_border(region, layout.city_id, first, last, neighbors) or redundant_local:
-			if layout.classes[index] != Roads.ARTERIAL:
-				layout.phase_costs[layout.phases[index] - 1] -= roundi(layout.lengths[index] * Roads.construction_cost(layout.classes[index]))
-				layout.phase_upkeep[layout.phases[index] - 1] -= layout.lengths[index] * Roads.upkeep(layout.classes[index])
+			layout.phase_costs[layout.phases[index] - 1] -= StreetLayoutOps.edge_cost(layout.classes[index], layout.lengths[index])
+			layout.phase_upkeep[layout.phases[index] - 1] -= StreetLayoutOps.edge_upkeep(layout.classes[index], layout.lengths[index])
 			continue
 		var new_index: int = kept_edges.size()
 		kept_edges.append(edge)
@@ -415,6 +415,9 @@ static func _prune_redundant_edges(region, layout) -> void:
 		kept_lengths.append(layout.lengths[index])
 		if layout.edge_paths.has(index):
 			kept_paths[new_index] = layout.edge_paths[index]
+		if layout.treatments.has(index):
+			kept_treatments[new_index] = layout.treatments[index]
+	layout.treatments = kept_treatments
 	layout.edges = kept_edges
 	layout.classes = kept_classes
 	layout.phases = kept_phases

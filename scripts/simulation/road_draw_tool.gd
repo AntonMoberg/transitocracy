@@ -7,6 +7,7 @@ extends RefCounted
 ## queued (RoadRebuild "road_segments").
 
 const Roads = preload("res://scripts/simulation/road_link_data.gd")
+const Section = preload("res://scripts/simulation/street_cross_section.gd")
 const Builder = preload("res://scripts/simulation/road_route_builder.gd")
 const Topology = preload("res://scripts/simulation/road_topology.gd")
 const Areas = preload("res://scripts/simulation/development_areas.gd")
@@ -29,6 +30,9 @@ const TOWN_CELL_KM := 0.04
 const TOWN_ANGLE_SLACK := 0.035 # ~2°: a road joined at its end may be this far off
 
 var road_class: String = Roads.ARTERIAL
+## Car lanes each way of the roads drawn; 0 for the class's usual
+## (RoadLinkData.default_lanes).
+var lanes: int = 0
 var mode: String = STRAIGHT
 var snapping := true
 var active := false # a start point is placed
@@ -249,9 +253,8 @@ func hover(region, world: Vector2, tolerance_km: float) -> Dictionary:
 		return ghost
 	ghost.points = points
 	var length: float = _length(points)
-	var lanes: int = Roads.default_lanes(road_class)
 	ghost["length_km"] = length
-	ghost["estimate"] = roundi(length * lanes * Roads.construction_cost(road_class))
+	ghost["estimate"] = roundi(length * drawn_lanes() * Roads.construction_cost(road_class))
 	ghost["end_node"] = end_node
 	if length < MIN_LENGTH_KM:
 		ghost.reason = "Too short."
@@ -356,7 +359,7 @@ func click(region, world: Vector2, tolerance_km: float) -> Dictionary:
 		return {"kind": "error", "reason": ghost.reason}
 	var points: PackedVector2Array = ghost.points
 	var segment: Dictionary = {"start": start, "end": target.position, "guides": PackedVector2Array([guide]) if mode == CURVED else PackedVector2Array(),
-		"mode": mode, "road_class": road_class, "points": points, "estimate": int(ghost.estimate)}
+		"mode": mode, "road_class": road_class, "lanes": drawn_lanes(), "points": points, "estimate": int(ghost.estimate)}
 	pending.append(segment)
 	start_direction = (points[-1] - points[-2]).normalized()
 	if road_class == Roads.HIGHWAY:
@@ -451,3 +454,8 @@ static func _short_money(value: int) -> String:
 	if value >= 1000:
 		return "%dk" % roundi(value / 1000.0)
 	return str(value)
+
+
+## Car lanes each way the roads drawn get.
+func drawn_lanes() -> int:
+	return clampi(lanes, 1, Section.max_lanes(road_class)) if lanes > 0 else Roads.default_lanes(road_class)

@@ -65,11 +65,10 @@ func _build(origin_km: Vector2) -> void:
 		var heading: Vector2 = track.heading_at_end()
 		var right := Vector2(-heading.y, heading.x)
 		var line: Dictionary = lanes.way_line[way]
-		var lane_count: int = lanes.way_tracks[way].size()
-		var lanes_m: float = Section.travelway(lanes.way_class[way], lane_count) * 0.5
-		var kerb_m: float = Section.carriageway(lanes.way_class[way], lane_count) * 0.5
+		var lanes_m: float = Section.travelway(lanes.way_section[way]) * 0.5
+		var kerb_m: float = Section.carriageway(lanes.way_section[way]) * 0.5
 		# On the middle of the road, level with where cars wait.
-		var at: Vector2 = track.points[-1] - right * (0.35 + Section.LANE_M * 0.5) - heading * (lanes.way_stop[way] - Lanes.CAR_FRONT_M)
+		var at: Vector2 = track.points[-1] - right * (track.offset if lanes.way_class[way] != "Highway" else 0.35 + Section.LANE_M * 0.5) - heading * (lanes.way_stop[way] - Lanes.CAR_FRONT_M)
 		if not line.is_empty():
 			at = (line.point - origin_km) * 1000.0
 			lanes_m = line.lanes * 1000.0

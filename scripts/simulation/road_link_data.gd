@@ -15,6 +15,13 @@ var from_node_id: int = -1
 var to_node_id: int = -1
 var road_class: String = ARTERIAL
 var lanes_per_direction: int = 1
+## Its right of way (StreetCrossSection): "" for its class's preset with
+## lanes_per_direction lanes each way, or "@<metres>" for that preset on a
+## wider right of way. The strips are derived (StreetCrossSection.link_section).
+var section: String = ""
+## Treatments its street policies give it (StreetPolicies), {kind: side} as
+## StreetCrossSection.derive takes them; set by StreetPolicies.resolve.
+var treatments: Dictionary = {}
 var points: PackedVector2Array = PackedVector2Array()
 var elevation_profile_m: PackedFloat32Array = PackedFloat32Array()
 var length_km: float = 0.0

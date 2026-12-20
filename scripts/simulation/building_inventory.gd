@@ -73,12 +73,12 @@ static func masks_for(region,layout,road_index:Dictionary={}) -> Array:
 				var path:PackedVector2Array=span.get("points",PackedVector2Array([span.from,span.to]))
 				for j in range(1,path.size()):
 					if middle.distance_to(Geometry2D.get_closest_point_to_segment(middle,path[j-1],path[j]))<.001: separated=true; break
-			if not separated: masks.append_array(Section.exclusion(PackedVector2Array([road.points[i-1],road.points[i]]),road.road_class,road.lanes_per_direction))
+			if not separated: masks.append_array(Section.exclusion(PackedVector2Array([road.points[i-1],road.points[i]]),Section.base_link_section(road)))
 	for edge_id in range(layout.edges.size()):
 		if layout.closed_edges.has(edge_id) or layout.grade_separated_edges.has(edge_id): continue
 		var edge:Vector2=layout.edges[edge_id]
 		var path:PackedVector2Array=layout.edge_paths.get(edge_id,PackedVector2Array([layout.nodes[int(edge.x)],layout.nodes[int(edge.y)]]))
-		masks.append_array(Section.exclusion(path,layout.classes[edge_id]))
+		masks.append_array(Section.exclusion(path,Section.base_edge_section(layout,edge_id)))
 	for reservation in region.road_reservations:
 		if reservation.bounds.intersects(extent):
 			# The road's land (wide enough for its most lanes), not the

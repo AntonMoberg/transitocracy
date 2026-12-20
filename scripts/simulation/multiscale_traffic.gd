@@ -47,7 +47,7 @@ static func new_day(region, flow_profile, unix_seconds: int, previous_state = nu
 	state.driving_costs = RoadGraph.driving_costs(region)
 	for index in range(links):
 		var link = region.road_links[index]
-		state.link_capacity_hr[index] = RoadGraph.capacity_per_lane(link.road_class) * link.lanes_per_direction
+		state.link_capacity_hr[index] = RoadGraph.link_capacity(link)
 		state.link_from_nodes[index] = link.from_node_id
 		state.link_to_nodes[index] = link.to_node_id
 	if previous_state != null and previous_state.link_ids == state.link_ids and previous_state.free_link_costs == state.free_link_costs and not previous_state.free_pair_times.is_empty():
@@ -504,7 +504,7 @@ static func _build_hour(region, flow_profile, state, mode: int, hour: int) -> vo
 		var costs: PackedVector2Array = RoadGraph.free_flow_costs(region)
 		for index in range(costs.size()):
 			var link = region.road_links[index]
-			var capacity: float = RoadGraph.capacity_per_lane(link.road_class) * link.lanes_per_direction
+			var capacity: float = RoadGraph.link_capacity(link)
 			costs[index] += Vector2(link.toll_forward, link.toll_reverse) * 0.3 + state.queues[index] * (60.0 / maxf(1.0, capacity))
 		routes = RoadGraph.route_pairs(region, costs, [], true)["paths"]
 		state.paths_by_mode[0] = routes
@@ -538,7 +538,7 @@ static func _add_internal_group_load(region, layers: Dictionary, grouped: Array,
 		var link = region.road_links[index]
 		link_groups[index] = SimLayers.coarse_group_for_link(region, layers, link.from_node_id, link.to_node_id)
 		if link_groups[index] >= 0:
-			internal_capacity[link_groups[index]] += RoadGraph.capacity_per_lane(link.road_class) * link.lanes_per_direction
+			internal_capacity[link_groups[index]] += RoadGraph.link_capacity(link)
 	for index in range(region.road_links.size()):
 		var group_id: int = link_groups[index]
 		if group_id < 0 or internal_capacity[group_id] <= 0.0:
@@ -547,7 +547,7 @@ static func _add_internal_group_load(region, layers: Dictionary, grouped: Array,
 		if internal_cars <= 0.0:
 			continue
 		var link = region.road_links[index]
-		var capacity: float = RoadGraph.capacity_per_lane(link.road_class) * link.lanes_per_direction
+		var capacity: float = RoadGraph.link_capacity(link)
 		var direction_load: float = internal_cars * capacity / internal_capacity[group_id]
 		volume[index] += Vector2(direction_load, direction_load)
 

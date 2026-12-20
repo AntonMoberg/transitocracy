@@ -46,7 +46,7 @@ func set_ways(footways) -> void:
 		return
 	var total := 0.0
 	for walk in footways.walks:
-		if walk.weight > 0.0 and walk.length > 25.0:
+		if walk.weight > 0.0 and walk.length > 25.0 and (walk.way < 0 or layer.lanes == null or layer.lanes.way_no_cars[walk.way] == 0):
 			total += walk.weight
 			starts.append([walk.way, total])
 
@@ -267,9 +267,16 @@ func draw(delta: float) -> void:
 	sheet.visible_instance_count = riders.size()
 
 
+## Right of the outer car lane's middle: in the street's bike lane where it
+## has one (StreetCrossSection), else at the lane's edge.
 func _edge(track) -> float:
 	var lanes = layer.lanes
-	return EDGE_M if Section.parking(lanes.way_class[track.way], lanes.way_tracks[track.way].size()) > 0.0 else EDGE_AT_KERB_M
+	var section: String = lanes.way_section[track.way]
+	var side: int = track.way & 1 # the way's own side of the street (TrafficLanes)
+	var bike: float = Section.strip_middle(section, Section.BIKE, 1, side)
+	if bike >= 0.0:
+		return bike - lanes.way_tracks[track.way][-1].offset
+	return EDGE_M if Section.parking(section, 1, side) > 0.0 else EDGE_AT_KERB_M
 
 
 ## A bicycle along +x and its rider, whose legs go round.

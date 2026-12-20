@@ -58,12 +58,13 @@ static func mark_fronts(region, layout) -> void:
 		if link.points.size() < 2 or link.road_class == Roads.HIGHWAY:
 			continue
 		if Geography._bounds(link.points).intersects(box):
-			roads.append([link.points, ParcelGeometry.half_width_m(link.road_class, link.lanes_per_direction), Section.front(link.road_class, link.lanes_per_direction)])
+			var section: String = Section.base_link_section(link)
+			roads.append([link.points, ParcelGeometry.half_width_m(section), Section.front(section), Section.sidewalk(section), Section.verge(section)])
 	# Streets of neighbouring districts: a border street is built once and
 	# both districts' lots front it.
 	for street in AreaGrowth.district_streets(region, box, -1):
 		if street[0].distance_to(street[1]) > 0.0:
-			roads.append([PackedVector2Array([street[0], street[1]]), ParcelGeometry.half_width_m(street[2], 1), Section.front(street[2], 1)])
+			roads.append([PackedVector2Array([street[0], street[1]]), ParcelGeometry.half_width_m(street[3]), Section.front(street[3]), Section.sidewalk(street[3]), Section.verge(street[3])])
 	ParcelGeometry.mark_fronts(layout, roads)
 
 
@@ -165,75 +166,8 @@ static func open_phase(region, neighborhood, phase: int) -> bool:
 	var plan = neighborhood.development_plan
 	if layout == null or plan == null:
 		return false
-	var reused_gateway: bool = not plan.core_node_ids.is_empty()
 	var paid_multiplier: float = maxf(plan.installed_multiplier, plan.constructing_multiplier) if plan.constructing_phase > 0 else plan.installed_multiplier
-	for path_index in range(layout.core_paths.size()):
-		var path: Dictionary = layout.core_paths[path_index]
-		var road_class: String = path.get("road_class", Roads.COLLECTOR)
-		if int(path["phase"]) > phase or plan.core_link_ids.has(path_index):
-			continue
-		for local_id in [int(path["from"]), int(path["to"])]:
-			if plan.core_node_ids.has(local_id):
-				continue
-			var preferred := -1
-			if not reused_gateway and not layout.arterial_nodes.has(local_id):
-				preferred = region.neighborhood_gateway_node_ids[neighborhood.id]
-				reused_gateway = true
-			var global_id: int = ensure_node(region, layout.nodes[local_id], neighborhood.city_id, preferred)
-			plan.core_node_ids[local_id] = global_id
-			if not layout.arterial_nodes.has(local_id) and not neighborhood.access_node_ids.has(global_id):
-				neighborhood.access_node_ids.append(global_id)
-				if not region.road_nodes[global_id].is_interchange and region.road_nodes[global_id].kind != "City":
-					region.road_nodes[global_id].managed_neighborhood_id = neighborhood.id
-		var first: int = plan.core_node_ids[path["from"]]
-		var last: int = plan.core_node_ids[path["to"]]
-		if first == last:
-			continue
-		var existing_index: int = Spatial.cache(region)["pairs"].get(Spatial.pair_key(first, last, road_class), -1)
-		var existing_id: int = region.road_links[existing_index].id if existing_index >= 0 else -1
-		if existing_id >= 0:
-			plan.core_link_ids[path_index] = existing_id
-			continue
-		var covered_id: int = _covered_by_collectors(region, path["points"]) if road_class == Roads.COLLECTOR else -1
-		if covered_id >= 0:
-			plan.core_link_ids[path_index] = covered_id
-			continue
-		var runs: Array[PackedVector2Array] = []
-		if road_class == Roads.COLLECTOR:
-			runs = _uncovered_collector_runs(region, path["points"])
-		else:
-			runs.append(path["points"])
-		for run in runs:
-			var run_first: int = first if run[0].distance_to(path["points"][0]) < 0.001 else ensure_node(region, run[0], neighborhood.city_id)
-			var run_last: int = last if run[-1].distance_to(path["points"][-1]) < 0.001 else ensure_node(region, run[-1], neighborhood.city_id)
-			if run_first == run_last:
-				continue
-			var run_pair: int = Spatial.cache(region)["pairs"].get(Spatial.pair_key(run_first, run_last, road_class), -1)
-			if run_pair >= 0:
-				if not plan.core_link_ids.has(path_index):
-					plan.core_link_ids[path_index] = region.road_links[run_pair].id
-				continue
-			var link = Roads.new()
-			link.id = region.next_road_link_id
-			region.next_road_link_id += 1
-			link.from_node_id = run_first
-			link.to_node_id = run_last
-			link.road_class = road_class
-			link.lanes_per_direction = ceili(paid_multiplier)
-			link.points = _clean_path(run)
-			link.owner_jurisdiction_id = region.city_jurisdiction_ids[neighborhood.city_id]
-			link.managed_neighborhood_id = neighborhood.id
-			link.recalculate_length()
-			if region.terrain != null:
-				link.terrain_spans = RoadTerrain.spans(region, link.points, road_class)
-			region.road_links.append(link)
-			if not plan.core_link_ids.has(path_index):
-				plan.core_link_ids[path_index] = link.id
-			_join_passing_nodes(region, link.id)
-	# A junction of this district inside an existing road (a neighbour's
-	# street along the shared border) splits that road, so the two connect.
-	for global_id in plan.core_node_ids.values():
-		_join_onto_passing_links(region, int(global_id))
+	open_core_paths(region, neighborhood, phase, paid_multiplier)
 	# Local streets that end on an arterial are also traffic portals. Their
 	# junctions must exist in the road graph even though local edges are kept
 	# in the neighborhood's lightweight street layout.
@@ -292,6 +226,82 @@ static func open_phase(region, neighborhood, phase: int) -> bool:
 	if region.building_model_version>0:
 		preload("res://scripts/simulation/street_names.gd").assign(region)
 	return true
+
+
+## Builds the district's through streets (its layout's core paths) of
+## phases up to `phase` as region roads it manages, where not built yet.
+## A path lowered to a local street in a redesign is skipped.
+static func open_core_paths(region, neighborhood, phase: int, paid_multiplier: float) -> void:
+	var layout = neighborhood.street_layout
+	var plan = neighborhood.development_plan
+	var reused_gateway: bool = not plan.core_node_ids.is_empty()
+	for path_index in range(layout.core_paths.size()):
+		var path: Dictionary = layout.core_paths[path_index]
+		var road_class: String = path.get("road_class", Roads.COLLECTOR)
+		if int(path["phase"]) > phase or plan.core_link_ids.has(path_index) or road_class == Roads.LOCAL:
+			continue
+		for local_id in [int(path["from"]), int(path["to"])]:
+			if plan.core_node_ids.has(local_id):
+				continue
+			var preferred := -1
+			if not reused_gateway and not layout.arterial_nodes.has(local_id):
+				preferred = region.neighborhood_gateway_node_ids[neighborhood.id]
+				reused_gateway = true
+			var global_id: int = ensure_node(region, layout.nodes[local_id], neighborhood.city_id, preferred)
+			plan.core_node_ids[local_id] = global_id
+			if not layout.arterial_nodes.has(local_id) and not neighborhood.access_node_ids.has(global_id):
+				neighborhood.access_node_ids.append(global_id)
+				if not region.road_nodes[global_id].is_interchange and region.road_nodes[global_id].kind != "City":
+					region.road_nodes[global_id].managed_neighborhood_id = neighborhood.id
+		var first: int = plan.core_node_ids[path["from"]]
+		var last: int = plan.core_node_ids[path["to"]]
+		if first == last:
+			continue
+		var existing_index: int = Spatial.cache(region)["pairs"].get(Spatial.pair_key(first, last, road_class), -1)
+		var existing_id: int = region.road_links[existing_index].id if existing_index >= 0 else -1
+		if existing_id >= 0:
+			plan.core_link_ids[path_index] = existing_id
+			continue
+		var covered_id: int = _covered_by_collectors(region, path["points"]) if road_class == Roads.COLLECTOR else -1
+		if covered_id >= 0:
+			plan.core_link_ids[path_index] = covered_id
+			continue
+		var runs: Array[PackedVector2Array] = []
+		if road_class == Roads.COLLECTOR:
+			runs = _uncovered_collector_runs(region, path["points"])
+		else:
+			runs.append(path["points"])
+		for run in runs:
+			var run_first: int = first if run[0].distance_to(path["points"][0]) < 0.001 else ensure_node(region, run[0], neighborhood.city_id)
+			var run_last: int = last if run[-1].distance_to(path["points"][-1]) < 0.001 else ensure_node(region, run[-1], neighborhood.city_id)
+			if run_first == run_last:
+				continue
+			var run_pair: int = Spatial.cache(region)["pairs"].get(Spatial.pair_key(run_first, run_last, road_class), -1)
+			if run_pair >= 0:
+				if not plan.core_link_ids.has(path_index):
+					plan.core_link_ids[path_index] = region.road_links[run_pair].id
+				continue
+			var link = Roads.new()
+			link.id = region.next_road_link_id
+			region.next_road_link_id += 1
+			link.from_node_id = run_first
+			link.to_node_id = run_last
+			link.road_class = road_class
+			link.lanes_per_direction = maxi(ceili(paid_multiplier), Roads.default_lanes(road_class))
+			link.points = _clean_path(run)
+			link.owner_jurisdiction_id = region.city_jurisdiction_ids[neighborhood.city_id]
+			link.managed_neighborhood_id = neighborhood.id
+			link.recalculate_length()
+			if region.terrain != null:
+				link.terrain_spans = RoadTerrain.spans(region, link.points, road_class)
+			region.road_links.append(link)
+			if not plan.core_link_ids.has(path_index):
+				plan.core_link_ids[path_index] = link.id
+			_join_passing_nodes(region, link.id)
+	# A junction of this district inside an existing road (a neighbour's
+	# street along the shared border) splits that road, so the two connect.
+	for global_id in plan.core_node_ids.values():
+		_join_onto_passing_links(region, int(global_id))
 
 
 static func _join_adjacent_districts(region, neighborhood) -> void:

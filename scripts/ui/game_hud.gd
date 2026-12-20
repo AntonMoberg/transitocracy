@@ -465,6 +465,12 @@ func add_side_panel(title: String) -> VBoxContainer:
 	return body
 
 
+## Whether a section's side panel shows: open with its section, while
+## anything in it shows.
+func _side_open(key: String) -> bool:
+	return key == section and slots[key + "Side"].get_children().any(func(child: Node) -> bool: return child is Control and child.visible)
+
+
 ## Lay out again once this frame's changes are in (a panel's content grew).
 func _queue_layout() -> void:
 	if not layout_queued:
@@ -624,13 +630,17 @@ func _layout() -> void:
 	for key in drawers:
 		var width: float = minf(900.0 if key=="Statistics" else (340.0 if key=="Menu" else (440.0 if key=="Transit" else 760.0)),available_width)
 		var height: float = minf({"Roads":240.0,"Transit":430.0,"Zoning":220.0,"Map":190.0,"Statistics":420.0,"Menu":340.0}[key],size.y-FOOTER_HEIGHT-24)
-		if side_panels.has(key):
+		if side_panels.has(key) and _side_open(key):
 			# Only tools left in the drawer: as small as they are.
 			var tools: Vector2 = slots[key].get_combined_minimum_size()
 			width = minf(maxf(300.0, tools.x + 48.0), available_width)
 			height = minf(tools.y + 70.0, size.y-FOOTER_HEIGHT-24)
-		# Tool drawers open in the middle, over the toolbar's buttons.
-		drawers[key].position = Vector2(available_width-width+12 if key=="Menu" else 12.0+(available_width-width)*0.5,size.y-FOOTER_HEIGHT-height-12)
+		# Tool drawers open in the middle, over the toolbar's buttons, clear
+		# of their side panel.
+		var x: float = available_width-width+12 if key=="Menu" else 12.0+(available_width-width)*0.5
+		if side_panels.has(key) and _side_open(key):
+			x = clampf(x, 12.0 + SIDE_WIDTH + 12.0, maxf(12.0 + SIDE_WIDTH + 12.0, available_width + 12.0 - width))
+		drawers[key].position = Vector2(x,size.y-FOOTER_HEIGHT-height-12)
 		drawers[key].size = Vector2(width,height)
 	var bottom: float = FOOTER_HEIGHT+12
 	if shape_bar != null:
@@ -651,13 +661,20 @@ func _layout() -> void:
 	var left := 12.0
 	for key in side_panels:
 		var panel: PanelContainer = side_panels[key]
-		panel.visible = key == section
+		# Open with its section, while anything in it shows.
+		panel.visible = _side_open(key)
 		if panel.visible:
 			var below: float = top + (info_bar.size.y + 8.0 if info_bar != null else 0.0)
-			var content: float = slots[key + "Side"].get_combined_minimum_size().y + 26.0
+			# Its frame's own margins, and a little more: a panel a pixel short
+			# shows a scrollbar, which narrows and so lengthens its text, which
+			# grows the panel, which hides the scrollbar, and so on forever.
+			var frame: float = panel.get_theme_stylebox("panel").get_minimum_size().y if panel.has_theme_stylebox("panel") else 26.0
+			var content: float = slots[key + "Side"].get_combined_minimum_size().y + frame + 4.0
 			var room: float = size.y - FOOTER_HEIGHT - 12.0 - below
+			var wanted := Vector2(SIDE_WIDTH, clampf(content, 60.0, maxf(60.0, room)))
 			panel.position = Vector2(12.0, below)
-			panel.size = Vector2(SIDE_WIDTH, clampf(content, 60.0, maxf(60.0, room)))
+			if not panel.size.is_equal_approx(wanted):
+				panel.size = wanted
 			left = 12.0 + SIDE_WIDTH + 12.0
 	if minimap != null:
 		minimap.position = Vector2(12, size.y - FOOTER_HEIGHT - 12 - minimap.size.y)

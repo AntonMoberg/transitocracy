@@ -222,24 +222,27 @@ static func build(source: Dictionary, key: Vector3i, layer: String) -> Dictionar
 			var slot: int = feature.get("slot", -1)
 			var width: float = feature.get("meters", 0.0)
 			var pixel_width: float = feature.get("pixels", 1.0)
-			if feature.get("slip_road",false):
+			if feature.get("kerb",false):
+				# A kerb round a corner: drawn as the roads' casing is.
+				append_line(buffer,chunks,points,rect,Color(width*.5,0.0,0.0,1.0))
+			elif feature.get("slip_road",false):
 				append_line(buffer,chunks,points,rect,Color(2.75,.85,slot+1,1.0))
 				append_line(buffer,chunks,points,rect,Color(1.75,.65,slot+1,4.0))
 			elif layer == "roads" or feature.get("elevated", false):
 				var lanes: int = feature.get("lanes", 1)
 				var highway: bool = feature.get("highway", false)
-				var lane_m: float = 3.6 if highway else 3.25
+				var lane_m: float = CrossSection.lane_m("Highway" if highway else String(feature.get("road_class", "Local")))
 				var median_m: float = 1.5 if highway else 0.35
 				if feature.get("elevated", false):
 					append_line(buffer, chunks, points, rect, Color(lanes * lane_m + median_m + 3.0, 4.5, -2.0, 0.0))
 				var local: bool = feature.get("local", false)
 				var body_min: float = 0.5 if local else (1.55 if highway else (0.7 if int(buffer.style) == Style.RoadStyle.COLLECTOR else 1.0))
-				var road_half_m: float = preload("res://scripts/simulation/street_cross_section.gd").carriageway("Highway" if highway else String(feature.get("road_class","Local")),lanes)*.5
+				var road_half_m: float = preload("res://scripts/simulation/street_cross_section.gd").carriageway(String(feature.section) if feature.has("section") else "Highway" if highway else String(feature.get("road_class","Local")),lanes)*.5
 				# A continuous road bed remains visible at every scale. Individual
 				# lanes only appear when their physical widths are resolvable.
 				var cuts: Array = feature.get("end_normals", [])
 				var breaks: Dictionary = feature.get("breaks", {})
-				append_line(buffer, chunks, points, rect, Color(road_half_m + (2.0 if highway else 0.8), body_min + (0.35 if local else 0.45), slot + 1, 1.0), 0.0, cuts, breaks)
+				append_line(buffer, chunks, points, rect, Color(road_half_m + (2.0 if highway else CrossSection.KERB_M), body_min + (0.35 if local else 0.45), slot + 1, 1.0), 0.0, cuts, breaks)
 				append_line(buffer, chunks, points, rect, Color(road_half_m, body_min, slot + 1, 4.0), 0.0, cuts, breaks)
 				if ppk >= 500.0 and not local:
 					for direction in range(2):
@@ -248,7 +251,7 @@ static func build(source: Dictionary, key: Vector3i, layer: String) -> Dictionar
 							append_line(buffer, chunks, points, rect, Color(lane_m * 0.43, 0.0, slot + 1, 2.0 + direction), offset, cuts, breaks)
 					flush(buffer, chunks)
 					buffer["line"] = false
-					append_arrows(buffer, chunks, points, rect, ppk, lanes, highway)
+					append_arrows(buffer, chunks, points, rect, ppk, lanes, highway, CrossSection.lane_m("Highway" if highway else String(feature.get("road_class", "Local"))))
 			else:
 				if layer == "water":
 					append_river(buffer, chunks, feature, rect, ppk, slot)
@@ -592,9 +595,9 @@ static func _prepare_end_cuts(source: Dictionary) -> void:
 		if arms[key].any(func(arm: Dictionary) -> bool: return Vector2(arm.direction).dot(direction) > 0.995):
 			return
 		var highway: bool = feature.get("highway", false)
-		var half_m: float = CrossSection.carriageway("Highway" if highway else String(feature.get("road_class", "Local")), feature.get("lanes", 1)) * 0.5
+		var half_m: float = CrossSection.carriageway(String(feature.section) if feature.has("section") else "Highway" if highway else String(feature.get("road_class", "Local")), feature.get("lanes", 1)) * 0.5
 		var style: int = int(feature.get("style", Style.RoadStyle.HIGHWAY if highway else Style.RoadStyle.ARTERIAL))
-		arms[key].append({"direction": direction, "half": half_m * 0.001, "casing": (half_m + (2.0 if highway else 0.8)) * 0.001, "style": style})
+		arms[key].append({"direction": direction, "half": half_m * 0.001, "casing": (half_m + (2.0 if highway else CrossSection.KERB_M)) * 0.001, "style": style})
 	var roads: Array = []
 	for feature in source.features:
 		if feature.layer != "roads" or feature.kind != "line" or feature.get("elevated", false) or feature.points.size() < 2:
@@ -649,9 +652,18 @@ static func _prepare_end_cuts(source: Dictionary) -> void:
 		var widest: Dictionary = {}
 		for arm in arms[key]:
 			var side: Vector2 = Vector2(arm.direction).orthogonal()
+			# Out along the arm to where its kerbs meet the others' (a wide
+			# road ending among narrow streets keeps its width to its mouth
+			# and does not spread sideways past theirs).
+			var reach := 0.0
+			for other in arms[key]:
+				if absf(Vector2(arm.direction).dot(other.direction)) < 0.95:
+					reach = maxf(reach, StreetDetail._mouth(arm, other))
+			reach = minf(reach, 0.055)
+			var out: Vector2 = Vector2(arm.direction) * reach
 			for sign_value in [-1.0, 1.0]:
-				casing.append(point + side * arm.casing * sign_value)
-				bed.append(point + side * arm.half * sign_value)
+				casing.append(point + out + side * arm.casing * sign_value)
+				bed.append(point + out + side * arm.half * sign_value)
 			if widest.is_empty() or arm.casing > widest.casing:
 				widest = arm
 		var style: int = widest.style
@@ -662,9 +674,9 @@ static func _prepare_end_cuts(source: Dictionary) -> void:
 		source.features.append({"identity": "corner:bed:%s" % key, "kind": "block", "layer": "junctions", "points": Geometry2D.convex_hull(bed), "color": bed_color, "lift": 0.112, "view_only": true, "min_ppk": 0.0})
 
 
-static func append_arrows(buffer: Dictionary, chunks: Array, points: PackedVector2Array, rect: Rect2, ppk: float, lanes: int, highway: bool) -> void:
+static func append_arrows(buffer: Dictionary, chunks: Array, points: PackedVector2Array, rect: Rect2, ppk: float, lanes: int, highway: bool, lane_m: float = 3.25) -> void:
 	var spacing: float = 180.0 / ppk
-	var offset: float = (1.5 if highway else 0.35) * 0.001 + lanes * (3.6 if highway else 3.25) * 0.0005
+	var offset: float = (1.5 if highway else 0.35) * 0.001 + lanes * lane_m * 0.0005
 	var length: float = maxf(5.0 / ppk, 0.0015)
 	var corners := [rect.position, Vector2(rect.end.x, rect.position.y), rect.end, Vector2(rect.position.x, rect.end.y)]
 	var traveled := 0.0

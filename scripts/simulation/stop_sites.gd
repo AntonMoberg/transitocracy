@@ -65,14 +65,62 @@ const LINK_REACH_KM := 0.004
 const INNER_EDGE_M := 0.35 + Section.LANE_M
 
 
-## The kind of site a stop of `mode` gets on a street of this class and lanes.
-static func kind_for(mode: String, road_class: String, lanes: int) -> String:
+## The kind of site a stop of `mode` gets on a street of this class and
+## lanes, or of `section` (StreetCrossSection) when given: a tram pair in the
+## middle gets an island, a bus lane or tram track at the kerb a kerb stop.
+## `side`: the side of the street the stop stands on (Section.SIDE_RIGHT/LEFT).
+static func kind_for(mode: String, road_class: String, lanes: int, section: String = "", side: int = Section.SIDE_RIGHT) -> String:
+	var street: String = section if section != "" else road_class
+	if section != "":
+		var moving: Array = Section.moving(section, lanes, side)
+		# A busway or tramway: platforms at its kerbs.
+		if Section.transit_only(section):
+			return KERB
+		if mode == "Tram" and not moving.is_empty() and moving[0][0] == Section.TRAM:
+			return ISLAND
+		if not moving.is_empty() and moving[-1][0] == (Section.TRAM if mode == "Tram" else Section.BUS):
+			return KERB
 	# An island only where the lanes outside it swing into the parking lane:
 	# a stop never widens the street. Without parking, trams run in the
 	# kerb lane there (TransitNetwork.tram_kerb_lane) and stop at the kerb.
-	if mode == "Tram" and lanes >= 2 and Section.parking(road_class, lanes) > 0.0:
+	if mode == "Tram" and lanes >= 2 and Section.parking(street, lanes, side) > 0.0:
 		return ISLAND
-	return BULB if Section.parking(road_class, lanes) > 0.0 else KERB
+	return BULB if Section.parking(street, lanes, side) > 0.0 else KERB
+
+
+## The section of the street of `road_class` at a point (km): the nearest
+## road's, or a district street's (StreetCrossSection).
+static func section_at(region, point: Vector2, road_class: String) -> String:
+	if road_class != Roads.LOCAL:
+		var best := LINK_REACH_KM
+		var found: String = Section.preset_id(road_class, 1)
+		for link in region.road_links:
+			if link.road_class != road_class or link.points.size() < 2:
+				continue
+			var points: PackedVector2Array = link.points
+			for index in range(1, points.size()):
+				var distance: float = point.distance_to(Geometry2D.get_closest_point_to_segment(point, points[index - 1], points[index]))
+				if distance < best:
+					best = distance
+					found = Section.link_section(link)
+		return found
+	var best := LINK_REACH_KM
+	var found: String = Section.preset_id(Roads.LOCAL, 1)
+	for neighborhood in region.neighborhoods:
+		var layout = neighborhood.street_layout
+		if layout == null or layout.treatments.is_empty() or not layout.bounds.grow(LINK_REACH_KM).has_point(point):
+			continue
+		for edge_id in range(layout.edges.size()):
+			if layout.classes[edge_id] != Roads.LOCAL:
+				continue
+			var ends: Vector2 = layout.edges[edge_id]
+			var path: PackedVector2Array = layout.edge_paths.get(edge_id, PackedVector2Array([layout.nodes[int(ends.x)], layout.nodes[int(ends.y)]]))
+			for index in range(1, path.size()):
+				var distance: float = point.distance_to(Geometry2D.get_closest_point_to_segment(point, path[index - 1], path[index]))
+				if distance < best:
+					best = distance
+					found = Section.edge_section(layout, edge_id)
+	return found
 
 
 ## Travel lanes each way of the street at a point: the nearest main road of
@@ -113,9 +161,10 @@ static func for_city(region, city_id: int) -> Array:
 			continue
 		var road_class: String = String(stop.get("road_class", Roads.LOCAL))
 		var lanes: int = lanes_at(region, stop.point, road_class)
+		var section: String = section_at(region, stop.point, road_class)
 		var side: int = int(stop.get("side", 1))
 		for sign in ([side, -side] if twice.has(int(stop.id)) else [side]):
-			var one: Dictionary = site(stop, lanes, sign)
+			var one: Dictionary = site(stop, lanes, sign, section)
 			if String(one.kind) == BULB and _covers_entrance(one, entrances(region, city_id)):
 				one.kind = STREET
 			result.append(one)
@@ -175,7 +224,7 @@ static func street_stop(region, mode: String, snapped: Dictionary) -> bool:
 	var probe: Dictionary = snapped.duplicate()
 	probe.id = -1
 	probe.mode = mode
-	var one: Dictionary = site(probe, lanes_at(region, snapped.point, road_class), int(snapped.get("side", 1)))
+	var one: Dictionary = site(probe, lanes_at(region, snapped.point, road_class), int(snapped.get("side", 1)), section_at(region, snapped.point, road_class))
 	return String(one.kind) == BULB and _covers_entrance(one, entrances(region, int(snapped.city_id)))
 
 
@@ -187,7 +236,7 @@ static func _share(sites: Array) -> void:
 		for tram in sites:
 			if String(tram.mode) == "Tram" and tram.along.dot(bus.along) > 0.7 and tram.point.distance_to(bus.point) * 1000.0 < SHARE_M:
 				bus.shared = int(tram.stop_id)
-				for field in ["kind", "edge_m", "lanes", "road_class"]:
+				for field in ["kind", "edge_m", "lanes", "road_class", "section"]:
 					bus[field] = tram[field]
 				break
 
@@ -201,21 +250,28 @@ static func shared_islands(region, city_id: int) -> Array:
 	return result
 
 
-## One side of a stop. `sign` +1: right of the street's heading.
-static func site(stop: Dictionary, lanes: int, sign: int) -> Dictionary:
+## One side of a stop. `sign` +1: right of the street's heading. `section`:
+## its street's (section_at), or "" for its class's preset with `lanes`.
+static func site(stop: Dictionary, lanes: int, sign: int, section: String = "") -> Dictionary:
 	var road_class: String = String(stop.get("road_class", Roads.LOCAL))
+	if section == "":
+		section = Section.preset_id(road_class, lanes)
 	var mode: String = String(stop.mode)
 	var heading := Vector2.from_angle(float(stop.get("heading", 0.0)))
 	var travel: Vector2 = heading * float(sign)
-	var kind: String = kind_for(mode, road_class, lanes)
-	var parking: float = Section.parking(road_class, lanes)
-	var edge_m: float = INNER_EDGE_M if kind == ISLAND else Section.travelway(road_class, lanes) * 0.5
+	# The street's right side is the one right of its heading.
+	var side: int = Section.SIDE_RIGHT if sign > 0 else Section.SIDE_LEFT
+	var kind: String = kind_for(mode, road_class, lanes, section, side)
+	var parking: float = Section.parking(section, lanes, side)
+	# An island stands beside the inner lane: its outer edge.
+	var inner: Array = Section.layout(section, lanes, side).filter(func(placed: Array) -> bool: return placed[0] in Section.MOVING)
+	var edge_m: float = (float(inner[0][2]) if not inner.is_empty() else INNER_EDGE_M) if kind == ISLAND else Section.travelway(section) * 0.5
 	return {
 		"stop_id": int(stop.id), "mode": mode, "kind": kind, "point": stop.point,
 		"along": travel, "right": Vector2(-travel.y, travel.x), "sign": sign,
-		"road_class": road_class, "lanes": lanes, "half_m": float(PLATFORM_M[mode]) * 0.5,
+		"road_class": road_class, "lanes": lanes, "section": section, "half_m": float(PLATFORM_M[mode]) * 0.5,
 		# Where the platform's edge meets the vehicle, and the kerb.
-		"edge_m": edge_m, "kerb_m": Section.carriageway(road_class, lanes) * 0.5,
+		"edge_m": edge_m, "kerb_m": Section.carriageway(section) * 0.5,
 		"parking_m": parking,
 		# An island on a street with no parking lane widens it this much.
 	}
@@ -233,7 +289,7 @@ static func platform(site: Dictionary) -> PackedVector2Array:
 	var half: float = site.half_m
 	match String(site.kind):
 		BULB:
-			var back: float = site.kerb_m + Section.verge(site.road_class)
+			var back: float = site.kerb_m + Section.verge(site.get("section", site.road_class))
 			var reach: float = half + BULB_TAPER_M
 			return PackedVector2Array([at(site, -reach, back), at(site, -reach, site.kerb_m), at(site, -half, site.edge_m), at(site, half, site.edge_m), at(site, reach, site.kerb_m), at(site, reach, back)])
 		ISLAND:
@@ -349,10 +405,11 @@ static func room_needed_km(mode: String, road_class: String, lanes: int) -> floa
 
 
 ## How far a junction's mouth reaches up a street from its middle (m): the
-## widest street crossing it, its crosswalk standing off that street's kerb
-## and the stretch kept clear past it (as StreetDetailGeometry paints them),
-## and a metre to spare. A street's own dead end has no crosswalk.
-const CROSSWALK_CLEAR_M := 0.3 + 3.0 + 1.5 + 1.0
+## widest street crossing it, its crosswalk continuing that street's
+## sidewalk (Section.crossing_line), the crosswalk's far half and the stretch
+## kept clear past it (as StreetDetailGeometry paints them), and a metre to
+## spare. A street's own dead end has no crosswalk.
+const CROSSWALK_CLEAR_M := 1.5 + 1.5 + 1.0
 
 static func _mouth_m(region, street_graph: Dictionary, node_id: int, heading: Vector2) -> float:
 	var node: Vector2 = street_graph.points[node_id]
@@ -365,7 +422,7 @@ static func _mouth_m(region, street_graph: Dictionary, node_id: int, heading: Ve
 			continue # the stop's own street, going on through
 		var road_class: String = String(edge.get("class", Roads.LOCAL))
 		var lanes: int = lanes_at(region, node + out.normalized() * 0.01, road_class)
-		var half: float = Section.carriageway(road_class, lanes) * 0.5 + Section.KERB_M
+		var half: float = Section.carriageway(road_class, lanes) * 0.5 + Section.crossing_line(road_class, lanes)
 		# At a slant the crossing street's kerb is further up this one.
 		var sine: float = maxf(0.3, absf(out.normalized().cross(heading)))
 		widest = maxf(widest, half / sine)

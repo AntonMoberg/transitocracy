@@ -73,6 +73,10 @@ var neighborhood_spatial_cache: Dictionary = {}
 var city_border_seams: Dictionary = {}
 ## Player-drawn transit lines (see TransitNetwork); revision bumps on every change.
 var transit_lines: Array[Dictionary] = []
+## Street policies and what each covers (StreetPolicies).
+var street_policies: Array[Dictionary] = []
+var next_street_policy_id: int = 0
+var street_policy_coverage: Dictionary = {}
 var next_transit_line_id: int = 0
 ## Stops and stations placed with the Transit drawer's Stops tool; lines connect them.
 var transit_stops: Array[Dictionary] = []

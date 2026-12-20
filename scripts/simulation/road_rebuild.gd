@@ -13,6 +13,7 @@ static func build(source_region, previous_state, unix_seconds: int, changed_city
 	var started: int = Time.get_ticks_usec()
 	var stages_us: Dictionary = {}
 	var region = source_region if owned else RegionSnapshot.copy_region(source_region)
+	preload("res://scripts/simulation/street_policies.gd").resolve(region) # roads changed: treatments follow
 	stages_us["copy"] = Time.get_ticks_usec() - started
 	started = Time.get_ticks_usec()
 	if refresh_suggestions: DevelopmentPlanner.refresh_candidates(region, changed_city_ids)
@@ -60,6 +61,9 @@ static func edit(source_region, previous_state, unix_seconds:int, previous_flow,
 		if outcome.get("ok",false):
 			cities.append(int(request.city_id))
 			new_district=true
+	elif request.kind=="redesign_streets":
+		outcome=load("res://scripts/simulation/district_redesign.gd").apply(region,int(request.neighborhood_id),request.street_classes,int(request.day_key))
+		if outcome.get("ok",false): cities.append(region.neighborhoods[int(request.neighborhood_id)].city_id)
 	elif request.kind=="fill_gap":
 		outcome=load("res://scripts/simulation/gap_fill.gd").apply(region,int(request.city_id),request.point,request.fill)
 		if outcome.get("ok",false):
@@ -118,7 +122,7 @@ static func _build_segments(region,segments:Array,day_key:int) -> Dictionary:
 	for segment in segments:
 		var from:int=_node_at(region,segment.start)
 		var to:int=_node_at(region,segment.end)
-		var preview:Dictionary=planner.link_preview(region,from,to,segment.road_class,segment.guides,day_key,segment.mode,segment.end,{},segment.start)
+		var preview:Dictionary=planner.link_preview(region,from,to,segment.road_class,segment.guides,day_key,segment.mode,segment.end,{},segment.start,int(segment.get("lanes",0)))
 		var result:Dictionary=planner.commit(region,preview,day_key) if preview.get("ok",false) else preview
 		if result.get("ok",false):
 			built+=1

@@ -1,33 +1,28 @@
 extends RefCounted
 
 const StreetLayoutOps = preload("res://scripts/simulation/street_layout_ops.gd")
+const Section = preload("res://scripts/simulation/street_cross_section.gd")
 ## An arterial's land: three lanes each way with parking and sidewalks
 ## (StreetCrossSection at its lane limit).
-const ARTERIAL_WIDTH_KM = 0.029
-const HIGHWAY_WIDTH_KM = 0.050
+const ARTERIAL_WIDTH_KM = 0.030
 const LAND_COST_PER_HA = 150000.0
 const SITE_COST_PER_HA = 25000.0
 const JOB_COMPENSATION = 50000.0
 const CLEARANCE_KM = 0.005
 const PARCEL_BUFFER_KM = 0.0055
-const COLLECTOR_WIDTH_KM = 0.0125
-const LOCAL_WIDTH_KM = 0.011
 const ParcelGeometry = preload("res://scripts/simulation/parcel_geometry.gd")
 const Geography = preload("res://scripts/simulation/state_geography.gd")
 const NeighborhoodSpatialIndex = preload("res://scripts/simulation/neighborhood_spatial_index.gd")
 const RoadTerrain = preload("res://scripts/simulation/road_terrain.gd")
 
 
-## Land a road takes: its full corridor for highways and arterials (room to
-## widen); a collector or local street only its carriageway and sidewalks.
-static func width_for(road_class: String) -> float:
-	match road_class:
-		"Highway":
-			return HIGHWAY_WIDTH_KM
-		"Collector":
-			return COLLECTOR_WIDTH_KM
-		"Local":
-			return LOCAL_WIDTH_KM
+## Land a road takes: its right of way (StreetCrossSection.ROW_KM for a
+## class): the full corridor for highways and arterials (room to widen); a
+## collector or local street only its carriageway and sidewalks.
+## `street`: a road class (its presets' right of way) or a section id.
+static func width_for(street: String) -> float:
+	if street in Section.CLASSES or street.contains("-") or street.begins_with("s:"):
+		return Section.row_km(street)
 	return ARTERIAL_WIDTH_KM
 
 
@@ -37,27 +32,33 @@ static func parcel_buffer(road_class: String) -> float:
 	return PARCEL_BUFFER_KM if road_class in ["Highway", "Arterial"] else 0.0
 
 
-static func corridor(points: PackedVector2Array, road_class: String) -> Array[PackedVector2Array]:
-	return Geometry2D.offset_polyline(points, width_for(road_class) * 0.5, Geometry2D.JOIN_ROUND, Geometry2D.END_ROUND)
+## `section`: the road's section id when it is not its class's preset (its
+## right of way is then the land it takes).
+static func corridor(points: PackedVector2Array, road_class: String, section: String = "") -> Array[PackedVector2Array]:
+	return Geometry2D.offset_polyline(points, _width(road_class, section) * 0.5, Geometry2D.JOIN_ROUND, Geometry2D.END_ROUND)
 
 
-static func clearance_corridor(points: PackedVector2Array, road_class: String) -> Array[PackedVector2Array]:
-	return Geometry2D.offset_polyline(points, width_for(road_class) * 0.5 + CLEARANCE_KM, Geometry2D.JOIN_ROUND, Geometry2D.END_ROUND)
+static func clearance_corridor(points: PackedVector2Array, road_class: String, section: String = "") -> Array[PackedVector2Array]:
+	return Geometry2D.offset_polyline(points, _width(road_class, section) * 0.5 + CLEARANCE_KM, Geometry2D.JOIN_ROUND, Geometry2D.END_ROUND)
 
 
-static func parcel_corridor(points: PackedVector2Array, road_class: String) -> Array[PackedVector2Array]:
-	return Geometry2D.offset_polyline(points, width_for(road_class) * 0.5 + parcel_buffer(road_class), Geometry2D.JOIN_ROUND, Geometry2D.END_ROUND)
+static func parcel_corridor(points: PackedVector2Array, road_class: String, section: String = "") -> Array[PackedVector2Array]:
+	return Geometry2D.offset_polyline(points, _width(road_class, section) * 0.5 + parcel_buffer(road_class), Geometry2D.JOIN_ROUND, Geometry2D.END_ROUND)
 
 
-static func _masks_for_paths(paths: Array[PackedVector2Array], road_class: String, kind: int) -> Array[PackedVector2Array]:
+static func _width(road_class: String, section: String) -> float:
+	return width_for(road_class) if section == "" else width_for(section)
+
+
+static func _masks_for_paths(paths: Array[PackedVector2Array], road_class: String, kind: int, section: String = "") -> Array[PackedVector2Array]:
 	var masks: Array[PackedVector2Array] = []
 	for path in paths:
 		if path.size() < 2:
 			continue
 		match kind:
-			0: masks.append_array(corridor(path, road_class))
-			1: masks.append_array(clearance_corridor(path, road_class))
-			2: masks.append_array(parcel_corridor(path, road_class))
+			0: masks.append_array(corridor(path, road_class, section))
+			1: masks.append_array(clearance_corridor(path, road_class, section))
+			2: masks.append_array(parcel_corridor(path, road_class, section))
 	return masks
 
 
@@ -103,18 +104,18 @@ static func prepare_neighborhood(region, neighborhood) -> void:
 	_recalculate_neighborhood(region, neighborhood)
 
 
-static func preview(region, points: PackedVector2Array, road_class: String, surface_paths: Array[PackedVector2Array] = []) -> Dictionary:
+static func preview(region, points: PackedVector2Array, road_class: String, surface_paths: Array[PackedVector2Array] = [], section: String = "") -> Dictionary:
 	var paths: Array[PackedVector2Array] = surface_paths.duplicate()
 	if paths.is_empty():
 		paths.append(points)
 	var masks: Array[PackedVector2Array] = []
-	var clearance_masks: Array[PackedVector2Array] = _masks_for_paths(paths, road_class, 1)
+	var clearance_masks: Array[PackedVector2Array] = _masks_for_paths(paths, road_class, 1, section)
 	var land_ha := 0.0
 	for path in paths:
 		if path.size() < 2:
 			continue
 		var dry_fraction: float = _dry_length_fraction(region, path)
-		for mask in corridor(path, road_class):
+		for mask in corridor(path, road_class, section):
 			masks.append(mask)
 			land_ha += _unclaimed_area(region, region.jurisdictions[0].polygon_km, mask) * 100.0 * dry_fraction
 	var affected: Array[Dictionary] = []
@@ -148,7 +149,7 @@ static func preview(region, points: PackedVector2Array, road_class: String, surf
 		var through_edges := PackedInt32Array()
 		if neighborhood.street_layout != null:
 			for surface_path in paths:
-				for block_id in _redevelopment_blocks(neighborhood.street_layout, surface_path, road_class, clearance_masks):
+				for block_id in _redevelopment_blocks(neighborhood.street_layout, surface_path, road_class, clearance_masks, Section.transit_only(section)):
 					if not block_ids.has(block_id):
 						block_ids.append(block_id)
 				if road_class == "Highway":
@@ -156,7 +157,7 @@ static func preview(region, points: PackedVector2Array, road_class: String, surf
 						if not bridge_edges.has(edge_id):
 							bridge_edges.append(edge_id)
 				elif road_class == "Arterial":
-					for edge_id in _arterial_through_edges(neighborhood.street_layout, surface_path, clearance_masks):
+					for edge_id in _arterial_through_edges(neighborhood.street_layout, surface_path, clearance_masks, Section.transit_only(section)):
 						if not through_edges.has(edge_id):
 							through_edges.append(edge_id)
 		local_bridge_cost += float(bridge_edges.size()) * 3000000.0
@@ -209,16 +210,17 @@ static func _dry_length_fraction(region, path: PackedVector2Array) -> float:
 	return dry / maxf(0.000001, total)
 
 
-static func apply(region, points: PackedVector2Array, road_class: String, project_id: int, impact: Dictionary) -> void:
+## `link_id`: the open road the land is for (a section edit), or -1 for a project's.
+static func apply(region, points: PackedVector2Array, road_class: String, project_id: int, impact: Dictionary, section: String = "", link_id: int = -1) -> void:
 	var surface_paths: Array[PackedVector2Array] = []
 	for path in impact.get("surface_paths", [points]):
 		surface_paths.append(path)
-	var clearance_masks: Array[PackedVector2Array] = _masks_for_paths(surface_paths, road_class, 1)
+	var clearance_masks: Array[PackedVector2Array] = _masks_for_paths(surface_paths, road_class, 1, section)
 	for item in impact.get("neighborhoods", []):
 		var neighborhood = region.neighborhoods[int(item["id"])]
 		_displace(neighborhood, int(item["homes"]), int(item["jobs"]))
 		_demolish_blocks(neighborhood, item.get("block_ids", PackedInt32Array()), clearance_masks, item.get("bridge_edges", PackedInt32Array()), item.get("through_edges", PackedInt32Array()))
-	var reservation:=_reservation(points, road_class, -1, project_id, surface_paths)
+	var reservation:=_reservation(points, road_class, link_id, project_id, surface_paths, section)
 	region.road_reservations.append(reservation)
 	var affected:Dictionary={}
 	for item in impact.get("neighborhoods",[]): affected[int(item.id)]=true
@@ -243,7 +245,7 @@ static func apply_to_new_neighborhood(region, neighborhood, timings:Dictionary={
 				highway_masks.append_array(reservation["clearance_masks"])
 		for reservation in region.road_reservations:
 			if reservation["road_class"] == "Arterial" and reservation["bounds"].intersects(neighborhood.street_layout.bounds):
-				var kept: PackedInt32Array = _arterial_through_edges(neighborhood.street_layout, reservation["points"], reservation["clearance_masks"])
+				var kept: PackedInt32Array = _arterial_through_edges(neighborhood.street_layout, reservation["points"], reservation["clearance_masks"], Section.transit_only(String(reservation.get("section", ""))))
 				kept.append_array(_arterial_meeting_edges(neighborhood.street_layout, reservation["points"]))
 				for edge_id in kept:
 					if not preserved.has(edge_id) and not _layout_edge_intersects_masks(neighborhood.street_layout, edge_id, highway_masks):
@@ -304,13 +306,13 @@ static func split_link_reservation(region, old_id: int, new_id: int, first: Pack
 			continue
 		var first_paths: Array[PackedVector2Array] = RoadTerrain.surface_paths(region, first, reservation["road_class"])
 		var second_paths: Array[PackedVector2Array] = RoadTerrain.surface_paths(region, second, reservation["road_class"])
-		var first_reservation: Dictionary = _reservation(first, reservation["road_class"], old_id, -1, first_paths)
+		var first_reservation: Dictionary = _reservation(first, reservation["road_class"], old_id, -1, first_paths, reservation.get("section", ""))
 		reservation["points"] = first_reservation["points"]
 		reservation["masks"] = first_reservation["masks"]
 		reservation["clearance_masks"] = first_reservation["clearance_masks"]
 		reservation["parcel_masks"] = first_reservation["parcel_masks"]
 		reservation["bounds"] = first_reservation["bounds"]
-		region.road_reservations.append(_reservation(second, reservation["road_class"], new_id, -1, second_paths))
+		region.road_reservations.append(_reservation(second, reservation["road_class"], new_id, -1, second_paths, reservation.get("section", "")))
 		return
 
 
@@ -391,9 +393,11 @@ static func _affected_blocks(layout, masks: Array[PackedVector2Array]) -> Packed
 	return affected
 
 
-static func _redevelopment_blocks(layout, points: PackedVector2Array, road_class: String, masks: Array[PackedVector2Array]) -> PackedInt32Array:
+## `crossed_only`: a busway or tramway rebuilds only the blocks it crosses, not
+## a block depth beside it (it brings no traffic to front onto).
+static func _redevelopment_blocks(layout, points: PackedVector2Array, road_class: String, masks: Array[PackedVector2Array], crossed_only: bool = false) -> PackedInt32Array:
 	var affected: PackedInt32Array = _affected_blocks(layout, masks)
-	if layout == null:
+	if layout == null or crossed_only:
 		return affected
 	# Re-parcel one block depth beside the right of way.  Keep all other
 	# neighborhood blocks and streets untouched.
@@ -490,7 +494,9 @@ static func _arterial_meeting_edges(layout, points: PackedVector2Array) -> Packe
 	return result
 
 
-static func _arterial_through_edges(layout, points: PackedVector2Array, masks: Array[PackedVector2Array]) -> PackedInt32Array:
+## `every`: keep every street crossing it (a busway or tramway, which streets
+## cross at grade), not one in every few.
+static func _arterial_through_edges(layout, points: PackedVector2Array, masks: Array[PackedVector2Array], every: bool = false) -> PackedInt32Array:
 	var chosen := PackedInt32Array()
 	if layout == null:
 		return chosen
@@ -523,6 +529,9 @@ static func _arterial_through_edges(layout, points: PackedVector2Array, masks: A
 	for option in options:
 		var station: float = option["station"]
 		var near_other := false
+		if every:
+			chosen.append(int(option["edge_id"]))
+			continue
 		for other in collector_stations:
 			if absf(station - other) < 0.18:
 				near_other = true
@@ -830,17 +839,20 @@ static func _building_displacement(region, neighborhood, new_masks: Array[Packed
 	return result
 
 
-static func _reservation(points: PackedVector2Array, road_class: String, link_id: int, project_id: int, surface_paths: Array[PackedVector2Array] = []) -> Dictionary:
+static func _reservation(points: PackedVector2Array, road_class: String, link_id: int, project_id: int, surface_paths: Array[PackedVector2Array] = [], section: String = "") -> Dictionary:
 	var paths: Array[PackedVector2Array] = surface_paths.duplicate()
 	if paths.is_empty():
 		paths.append(points)
-	var masks: Array[PackedVector2Array] = _masks_for_paths(paths, road_class, 0)
-	var clearance_masks: Array[PackedVector2Array] = _masks_for_paths(paths, road_class, 1)
-	var parcel_masks: Array[PackedVector2Array] = _masks_for_paths(paths, road_class, 2)
+	var masks: Array[PackedVector2Array] = _masks_for_paths(paths, road_class, 0, section)
+	var clearance_masks: Array[PackedVector2Array] = _masks_for_paths(paths, road_class, 1, section)
+	var parcel_masks: Array[PackedVector2Array] = _masks_for_paths(paths, road_class, 2, section)
 	var bounds := Rect2(points[0], Vector2.ZERO)
 	for point in points:
 		bounds = bounds.expand(point)
-	return {"points": points, "road_class": road_class, "link_id": link_id, "project_id": project_id, "masks": masks, "clearance_masks": clearance_masks, "parcel_masks": parcel_masks, "bounds": bounds.grow(width_for(road_class))}
+	var result: Dictionary = {"points": points, "road_class": road_class, "link_id": link_id, "project_id": project_id, "masks": masks, "clearance_masks": clearance_masks, "parcel_masks": parcel_masks, "bounds": bounds.grow(_width(road_class, section))}
+	if section != "":
+		result["section"] = section
+	return result
 
 
 static func _displace(neighborhood, homes: int, jobs: int) -> void:

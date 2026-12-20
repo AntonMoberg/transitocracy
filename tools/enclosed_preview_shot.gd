@@ -16,7 +16,9 @@ func _run() -> void:
 	var main = await Fixture.attach(self)
 	main.playing = false
 	main._on_map_mode_selected(0)
-	main._on_road_tool_selected(2)
+	main._on_road_tool_selected(1)
+	main.road_class_selector.select(1)
+	main.road_class_selector.item_selected.emit(1)
 	var region = main.region
 	var town: Rect2 = InfillSmoke._built_bounds(region, region.start_city_id)
 	var frame := Rect2()

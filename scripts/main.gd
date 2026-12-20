@@ -54,19 +54,30 @@ const SummaryPanel = preload("res://scripts/ui/summary_panel.gd")
 const ModeChoice = preload("res://scripts/simulation/mode_choice.gd")
 const TransitTool = preload("res://scripts/game/transit_tool.gd")
 const JunctionTool = preload("res://scripts/game/junction_tool.gd")
+const Section = preload("res://scripts/simulation/street_cross_section.gd")
 const CityView3D = preload("res://scripts/ui/city_view_3d.gd")
 const TransitNetwork = preload("res://scripts/simulation/transit_network.gd")
+const StreetPolicies = preload("res://scripts/simulation/street_policies.gd")
+const StreetLines = preload("res://scripts/simulation/street_lines.gd")
+const DistrictRedesign = preload("res://scripts/simulation/district_redesign.gd")
 ## Toolbar sections and road tool indices offered at each level.
-## Tools: 1 Collector, 2 Arterial, 3 Highway, 4 Junction, 5 Interchange,
-## 6 Widen, 7 Demolish.
+## Tools: 1 Road, 2 Highway, 3 Interchange, 4 Demolish, 5 Signs & lights.
 const LEVEL_TOOLS = {
 	"State": [["Map", "Statistics"], []],
-	"Region": [["Roads", "Map", "Statistics"], [1, 2, 3, 4, 5, 6, 7]],
-	"City": [["Roads", "Transit", "Zoning", "Map", "Statistics"], [1, 2, 4, 6, 7, 8]],
+	"Region": [["Roads", "Map", "Statistics"], [1, 2, 3, 4]],
+	"City": [["Roads", "Transit", "Zoning", "Map", "Statistics"], [1, 4, 5]],
 }
 ## Game speeds as (simulation mode, pace index). The mode is chosen for the player.
 const SPEED_PRESETS = [[MultiScaleTraffic.MINUTE, 1], [MultiScaleTraffic.HOUR, 0], [MultiScaleTraffic.DAY, 0]]
 const ANIMATED_MAP_REDRAW_INTERVAL_MS = 150
+## The road tools that draw: a collector or arterial of the chosen lanes
+## (ROAD_TOOL), or a highway.
+const ROAD_TOOL := "Road"
+## How near a click must be to a staged district's street to pick it.
+const STREET_PICK_KM := 0.02
+const DRAWN_ROADS = [ROAD_TOOL, "Highway"]
+## Classes the Road tool draws.
+const ROAD_CLASSES := ["Collector", "Arterial"]
 
 
 var region
@@ -112,6 +123,23 @@ var levels
 var summaries
 var transit_tool
 var junction_tool
+## The Road tool's class and lanes each way.
+var road_design: HBoxContainer
+## The selected city's or neighbourhood's street policies (StreetPolicies.AREA_GROUPS, picked streets).
+var street_policy_box: VBoxContainer
+## Picking streets by hand in an area's inspector, for lane policies on just
+## those (StreetPolicies.PICK_CHOICES): the area (-1 when not picking) and the
+## streets picked, as StreetPolicies.road_at gives them.
+var street_pick_area: int = -1
+var street_pick_refs: Array = []
+## The area's streets that can be picked (StreetPolicies.pick_candidates),
+## and the roads and policies they were found for.
+var street_pick_candidates: Array = []
+## A policy on picked streets whose streets are being picked again, or -1.
+var street_pick_editing: int = -1
+var street_pick_candidates_key: int = 0
+var road_class_selector: OptionButton
+var road_lanes_spin: SpinBox
 ## The active info view (InfoViews), and whether it switched the road traffic colours on.
 var info_view := ""
 var info_traffic_roads := false
@@ -147,6 +175,8 @@ var generation_start_pending:=false
 var generation_previous_playing:=false
 var generation_thread: Thread
 var road_rebuild_thread: Thread
+## The kind of region edit the worker is doing ("" for a plain rebuild).
+var _pending_edit_kind := ""
 var development_thread: Thread
 var development_job
 var development_dirty_cities: Array[int] = []
@@ -181,6 +211,11 @@ var district_plan_cache: Array = ["", {}]
 ## The block type palette and its buttons, shown in the shape bar while a
 ## district is staged.
 var fabric_controls: Array[Control] = []
+## The block type buttons, and the street class buttons shown instead of them
+## in Streets mode (StreetLines).
+var fabric_type_buttons: Array[Control] = []
+var street_class_buttons: Array[Control] = []
+var streets_mode_button: Button
 ## The info view before placing a district switched the map to Growth.
 var view_before_placing := "-"
 var last_road_rebuild_publish_us:int=0
@@ -419,6 +454,10 @@ func _input(event: InputEvent) -> void:
 	var focused_control := get_viewport().gui_get_focus_owner()
 	if focused_control is LineEdit or focused_control is TextEdit:
 		return
+	if street_pick_area >= 0 and key_event.keycode == KEY_ESCAPE:
+		stop_street_picking()
+		get_viewport().set_input_as_handled()
+		return
 	if transit_tool.drawing and key_event.keycode in [KEY_ESCAPE, KEY_BACKSPACE, KEY_ENTER, KEY_KP_ENTER]:
 		match key_event.keycode:
 			KEY_ESCAPE:
@@ -471,11 +510,12 @@ func _build_interface() -> void:
 	map_view.neighborhood_selected.connect(_on_neighborhood_selected)
 	map_view.candidate_selected.connect(_on_candidate_selected)
 	map_view.policy_point_clicked.connect(_on_policy_point)
+	map_view.street_pick_clicked.connect(_on_street_pick)
+	map_view.street_pick_hovered.connect(_on_street_pick_hover)
 	map_view.local_street_selected.connect(_on_local_street_selected)
 	map_view.jurisdiction_selected.connect(_on_map_jurisdiction_selected)
 	map_view.road_node_clicked.connect(_on_road_node_clicked)
 	map_view.road_link_clicked.connect(_on_road_link_clicked)
-	map_view.road_empty_clicked.connect(_on_road_empty_clicked)
 	map_view.road_draw_clicked.connect(_on_road_draw_clicked)
 	map_view.road_cancel_requested.connect(_cancel_road_preview)
 	map_view.embedded_controls_enabled = false
@@ -639,7 +679,7 @@ func _build_interface() -> void:
 	hud.add_child(map_mode_selector)
 	map_mode_selector.hide()
 	road_tool_selector = OptionButton.new()
-	for tool_name in ["Inspect", "Collector", "Arterial", "Highway", "Junction", "Interchange", "Widen", "Demolish", JunctionTool.TITLE]:
+	for tool_name in ["Inspect", ROAD_TOOL, "Highway", "Interchange", "Demolish", JunctionTool.TITLE]:
 		road_tool_selector.add_item(tool_name)
 	road_tool_selector.item_selected.connect(_on_road_tool_selected)
 	hud.add_child(road_tool_selector)
@@ -648,6 +688,29 @@ func _build_interface() -> void:
 		var title: String = road_tool_selector.get_item_text(index)
 		hud.add_tool(title,index,"Roads",Callable(self,"_choose_hud_tool"))
 	hud.slots.Roads.move_child(hud.slots.RoadsTools,0)
+	road_design = HBoxContainer.new()
+	road_design.visible = false
+	road_class_selector = OptionButton.new()
+	road_class_selector.focus_mode = Control.FOCUS_NONE
+	road_class_selector.tooltip_text = "Collector: a through street. Arterial: a main road, on its wider right of way."
+	for road_class in ROAD_CLASSES:
+		road_class_selector.add_item(road_class)
+	road_class_selector.item_selected.connect(func(_index: int) -> void:
+		road_lanes_spin.max_value = Section.max_lanes(_road_class())
+		road_lanes_spin.value = RoadLinkData.default_lanes(_road_class())
+		_on_road_draw_selected(0))
+	road_design.add_child(road_class_selector)
+	var lanes_title := Label.new()
+	lanes_title.text = "Lanes"
+	road_design.add_child(lanes_title)
+	road_lanes_spin = SpinBox.new()
+	road_lanes_spin.min_value = 1
+	road_lanes_spin.max_value = Section.max_lanes(ROAD_CLASSES[0])
+	road_lanes_spin.value = RoadLinkData.default_lanes(ROAD_CLASSES[0])
+	road_lanes_spin.tooltip_text = "Car lanes each way"
+	road_lanes_spin.value_changed.connect(func(_value: float) -> void: _on_road_draw_selected(0))
+	road_design.add_child(road_lanes_spin)
+	road_controls.add_child(road_design)
 	road_draw_selector = OptionButton.new()
 	for mode_name in [RoadRouteBuilder.STRAIGHT, RoadRouteBuilder.CURVED]:
 		road_draw_selector.add_item(mode_name)
@@ -825,6 +888,9 @@ func _build_interface() -> void:
 	policy_input.custom_minimum_size.x = 105
 	policy_input.value_changed.connect(_on_policy_changed)
 	jurisdiction_policy_controls.add_child(policy_input)
+	street_policy_box = VBoxContainer.new()
+	street_policy_box.visible = false
+	inspector_controls.add_child(street_policy_box)
 	inspector_controls.add_child(HSeparator.new())
 	open_area_button = Button.new()
 	open_area_button.visible = false
@@ -891,14 +957,13 @@ func _build_hud_map_controls() -> void:
 func _on_hud_section(value: String) -> void:
 	if value != "Transit" and transit_tool.drawing:
 		transit_tool.cancel()
+	# Street policies show on the map while transit is planned.
+	_show_street_policies(value == "Transit" or street_pick_area >= 0)
 	_on_map_mode_selected(2 if value=="Zoning" else 0)
 	_on_road_tool_selected(0)
 	var available: Array = LEVEL_TOOLS.get(levels.level() if region != null else "State", [[], []])[1]
 	if value == "Roads":
-		for index in [1, 2, 3, 4, 5, 6, 7]:
-			if index in available or region == null:
-				_on_road_tool_selected(index)
-				break
+		_on_road_tool_selected(available[0] if not available.is_empty() and region != null else 1)
 	elif value=="Statistics": hud.hide_inspector()
 
 
@@ -1195,6 +1260,7 @@ func _on_jurisdiction_selected(area_id: int, show_panel: bool = true) -> void:
 			policy_options = [{"label": "Parking fee", "property": "parking_fee", "max": 50.0, "step": 0.25, "percent": false}]
 	for option in policy_options:
 		policy_selector.add_item(option["label"])
+	_refresh_street_policy_box()
 	state_tax_controls.visible = area.kind == "State"
 	jurisdiction_policy_controls.visible = not policy_options.is_empty()
 	_on_policy_selected(0)
@@ -2095,7 +2161,7 @@ func _on_map_mode_selected(index: int) -> void:
 	hud.trips_toggle.set_pressed_no_signal(index==1)
 	map_view.set_map_mode(["Roads", "Trips", "Zoning"][index])
 	road_tool_selector.visible = false
-	road_draw_selector.visible = index == 0 and road_tool_selector.get_item_text(road_tool_selector.selected) in ["Collector", "Arterial", "Highway"]
+	road_draw_selector.visible = index == 0 and road_tool_selector.get_item_text(road_tool_selector.selected) in DRAWN_ROADS
 	road_snap_toggle.visible = road_draw_selector.visible
 	road_build_button.visible = index == 0 and not road_draw_selector.visible
 	road_cancel_button.visible = index == 0 and not road_draw_selector.visible
@@ -2175,10 +2241,11 @@ func _on_road_tool_selected(index: int) -> void:
 	var status_parent: Control = hud.slots.Roads
 	if road_status_label.get_parent()!=status_parent: road_status_label.reparent(status_parent)
 	map_view.set_road_tool(road_tool_selector.get_item_text(index))
-	road_draw_selector.visible = road_tool_selector.get_item_text(index) in ["Collector", "Arterial", "Highway"]
+	road_draw_selector.visible = road_tool_selector.get_item_text(index) in DRAWN_ROADS
 	road_snap_toggle.visible = road_draw_selector.visible
 	road_build_button.text = "Demolish" if road_tool_selector.get_item_text(index) == "Demolish" else "Build"
 	junction_tool.set_active(road_tool_selector.get_item_text(index) == JunctionTool.TITLE)
+	road_design.visible = road_tool_selector.get_item_text(index) == ROAD_TOOL
 	road_build_button.visible = not road_draw_selector.visible and not junction_tool.visible
 	road_cancel_button.visible = road_build_button.visible
 	road_status_label.visible = not junction_tool.visible
@@ -2198,6 +2265,7 @@ func _on_road_snap_toggled(_enabled: bool) -> void:
 
 func _update_road_snapping() -> void:
 	road_draw.road_class = _road_class()
+	road_draw.lanes = _road_lanes()
 	road_draw.mode = _road_draw_mode()
 	road_draw.snapping = road_snap_toggle.button_pressed
 	map_view.set_road_input_mode(_road_draw_mode(), road_snap_toggle.button_pressed)
@@ -2211,9 +2279,16 @@ func _road_class() -> String:
 	match road_tool_selector.get_item_text(road_tool_selector.selected):
 		"Highway":
 			return RoadLinkData.HIGHWAY
-		"Collector":
-			return RoadLinkData.COLLECTOR
+		ROAD_TOOL:
+			return ROAD_CLASSES[maxi(0, road_class_selector.selected)]
 	return RoadLinkData.ARTERIAL
+
+
+## Car lanes each way the Road tool draws (0: the class's usual).
+func _road_lanes() -> int:
+	if road_tool_selector.get_item_text(road_tool_selector.selected) == ROAD_TOOL:
+		return int(road_lanes_spin.value)
+	return 0
 
 
 func _on_road_node_clicked(node_id: int) -> void:
@@ -2242,26 +2317,16 @@ func _on_road_link_clicked(link_id: int, world_position: Vector2) -> void:
 		deferred_region_edits.append(Callable(self, "_on_road_link_clicked").bind(link_id, world_position))
 		return
 	var tool_name: String = road_tool_selector.get_item_text(road_tool_selector.selected)
-	if tool_name != "Junction":
-		hud.show_inspector()
-		map_view.selected_local_street = Vector2i(-1, -1)
-		selected_road_link_id = link_id
-		_refresh_toll_controls()
-		map_view.set_selected_road_link(link_id)
-		_show_road_inspector(link_id)
-		_show_road_users(link_id)
+	hud.show_inspector()
+	map_view.selected_local_street = Vector2i(-1, -1)
+	selected_road_link_id = link_id
+	_refresh_toll_controls()
+	map_view.set_selected_road_link(link_id)
+	_show_road_inspector(link_id)
+	_show_road_users(link_id)
 	match tool_name:
-		"Junction":
-			var result: Dictionary = RoadPlanner.add_junction(region, world_position, link_id)
-			road_status_label.text = "Junction added." if result["ok"] else result["reason"]
-			if result["ok"]:
-				_rebuild_after_road_change()
 		"Interchange":
 			pending_road_preview = RoadPlanner.interchange_preview(region, -1, link_id, world_position, _current_day_key())
-			map_view.set_road_preview(-1, PackedVector2Array(), pending_road_preview)
-			_update_road_status()
-		"Widen":
-			pending_road_preview = RoadPlanner.widen_preview(region, link_id, _current_day_key())
 			map_view.set_road_preview(-1, PackedVector2Array(), pending_road_preview)
 			_update_road_status()
 		"Demolish":
@@ -2270,18 +2335,6 @@ func _on_road_link_clicked(link_id: int, world_position: Vector2) -> void:
 			_update_road_status()
 		_:
 			_update_road_status()
-
-
-func _on_road_empty_clicked(world_position: Vector2) -> void:
-	if _region_snapshot_busy():
-		deferred_region_edits.append(Callable(self, "_on_road_empty_clicked").bind(world_position))
-		return
-	var tool_name: String = road_tool_selector.get_item_text(road_tool_selector.selected)
-	if tool_name == "Junction":
-		var result: Dictionary = RoadPlanner.add_junction(region, world_position)
-		road_status_label.text = "Junction added." if result["ok"] else result["reason"]
-		if result["ok"]:
-			_rebuild_after_road_change()
 
 
 ## Road drawing: every click starts the road, bends a curve or queues a
@@ -2330,6 +2383,7 @@ func _start_region_edit(request:Dictionary) -> void:
 		road_status_label.text="Could not start construction planning. Please retry."
 		return
 	road_rebuild_thread=worker
+	_pending_edit_kind=String(request.get("kind",""))
 	road_build_button.disabled=true
 	discard_road_rebuild=false
 	_discard_pending_day()
@@ -2405,6 +2459,7 @@ func _rebuild_after_road_change(changed_city_ids: Array[int] = [], new_district_
 	var task := Callable(RoadRebuild, "build").bind(region, traffic_state, calendar_clock.unix_seconds, changed_city_ids, flow_profile, new_district_only)
 	if worker.start(task, Thread.PRIORITY_NORMAL) == OK:
 		road_rebuild_thread = worker
+		_pending_edit_kind = ""
 		discard_road_rebuild = false
 		map_view.set_traffic_profile(null)
 		map_view.set_recorded_bin(0, 0)
@@ -2432,8 +2487,13 @@ func _rebuild_after_road_change(changed_city_ids: Array[int] = [], new_district_
 func _poll_road_rebuild() -> void:
 	if road_rebuild_thread == null or road_rebuild_thread.is_alive():
 		return
-	var result: Dictionary = road_rebuild_thread.wait_to_finish()
+	var finished: Variant = road_rebuild_thread.wait_to_finish()
 	road_rebuild_thread = null
+	# A worker that hit a script error returns nothing: say so and carry on
+	# rather than wait for it forever.
+	var result: Dictionary = finished if finished is Dictionary else {"edit_failed": true, "reason": "That change failed (an error in the game; see the Output panel).", "edit_kind": _pending_edit_kind}
+	if not finished is Dictionary:
+		push_error("The road and district worker returned nothing for a %s edit." % _pending_edit_kind)
 	if discard_road_rebuild:
 		discard_road_rebuild = false
 		road_draw.finish_sent()
@@ -2448,14 +2508,20 @@ func _poll_road_rebuild() -> void:
 		if result.edit_kind=="join_city" and selected_jurisdiction_id >= 0:
 			_refresh_join_button(region.jurisdictions[selected_jurisdiction_id])
 			join_city_button.text = result.reason
-		if result.edit_kind in ["place_district", "fill_gap"]:
+		if result.edit_kind in ["place_district", "fill_gap", "redesign_streets"]:
 			district_status.text=result.reason
 		if result.edit_kind=="parks":
 			_request_park_preview()
 			park_status.text=result.reason+"\nRefreshing park preview…"
 		return
 	if result.is_empty() or not result["errors"].is_empty():
-		push_error("Road recalculation failed.")
+		var errors: PackedStringArray = result.get("errors", PackedStringArray(["no result"]))
+		push_error("Road recalculation failed: %s" % "; ".join(errors))
+		# The change is not kept: say why where it was asked for.
+		var reason: String = "That change was not kept: %s" % (errors[0] if not errors.is_empty() else "the region did not check out")
+		road_status_label.text = reason
+		if result.get("edit_kind", "") in ["place_district", "fill_gap"]:
+			district_status.text = reason
 		return
 	var publish_started:=Time.get_ticks_usec()
 	last_road_rebuild_stages_us=result.get("stages_us",{})
@@ -2486,7 +2552,10 @@ func _poll_road_rebuild() -> void:
 	if edit_kind == "place_district":
 		_update_district_ghost()
 		district_status.text = "District placed. Its streets open as the town grows."
-	if edit_kind in ["road", "road_segments", "parks", "join_city", "place_district", "fill_gap"]:
+	if edit_kind == "redesign_streets":
+		var done: Dictionary = result.edit_outcome
+		district_status.text = "Streets redesigned for $%s: %d block%s rebuilt." % [_format_count(done.cost), done.blocks, "s" if done.blocks != 1 else ""]
+	if edit_kind in ["road", "road_segments", "parks", "join_city", "place_district", "fill_gap", "redesign_streets"]:
 		undo_stack.push_region(_edit_label(result), old_data["region"], traffic_state.day_key)
 	if levels.area_id >= region.jurisdictions.size() or not levels.can_enter(levels.area_id) and levels.area_id != levels.home_area():
 		levels.reset()
@@ -2651,7 +2720,7 @@ func _show_road_inspector(link_id: int) -> void:
 	var queue: Vector2 = road_metrics["queue"]
 	var time: Vector2 = road_metrics["time"]
 	var sample_label: String = road_metrics["label"]
-	var capacity: float = RoadGraph.capacity_per_lane(link.road_class) * link.lanes_per_direction
+	var capacity: float = RoadGraph.link_capacity(link)
 	var project_text := ""
 	for project in region.road_projects:
 		if project.target_link_id == link_id:
@@ -3001,6 +3070,34 @@ func _build_fabric_controls() -> void:
 		button.tooltip_text = "Automatic: what the town would build here, denser towards its centre." if fabric == UrbanFabric.AUTO else UrbanFabric.FABRICS[fabric].blurb
 		button.pressed.connect(_set_staged_fabric.bind(fabric))
 		_add_fabric_control(button)
+		fabric_type_buttons.append(button)
+	# Streets mode: pick grid lines and give them a class.
+	for street_class in [StreetLines.AUTO] + StreetLines.CLASSES:
+		var button := Button.new()
+		button.text = street_class
+		button.focus_mode = Control.FOCUS_NONE
+		button.custom_minimum_size = Vector2(0, 72)
+		button.tooltip_text = {StreetLines.AUTO: "Automatic: the class the district's layout picks.", "Local": "Local street: 20 m of right of way, room for a bus or tram lane, or a bike lane, or both.", "Collector": "Collector, a through street: 22 m of right of way, room for a bus or tram lane and a protected bike lane.", "Arterial": "Arterial, a main road on 30 m; the district builds it as a road it manages, joined to the road it meets at its edge."}[street_class]
+		button.pressed.connect(_set_staged_street_class.bind(street_class))
+		_add_fabric_control(button)
+		street_class_buttons.append(button)
+	_add_fabric_control(VSeparator.new())
+	streets_mode_button = Button.new()
+	streets_mode_button.text = "Streets"
+	streets_mode_button.toggle_mode = true
+	streets_mode_button.focus_mode = Control.FOCUS_NONE
+	streets_mode_button.custom_minimum_size = Vector2(0, 72)
+	streets_mode_button.name = "FabricStreets"
+	streets_mode_button.tooltip_text = "Streets: click a street to pick its whole grid line (shift adds), then choose its class. The class fixes how much land the street will ever have."
+	streets_mode_button.toggled.connect(func(_on: bool) -> void:
+		if district_staged.has("redesign"):
+			streets_mode_button.set_pressed_no_signal(true) # a redesign is all streets
+			return
+		if not district_staged.is_empty():
+			district_staged.lines = {}
+		_refresh_staged_controls()
+		_refresh_staged_ghost())
+	_add_fabric_control(streets_mode_button)
 	_add_fabric_control(VSeparator.new())
 	district_join_button = Button.new()
 	district_join_button.toggle_mode = true
@@ -3052,9 +3149,11 @@ func _stage_district(ghost: Dictionary) -> void:
 	var neighbours: Array = DistrictTemplates.neighbours(region, DistrictTemplates.outline(placement))
 	if joins >= 0 and neighbours.has(joins):
 		placement["joins"] = joins
-	district_staged = {"placement": placement, "city_id": ghost.city_id, "layout": layout, "auto": UrbanFabric.preview(region, ghost.city_id, layout), "chosen": {}, "selected": {}, "neighbours": neighbours}
+	district_staged = {"placement": placement, "city_id": ghost.city_id, "layout": layout, "auto": UrbanFabric.preview(region, ghost.city_id, layout), "chosen": {}, "selected": {}, "neighbours": neighbours, "lines": {}}
 	for control in hud.shape_row.get_children():
 		control.visible = fabric_controls.has(control)
+	streets_mode_button.set_pressed_no_signal(false)
+	_refresh_staged_controls()
 	_refresh_district_join()
 	_refresh_staged_ghost()
 
@@ -3127,6 +3226,9 @@ func _staged_fabric(index: int) -> String:
 func _click_staged_block(point: Vector2, add: bool) -> void:
 	if district_staged.is_empty():
 		return
+	if streets_mode_button.button_pressed:
+		_click_staged_street(point, add)
+		return
 	var hit := -1
 	var blocks: Array = district_staged.layout.blocks
 	for index in range(blocks.size()):
@@ -3167,6 +3269,113 @@ func _set_staged_fabric(fabric: String) -> void:
 	_refresh_staged_ghost()
 
 
+## Block types or, in Streets mode, street classes.
+func _refresh_staged_controls() -> void:
+	var streets: bool = streets_mode_button != null and streets_mode_button.button_pressed and not district_staged.is_empty()
+	for button in fabric_type_buttons:
+		button.visible = not district_staged.is_empty() and not streets
+	for button in street_class_buttons:
+		button.visible = streets
+
+
+## Streets mode: a click picks the grid line of the street under it (shift
+## adds or removes lines).
+func _click_staged_street(point: Vector2, add: bool) -> void:
+	var layout = district_staged.layout
+	var best: float = STREET_PICK_KM
+	var hit: String = ""
+	for edge_id in range(layout.edges.size()):
+		var ends: Vector2 = layout.edges[edge_id]
+		var first: Vector2 = layout.nodes[int(ends.x)]
+		var last: Vector2 = layout.nodes[int(ends.y)]
+		var distance: float = point.distance_to(Geometry2D.get_closest_point_to_segment(point, first, last))
+		if distance < best:
+			best = distance
+			hit = StreetLines.key(first, last)
+	if add:
+		if hit != "":
+			if district_staged.lines.has(hit):
+				district_staged.lines.erase(hit)
+			else:
+				district_staged.lines[hit] = true
+	else:
+		district_staged.lines = {} if hit == "" else {hit: true}
+	_refresh_staged_ghost()
+
+
+## Gives the picked lines a class (or Auto) and lays the district out again:
+## a wider class keeps its street where it was and the blocks beside it get
+## shallower. Block types chosen stay with their blocks.
+func _set_staged_street_class(street_class: String) -> void:
+	if district_staged.is_empty() or district_staged.lines.is_empty():
+		district_status.text = "Click a street first (shift adds more), then pick its class."
+		return
+	var placement: Dictionary = district_staged.placement.duplicate(true)
+	var classes: Dictionary = placement.get("street_classes", {}).duplicate()
+	for line in district_staged.lines:
+		if street_class == StreetLines.AUTO:
+			classes.erase(line)
+		else:
+			classes[line] = street_class
+	if classes.is_empty():
+		placement.erase("street_classes")
+	else:
+		placement["street_classes"] = classes
+	if district_staged.has("redesign"):
+		_preview_redesign(placement)
+		return
+	var generated: Dictionary = _district_plan(district_staged.city_id, placement)
+	if generated.has("reason"):
+		district_status.text = "Not with that class: %s" % generated.reason
+		return
+	# Blocks are matched by where they lie: the streets stay put.
+	var old_blocks: Array = district_staged.layout.blocks
+	var layout = generated.layout
+	var chosen: Dictionary = {}
+	for index in district_staged.chosen:
+		if index >= old_blocks.size():
+			continue
+		var at: Vector2 = UrbanFabric.block_center(old_blocks[index])
+		for other in range(layout.blocks.size()):
+			if Geometry2D.is_point_in_polygon(at, layout.blocks[other].polygon):
+				chosen[other] = district_staged.chosen[index]
+				break
+	district_staged.placement = placement
+	district_staged.layout = layout
+	district_staged.auto = UrbanFabric.preview(region, district_staged.city_id, layout)
+	district_staged.chosen = chosen
+	district_staged.selected = {}
+	_refresh_staged_ghost()
+
+
+## A redesign's classes: the layout it would have, the blocks it rebuilds
+## and the cost, shown on the ghost.
+func _preview_redesign(placement: Dictionary) -> void:
+	var neighborhood = region.neighborhoods[int(district_staged.redesign)]
+	district_staged.placement = placement
+	var found: Dictionary = DistrictRedesign.plan(region, neighborhood, placement.get("street_classes", {}))
+	district_staged.preview = found
+	var lost: Array = []
+	if found.has("layout"):
+		district_staged.layout = found.layout
+		for block_id in found.blocks:
+			lost.append(neighborhood.street_layout.blocks[block_id].polygon)
+	else:
+		district_staged.layout = neighborhood.street_layout
+	district_staged.lost = lost
+	_refresh_staged_ghost()
+
+
+func _redesign_status() -> String:
+	var found: Dictionary = district_staged.get("preview", {})
+	if found.is_empty() or found.get("reason", "") == DistrictRedesign.NOTHING:
+		return "Click a street to pick its grid line (shift adds), then pick a class"
+	if found.has("reason"):
+		return "Not possible: %s." % found.reason
+	var losses: String = "no lots lost" if found.blocks.is_empty() else "%d block%s rebuilt; %d homes and %d jobs move out" % [found.blocks.size(), "s" if found.blocks.size() != 1 else "", found.homes, found.jobs]
+	return "%d street%s change class · %s · $%s" % [found.edges.size(), "s" if found.edges.size() != 1 else "", losses, _format_count(found.cost)]
+
+
 func _refresh_staged_ghost() -> void:
 	var blocks: Array = district_staged.layout.blocks
 	var tiles: Array = []
@@ -3177,7 +3386,34 @@ func _refresh_staged_ghost() -> void:
 			continue
 		tiles.append({"polygon": blocks[index].polygon, "color": UrbanFabric.COLORS[fabric], "selected": district_staged.selected.has(index), "chosen": district_staged.chosen.has(index)})
 		counts[fabric] = int(counts.get(fabric, 0)) + 1
-	map_view.district_ghost = {"staged": true, "polygon": DistrictTemplates.outline(district_staged.placement), "streets": [], "tiles": tiles, "ok": true, "city_id": district_staged.city_id, "placement": district_staged.placement}
+	# Its streets by class, as line weight; picked lines stand out.
+	var lines: Array = []
+	var layout = district_staged.layout
+	var picked_lines: Dictionary = district_staged.get("lines", {})
+	for edge_id in range(layout.edges.size()):
+		var ends: Vector2 = layout.edges[edge_id]
+		var first: Vector2 = layout.nodes[int(ends.x)]
+		var last: Vector2 = layout.nodes[int(ends.y)]
+		var on_picked := false
+		for line in picked_lines:
+			if StreetLines.painted({line: "x"}, first, last) != "":
+				on_picked = true
+				break
+		lines.append({"points": PackedVector2Array([first, last]), "class": layout.classes[edge_id], "selected": on_picked})
+	var outline: PackedVector2Array = layout.polygon if district_staged.has("redesign") else DistrictTemplates.outline(district_staged.placement)
+	map_view.district_ghost = {"staged": true, "polygon": outline, "streets": [], "lines": lines, "tiles": [] if district_staged.has("redesign") else tiles, "lost": district_staged.get("lost", []), "ok": true, "city_id": district_staged.city_id, "placement": district_staged.placement}
+	if district_staged.has("redesign"):
+		var picked_count: int = picked_lines.size()
+		district_status.text = ("%d line%s picked · " % [picked_count, "s" if picked_count != 1 else ""] if picked_count > 0 else "") + _redesign_status()
+		district_status.tooltip_text = "Local 20 m, Collector 22 m, Arterial 30 m of right of way. Auto keeps a line as built. Lots shown red are demolished and rebuilt; the town pays the street works, demolition and rebuilding, and compensation."
+		map_view.refresh_dynamic()
+		return
+	if streets_mode_button != null and streets_mode_button.button_pressed:
+		var picked: int = picked_lines.size()
+		district_status.text = ("%d line%s picked · shift-click adds; pick a class" % [picked, "s" if picked != 1 else ""]) if picked > 0 else "Click a street to pick its grid line (shift adds), then pick a class"
+		district_status.tooltip_text = "Local 20 m, Collector 22 m, Arterial 30 m of right of way. Auto is what the layout picks."
+		map_view.refresh_dynamic()
+		return
 	var mix: Array = []
 	for fabric in UrbanFabric.ORDER:
 		if counts.has(fabric):
@@ -3194,6 +3430,16 @@ func _build_staged_district() -> void:
 		return
 	if _region_snapshot_busy():
 		district_status.text = "Still building the last change…"
+		return
+	if district_staged.has("redesign"):
+		var found: Dictionary = district_staged.get("preview", {})
+		if found.is_empty() or found.has("reason"):
+			district_status.text = _redesign_status()
+			return
+		var request: Dictionary = {"kind": "redesign_streets", "neighborhood_id": int(district_staged.redesign), "street_classes": district_staged.placement.get("street_classes", {}).duplicate(), "day_key": traffic_state.day_key}
+		_unstage_district(false)
+		district_status.text = "Rebuilding the district's streets…"
+		_start_region_edit(request)
 		return
 	var placement: Dictionary = district_staged.placement.duplicate()
 	placement["fabrics"] = district_staged.chosen.duplicate()
@@ -3432,6 +3678,8 @@ func _edit_label(result: Dictionary) -> String:
 			return "Place district"
 		"fill_gap":
 			return "Fill gap"
+		"redesign_streets":
+			return "Redesign streets"
 		"join_city":
 			return "Join %s" % region.cities[int(outcome.get("joined", 0))].name if outcome.has("joined") else "Join town"
 		"road_segments":
@@ -3484,6 +3732,7 @@ func _undo() -> void:
 		return
 	pending_undo_label = entry.label
 	road_rebuild_thread = worker
+	_pending_edit_kind = ""
 	discard_road_rebuild = false
 	_discard_pending_day()
 	road_status_label.text = "Undoing %s…" % entry.label
@@ -3558,7 +3807,11 @@ func record_transit_undo(label: String, undo: Callable) -> void:
 
 
 ## Lines changed: today's car demand, prepared days and the money all follow.
+## Line policies follow the lines (StreetPolicies.resolve).
 func _on_transit_changed() -> void:
+	if StreetPolicies.resolve(region).changed:
+		map_view.refresh_static()
+	_refresh_street_policy_box()
 	TransitNetwork.settle_day(region, region.transit_riders)
 	if traffic_state != null and flow_profile != null:
 		MultiScaleTraffic.refresh_demand(region, flow_profile, traffic_state)
@@ -3573,6 +3826,415 @@ func _on_transit_changed() -> void:
 ## Kilometres per screen pixel in the view showing, for picking stops by click.
 func transit_pick_km() -> float:
 	return 1.0 / maxf(0.001, map_view._map_scale() * map_view.zoom)
+
+
+# --- Street policies ------------------------------------------------------------
+
+## Changes the street policies now, or once background workers release the
+## region: `change` returns the cost charged ({cost}); undo puts the policies
+## back and refunds it.
+func edit_street_policies(label: String, change: Callable) -> void:
+	if region == null:
+		return
+	if _region_snapshot_busy():
+		deferred_region_edits.append(func() -> void: edit_street_policies(label, change))
+		return
+	var before: Array = region.street_policies.duplicate(true)
+	var next_id: int = region.next_street_policy_id
+	var treasuries: Dictionary = {}
+	for index in range(region.jurisdictions.size()):
+		treasuries[index] = region.jurisdictions[index].treasury
+	change.call()
+	# What the change charged, by payer, to refund on undo.
+	var spent: Dictionary = {}
+	for index in treasuries:
+		var paid: float = float(treasuries[index]) - region.jurisdictions[index].treasury
+		if paid > 0.0:
+			spent[index] = paid
+	if recording_undo:
+		undo_stack.push_action(label, func() -> void:
+			region.street_policies.assign(before.duplicate(true))
+			region.next_street_policy_id = next_id
+			for index in spent:
+				region.jurisdictions[index].treasury += float(spent[index])
+			_on_transit_changed(), _current_day_key())
+	_on_transit_changed()
+
+
+## The selected city's or neighbourhood's street policies: a row for each
+## area policy (StreetPolicies.AREA_GROUPS), its options in a list; then
+## picking streets by hand for lane policies on just those, and the policies
+## made so.
+func _refresh_street_policy_box() -> void:
+	if street_policy_box == null:
+		return
+	for child in street_policy_box.get_children():
+		street_policy_box.remove_child(child)
+		child.queue_free()
+	_focus_streets([])
+	var area_id: int = selected_jurisdiction_id
+	var shown: bool = region != null and area_id >= 0 and area_id < region.jurisdictions.size() and region.jurisdictions[area_id].kind in ["City", "Neighborhood"] and _area_joined(area_id)
+	street_policy_box.visible = shown
+	if street_pick_area >= 0 and (not shown or street_pick_area != area_id):
+		stop_street_picking(false)
+	if not shown:
+		return
+	street_policy_box.add_child(_street_heading("STREETS"))
+	for group in StreetPolicies.AREA_GROUPS:
+		_add_area_row(area_id, group)
+	_add_street_picking(area_id)
+	var area = region.jurisdictions[area_id]
+	if area.kind == "Neighborhood" and not area.neighborhood_ids.is_empty():
+		var neighborhood = region.neighborhoods[area.neighborhood_ids[0]]
+		if DistrictRedesign.can_redesign(neighborhood):
+			var redesign := Button.new()
+			redesign.text = "Redesign streets…"
+			redesign.focus_mode = Control.FOCUS_NONE
+			redesign.tooltip_text = "Give this district's grid lines another class. Streets stay where they are; lots that no longer fit beside a wider street are demolished and rebuilt, and their residents move out."
+			redesign.pressed.connect(redesign_district_streets.bind(neighborhood.id))
+			street_policy_box.add_child(redesign)
+
+
+func _street_heading(text: String) -> Label:
+	var heading := Label.new()
+	heading.text = text
+	heading.add_theme_font_size_override("font_size", 12)
+	heading.add_theme_color_override("font_color", Color("287b88"))
+	return heading
+
+
+func _street_note(text: String) -> Label:
+	var note := Label.new()
+	note.text = text
+	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	note.add_theme_font_size_override("font_size", 12)
+	note.add_theme_color_override("font_color", GameHUD.MUTED)
+	return note
+
+
+## An area policy's row: its label and a list of its options, the enacted
+## one chosen, with its coverage below. Opening the list shows what each
+## other option would cost and how much of it fits, in its tooltip.
+func _add_area_row(area_id: int, group: Dictionary) -> void:
+	var enacted: Dictionary = StreetPolicies.area_policy(region, area_id, group)
+	var row := HBoxContainer.new()
+	var label := Label.new()
+	label.text = group.label
+	label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	label.tooltip_text = group.tip
+	label.mouse_filter = Control.MOUSE_FILTER_PASS
+	row.add_child(label)
+	var choice := OptionButton.new()
+	choice.focus_mode = Control.FOCUS_NONE
+	choice.custom_minimum_size.x = 104
+	choice.tooltip_text = "%s Fits into each road's right of way; roads are never widened. Paid for by the km when enacted; repealing is free." % group.tip
+	for option in group.options:
+		choice.add_item(option[0])
+	var current: int = 0
+	for index in range(group.options.size()):
+		if not enacted.is_empty() and group.options[index][1] == enacted.kind:
+			current = index
+	choice.select(current)
+	choice.get_popup().about_to_popup.connect(func() -> void:
+		for index in range(group.options.size()):
+			var kind: String = group.options[index][1]
+			var tip: String = "Free; the lanes come out." if kind == "" else ""
+			if kind != "" and index != current:
+				tip = StreetPolicies.preview_text(StreetPolicies.preview(region, kind, StreetPolicies.area_scope(area_id, group), {}, int(enacted.get("id", -1))))
+			choice.get_popup().set_item_tooltip(index, tip))
+	choice.item_selected.connect(func(index: int) -> void: set_area_policy(area_id, group, String(group.options[index][1])))
+	row.add_child(choice)
+	street_policy_box.add_child(row)
+	if not enacted.is_empty():
+		street_policy_box.add_child(_street_note(StreetPolicies.coverage_text(region, int(enacted.id))))
+
+
+## Sets an area policy's row to `kind` ("" for none): the option enacted
+## before is repealed, in the same step (one Undo).
+func set_area_policy(area_id: int, group: Dictionary, kind: String) -> void:
+	var enacted: Dictionary = StreetPolicies.area_policy(region, area_id, group)
+	if (enacted.is_empty() and kind == "") or (not enacted.is_empty() and enacted.kind == kind):
+		return
+	edit_street_policies(String(group.label), func() -> void:
+		var before: Dictionary = StreetPolicies.area_policy(region, area_id, group)
+		if not before.is_empty():
+			StreetPolicies.repeal(region, int(before.id))
+		if kind != "":
+			StreetPolicies.enact(region, kind, StreetPolicies.area_scope(area_id, group), {}, -1, _current_day_key()))
+
+
+## The inspector's streets picked by hand: a button to start or stop
+## picking; while picking, what is picked and the lane policies to give it,
+## each with what it would cost and how much fits (or, editing a policy,
+## saving its new streets); and the policies already given picked streets
+## here, each to edit or repeal, its streets highlighted under the pointer.
+func _add_street_picking(area_id: int) -> void:
+	street_policy_box.add_child(_street_heading("PICKED STREETS"))
+	var picking: bool = street_pick_area == area_id
+	var editing: Dictionary = StreetPolicies.find(region, street_pick_editing) if picking and street_pick_editing >= 0 else {}
+	var pick_button := Button.new()
+	pick_button.text = ("Cancel editing" if not editing.is_empty() else "Done picking streets") if picking else "Pick streets…"
+	pick_button.toggle_mode = true
+	pick_button.button_pressed = picking
+	pick_button.focus_mode = Control.FOCUS_NONE
+	pick_button.tooltip_text = "Click streets here to pick them, then give just those a lane policy. It fits into each street's right of way; streets are never widened."
+	pick_button.toggled.connect(func(on: bool) -> void:
+		if on:
+			start_street_picking(area_id)
+		else:
+			stop_street_picking())
+	street_policy_box.add_child(pick_button)
+	if picking:
+		var km := 0.0
+		for picked in street_pick_refs:
+			km += float(picked.km)
+		var count: String = "%d street%s, %.1f km" % [street_pick_refs.size(), "s" if street_pick_refs.size() != 1 else "", km]
+		var refs: Array = street_pick_refs.map(func(picked: Dictionary) -> Dictionary: return picked.ref)
+		if not editing.is_empty():
+			street_policy_box.add_child(_street_note("Editing %s: %s. Click streets to add or drop them." % [String(StreetPolicies.KIND_NAMES.get(editing.kind, "the policy")).to_lower(), count]))
+			var save := Button.new()
+			save.text = "Save streets"
+			save.focus_mode = Control.FOCUS_NONE
+			save.disabled = refs.is_empty()
+			save.pressed.connect(save_edited_streets)
+			street_policy_box.add_child(save)
+			if not refs.is_empty():
+				street_policy_box.add_child(_street_note(StreetPolicies.preview_text(StreetPolicies.preview_streets(region, int(editing.id), refs))))
+		elif street_pick_refs.is_empty():
+			street_policy_box.add_child(_street_note("Click streets to pick them; click again to drop one. Escape stops."))
+		else:
+			street_policy_box.add_child(_street_note("%s picked. Give them:" % count))
+			var grid := GridContainer.new()
+			grid.columns = 2
+			grid.add_theme_constant_override("h_separation", 8)
+			for choice in StreetPolicies.PICK_CHOICES:
+				var enact := Button.new()
+				enact.text = choice[0]
+				enact.focus_mode = Control.FOCUS_NONE
+				enact.pressed.connect(enact_picked_streets.bind(String(choice[1])))
+				grid.add_child(enact)
+				var note := _street_note(StreetPolicies.preview_text(StreetPolicies.preview(region, String(choice[1]), StreetPolicies.pick_scope(area_id, refs))))
+				note.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				grid.add_child(note)
+			street_policy_box.add_child(grid)
+	for policy in StreetPolicies.picked_policies(region, area_id):
+		var id: int = int(policy.id)
+		var row := HBoxContainer.new()
+		row.mouse_filter = Control.MOUSE_FILTER_STOP
+		var label := Label.new()
+		var count: int = policy.scope[StreetPolicies.CORRIDOR].size()
+		# Its kind and streets, then its coverage on a line of its own.
+		label.text = "%s, %d street%s\n%s" % [StreetPolicies.KIND_NAMES.get(policy.kind, "Street policy"), count, "s" if count != 1 else "", StreetPolicies.coverage_text(region, id)]
+		label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		label.add_theme_font_size_override("font_size", 12)
+		label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		label.mouse_filter = Control.MOUSE_FILTER_PASS
+		if id == street_pick_editing:
+			label.add_theme_color_override("font_color", Color("1f9bb0"))
+		row.add_child(label)
+		var edit := Button.new()
+		edit.text = "Edit"
+		edit.focus_mode = Control.FOCUS_NONE
+		edit.tooltip_text = "Pick its streets again: add some, drop some."
+		edit.disabled = id == street_pick_editing
+		edit.pressed.connect(edit_picked_streets.bind(area_id, id))
+		edit.mouse_filter = Control.MOUSE_FILTER_PASS
+		row.add_child(edit)
+		var repeal := Button.new()
+		repeal.text = "Repeal"
+		repeal.focus_mode = Control.FOCUS_NONE
+		repeal.tooltip_text = "Take these lanes away again; repealing is free."
+		repeal.pressed.connect(func() -> void:
+			if street_pick_editing == id:
+				stop_street_picking(false)
+			repeal_street_policy(id))
+		repeal.mouse_filter = Control.MOUSE_FILTER_PASS
+		row.add_child(repeal)
+		# Its streets highlighted on the map while the pointer is on the row.
+		row.mouse_entered.connect(func() -> void: _focus_streets(_policy_paths(id)))
+		row.mouse_exited.connect(func() -> void:
+			if not row.get_global_rect().has_point(row.get_global_mouse_position()):
+				_focus_streets([]))
+		street_policy_box.add_child(row)
+
+
+## The streets of a policy on picked streets, as paths.
+func _policy_paths(policy_id: int) -> Array:
+	var paths: Array = []
+	for ref in StreetPolicies.find(region, policy_id).get("scope", {}).get(StreetPolicies.CORRIDOR, []):
+		var entry: Dictionary = StreetPolicies.pick_entry(region, ref)
+		if not entry.is_empty():
+			paths.append(entry.points)
+	return paths
+
+
+## Highlights streets on the map (2D and 3D) apart from any being picked.
+func _focus_streets(paths: Array) -> void:
+	if map_view == null or (paths.is_empty() and map_view.street_focus.is_empty()):
+		return
+	map_view.street_focus = paths
+	map_view.queue_redraw()
+
+
+## Starts picking streets in an area's inspector: map clicks pick them, and
+## the map shows street policies.
+func start_street_picking(area_id: int) -> void:
+	if transit_tool.drawing:
+		transit_tool.cancel()
+	street_pick_area = area_id
+	street_pick_editing = -1
+	street_pick_refs.clear()
+	_sync_street_picks()
+	_refresh_street_policy_box()
+
+
+## Picks a policy's streets again, to add or drop some (save_edited_streets).
+func edit_picked_streets(area_id: int, policy_id: int) -> void:
+	start_street_picking(area_id)
+	street_pick_editing = policy_id
+	for ref in StreetPolicies.find(region, policy_id).get("scope", {}).get(StreetPolicies.CORRIDOR, []):
+		var entry: Dictionary = StreetPolicies.pick_entry(region, ref)
+		if not entry.is_empty():
+			street_pick_refs.append(entry)
+	_sync_street_picks()
+	_refresh_street_policy_box()
+
+
+func stop_street_picking(refresh: bool = true) -> void:
+	street_pick_area = -1
+	street_pick_editing = -1
+	street_pick_refs.clear()
+	_sync_street_picks()
+	if refresh:
+		_refresh_street_policy_box()
+
+
+## Gives the policy being edited the streets now picked (one Undo), and
+## stops picking.
+func save_edited_streets() -> void:
+	var policy_id: int = street_pick_editing
+	if street_pick_area < 0 or policy_id < 0 or street_pick_refs.is_empty():
+		return
+	var refs: Array = street_pick_refs.map(func(picked: Dictionary) -> Dictionary: return picked.ref)
+	stop_street_picking(false)
+	edit_street_policies("Edit picked streets", func() -> void: StreetPolicies.set_streets(region, policy_id, refs))
+	_refresh_street_policy_box()
+
+
+## A click while picking streets: picks the street there, or drops it if it
+## was picked.
+func _on_street_pick(world: Vector2) -> void:
+	if region == null or street_pick_area < 0:
+		return
+	var found: Dictionary = StreetPolicies.road_at(_street_pick_candidates(), world, 12.0 * transit_pick_km())
+	if found.is_empty():
+		return
+	var at: int = street_pick_refs.map(func(picked: Dictionary) -> String: return picked.key).find(found.key)
+	if at >= 0:
+		street_pick_refs.remove_at(at)
+	else:
+		street_pick_refs.append(found)
+	_sync_street_picks()
+	_refresh_street_policy_box()
+
+
+## The pointer while picking streets: the street a click would pick or drop,
+## highlighted faintly.
+func _on_street_pick_hover(world: Vector2) -> void:
+	if region == null or street_pick_area < 0:
+		return
+	var found: Dictionary = StreetPolicies.road_at(_street_pick_candidates(), world, 12.0 * transit_pick_km())
+	var points: PackedVector2Array = found.get("points", PackedVector2Array())
+	if points != map_view.street_pick_hover:
+		map_view.street_pick_hover = points
+		map_view.queue_redraw()
+
+
+func _street_pick_candidates() -> Array:
+	var key: int = hash([street_pick_area, region.road_geometry_revision, region.neighborhoods.size(), region.road_links.size()])
+	if key != street_pick_candidates_key:
+		street_pick_candidates_key = key
+		street_pick_candidates = StreetPolicies.pick_candidates(region, street_pick_area)
+	return street_pick_candidates
+
+
+## Gives the picked streets a lane policy (undone with Undo) and starts a
+## new pick.
+func enact_picked_streets(kind: String) -> void:
+	if street_pick_area < 0 or street_pick_refs.is_empty() or street_pick_editing >= 0:
+		return
+	var refs: Array = street_pick_refs.map(func(picked: Dictionary) -> Dictionary: return picked.ref)
+	var area_id: int = street_pick_area
+	street_pick_refs.clear()
+	_sync_street_picks()
+	enact_street_policy(kind, StreetPolicies.pick_scope(area_id, refs))
+	_refresh_street_policy_box()
+
+
+func _sync_street_picks() -> void:
+	if map_view == null:
+		return
+	map_view.street_picking = street_pick_area >= 0
+	if street_pick_area < 0:
+		map_view.street_pick_hover = PackedVector2Array()
+		street_pick_candidates = []
+		street_pick_candidates_key = 0
+	map_view.street_picks = street_pick_refs.map(func(picked: Dictionary) -> PackedVector2Array: return picked.points)
+	_show_street_policies(street_pick_area >= 0 or (hud != null and hud.section == "Transit"))
+	map_view.queue_redraw()
+
+
+## Street policies' marks on the map, and their tooltips.
+func _show_street_policies(on: bool) -> void:
+	map_view.set_policy_overlay(on)
+	if city_view != null:
+		city_view.tooltip_text = " " if on else ""
+
+
+## Opens Streets mode on a built district: its lines are picked and given
+## classes as when it was zoned, over the district as it stands. The
+## preview shows the blocks rebuilt and the cost; Build makes it so.
+func redesign_district_streets(neighborhood_id: int) -> void:
+	var neighborhood = region.neighborhoods[neighborhood_id]
+	if not DistrictRedesign.can_redesign(neighborhood):
+		return
+	if hud.section != "Zoning":
+		hud.select_section("Zoning")
+	if not district_staged.is_empty():
+		_unstage_district(false)
+	district_staged = {"redesign": neighborhood_id, "placement": {}, "city_id": neighborhood.city_id, "layout": neighborhood.street_layout, "auto": UrbanFabric.preview(region, neighborhood.city_id, neighborhood.street_layout), "chosen": {}, "selected": {}, "neighbours": [], "lines": {}, "lost": [], "preview": {}}
+	for control in hud.shape_row.get_children():
+		control.visible = fabric_controls.has(control) and control.name in ["FabricStreets", "FabricBuild", "FabricCancel"]
+	streets_mode_button.set_pressed_no_signal(true)
+	_refresh_staged_controls()
+	_refresh_staged_ghost()
+
+
+## Whether an area lies in a town that is the player's.
+func _area_joined(area_id: int) -> bool:
+	var current: int = area_id
+	while current >= 0 and region.jurisdictions[current].kind != "City":
+		current = region.jurisdictions[current].parent_id
+	var city_id: int = region.city_jurisdiction_ids.find(current) if current >= 0 else -1
+	return city_id >= 0 and CityUnlocks.is_joined(region, city_id)
+
+
+## A transit line's priority (StreetPolicies.PRIORITY_*).
+func set_line_priority(line_id: int, priority: String) -> void:
+	edit_street_policies("Line priority", func() -> void:
+		var result: Dictionary = StreetPolicies.set_line_priority(region, line_id, priority, _current_day_key())
+		if not result.ok:
+			road_status_label.text = result.reason)
+
+
+## Enacts a corridor or area policy.
+func enact_street_policy(kind: String, scope: Dictionary, options: Dictionary = {}) -> void:
+	edit_street_policies(StreetPolicies.KIND_NAMES.get(kind, "Street policy"), func() -> void:
+		StreetPolicies.enact(region, kind, scope, options, -1, _current_day_key()))
+
+
+func repeal_street_policy(policy_id: int) -> void:
+	edit_street_policies("Repeal street policy", func() -> void: StreetPolicies.repeal(region, policy_id))
 
 
 # --- Signs and lights ---------------------------------------------------------

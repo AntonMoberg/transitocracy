@@ -237,6 +237,9 @@ func _capture_snapshot(deadline: int) -> void:
 				snapshot.slots[link.id] = slot
 				snapshot.features.append({"identity": "road:%d" % link.id, "kind": "line", "layer": "roads", "points": link.points.duplicate(), "lanes": link.lanes_per_direction, "highway": link.road_class == "Highway", "road_class": link.road_class, "slot": slot, "min_ppk": limits.x, "fade": limits, "style": style, "junctions": link.junctions.duplicate(true), "crossings": link.crossings.duplicate(true), "terrain_spans": link.terrain_spans.duplicate(true)})
 				var feature:Dictionary=snapshot.features[-1]
+				if not link.treatments.is_empty():
+					var drawn:String=preload("res://scripts/simulation/street_cross_section.gd").link_section(link)
+					if drawn.begins_with("s:"): feature["section"]=drawn # treated: its strips are drawn
 				feature["from_node"]=link.from_node_id
 				feature["to_node"]=link.to_node_id
 				var contacts:Array=[link.from_node_id,link.to_node_id]
@@ -346,6 +349,10 @@ func _capture_neighborhood(neighborhood) -> bool:
 			snapshot.slots[address] = slot
 			snapshot.local_slots.append(address)
 			snapshot.features.append({"slot": slot, "identity": "street:%d:%d" % [neighborhood.id, edge_id], "kind": "line", "layer": "roads", "points": points.duplicate(), "lanes": 1, "local": true, "style": Style.RoadStyle.LOCAL, "fade": Style.road_range(Style.RoadStyle.LOCAL), "min_ppk": 110.0})
+			if layout.treatments.has(edge_id):
+				var drawn: String = preload("res://scripts/simulation/street_cross_section.gd").edge_section(layout, edge_id)
+				if drawn.begins_with("s:"):
+					snapshot.features[-1]["section"] = drawn
 			var name_key:=preload("res://scripts/simulation/street_names.gd").local_key(neighborhood.city_id,points)
 			snapshot.features[-1]["street_name"]=layout.street_names.get(name_key,"")
 			snapshot.features[-1]["separated"]=layout.grade_separated_edges.has(edge_id)

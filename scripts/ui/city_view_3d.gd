@@ -26,6 +26,7 @@ const MapStyle = preload("res://scripts/ui/map_style.gd")
 const MapGeometry = preload("res://scripts/ui/map_geometry.gd")
 const StreetDetail = preload("res://scripts/ui/street_detail_geometry.gd")
 const TransitNetwork = preload("res://scripts/simulation/transit_network.gd")
+const StreetPolicyOverlay = preload("res://scripts/ui/street_policy_overlay.gd")
 const LocalTraffic = preload("res://scripts/simulation/local_street_traffic.gd")
 const TransitStreets = preload("res://scripts/simulation/transit_streets.gd")
 const StopSites = preload("res://scripts/simulation/stop_sites.gd")
@@ -574,7 +575,7 @@ func _build_neighborhood(neighborhood_id: int) -> void:
 			else:
 				var edge: Vector2 = layout.edges[edge_id]
 				path = PackedVector2Array([layout.nodes[int(edge.x)], layout.nodes[int(edge.y)]])
-			_ribbon(streets, path, Section.carriageway(Roads.LOCAL) + 2.0 * Section.KERB_M, ROAD_LIFT[Roads.LOCAL], ROAD_COLORS[Roads.LOCAL])
+			_ribbon(streets, path, Section.carriageway(Section.edge_section(layout, edge_id)) + 2.0 * Section.KERB_M, ROAD_LIFT[Roads.LOCAL], ROAD_COLORS[Roads.LOCAL])
 		_add_mesh(node, streets, "roads")
 		var buildings := Batch.new()
 		for record in neighborhood.buildings:
@@ -713,6 +714,22 @@ func _street_batches(source: Dictionary, ids: Array, zones: Array = [], jogs: Ar
 			if swung != points:
 				feature = feature.duplicate()
 				feature.points = swung
+		elif not jogs.is_empty() and String(feature.get("identity", "")).begins_with("arrow:"):
+			# A lane arrow moves with its lane, whole, where the lane swings
+			# out round an island.
+			# The whole arrow by its middle, not each piece by its own.
+			var centre := Vector2.ZERO
+			for point in points:
+				centre += point
+			var moved: Vector2 = arrow_shift(feature.get("anchor", centre / maxf(1.0, points.size())), jogs)
+			if moved != Vector2.ZERO:
+				var shifted := PackedVector2Array()
+				for point in points:
+					shifted.append(point + moved)
+				feature = feature.duplicate()
+				feature.points = shifted
+				if feature.has("anchor"):
+					feature.anchor = Vector2(feature.anchor) + moved
 		_street_feature(batch, feature)
 		count += 1
 		if count % 4000 == 0:
@@ -750,22 +767,48 @@ static func jogged_line(points: PackedVector2Array, jogs: Array) -> PackedVector
 	var result := PackedVector2Array()
 	var moved := false
 	for point in dense:
-		var shift := Vector2.ZERO
-		for jog in near:
-			var along: Vector2 = jog[1]
-			var right := Vector2(-along.y, along.x)
-			var lateral_m: float = (point - Vector2(jog[0])).dot(right) * 1000.0
-			# Only lines on the island's side, outside its inner lane.
-			if lateral_m < StopSites.INNER_EDGE_M - 0.5 or lateral_m > 20.0:
-				continue
-			var away_m: float = absf((point - Vector2(jog[0])).dot(along)) * 1000.0 - float(jog[2])
-			var ease: float = 1.0 if away_m <= 0.0 else smoothstep(float(jog[4]), 0.0, away_m)
-			if ease > 0.0:
-				shift += right * float(jog[3]) * ease * 0.001
+		var shift: Vector2 = jog_shift(point, near)
 		if shift != Vector2.ZERO:
 			moved = true
 		result.append(point + shift)
 	return result if moved else points
+
+
+## Where a lane arrow centred at `centre` goes round the islands of `jogs`
+## (km): one where its lane is still swinging slides back along it to lie
+## beside the island, where the lane runs straight, and moves out with it.
+static func arrow_shift(centre: Vector2, jogs: Array) -> Vector2:
+	var slide := Vector2.ZERO
+	for jog in jogs:
+		var along: Vector2 = jog[1]
+		var right := Vector2(-along.y, along.x)
+		var offset: Vector2 = centre - Vector2(jog[0])
+		var lateral_m: float = offset.dot(right) * 1000.0
+		if lateral_m < StopSites.INNER_EDGE_M - 0.5 or lateral_m > 20.0:
+			continue
+		var station_m: float = offset.dot(along) * 1000.0
+		var away_m: float = absf(station_m) - float(jog[2]) + StreetDetail.ARROW_M * 0.5
+		if away_m > 0.0 and away_m < float(jog[4]) + StreetDetail.ARROW_M:
+			slide = -along * signf(station_m) * (away_m + 0.5) * 0.001
+			break
+	return slide + jog_shift(centre + slide, jogs)
+
+
+## How far round the islands of `jogs` what lies at `point` swings out (km):
+## only on an island's side, outside its inner lane, eased over the taper.
+static func jog_shift(point: Vector2, jogs: Array) -> Vector2:
+	var shift := Vector2.ZERO
+	for jog in jogs:
+		var along: Vector2 = jog[1]
+		var right := Vector2(-along.y, along.x)
+		var lateral_m: float = (point - Vector2(jog[0])).dot(right) * 1000.0
+		if lateral_m < StopSites.INNER_EDGE_M - 0.5 or lateral_m > 20.0:
+			continue
+		var away_m: float = absf((point - Vector2(jog[0])).dot(along)) * 1000.0 - float(jog[2])
+		var ease: float = 1.0 if away_m <= 0.0 else smoothstep(float(jog[4]), 0.0, away_m)
+		if ease > 0.0:
+			shift += right * float(jog[3]) * ease * 0.001
+	return shift
 
 
 ## A stall's T mark (StreetDetail._t_mark's points) near lots' entrances
@@ -810,14 +853,17 @@ func _street_feature(street_batch: Batch, feature: Dictionary) -> void:
 			var lanes: int = feature.get("lanes", 1)
 			var style: int = int(feature.get("style", MapStyle.RoadStyle.HIGHWAY if highway else MapStyle.RoadStyle.ARTERIAL))
 			var base: Color = MapStyle.ROAD_COLORS[clampi(style, 0, MapStyle.ROAD_COLORS.size() - 1)]
-			var half: float = Section.carriageway("Highway" if highway else String(feature.get("road_class", "Local")), lanes) * 0.5
+			var half: float = Section.carriageway(String(feature.section) if feature.has("section") else "Highway" if highway else String(feature.get("road_class", "Local")), lanes) * 0.5
 			# As on the map up close: a curb-coloured edge around the carriageway.
 			var cuts: Array = feature.get("end_normals", [])
 			var breaks: Dictionary = feature.get("breaks", {})
 			_ribbon(street_batch, points, (half + (2.0 if highway else Section.KERB_M)) * 2.0, 0.09, base.lerp(CASING_TINT, 0.28), PackedFloat32Array(), true, cuts, breaks)
 			_ribbon(street_batch, points, half * 2.0, 0.11, ROAD_TINT if style <= MapStyle.RoadStyle.COLLECTOR else base, PackedFloat32Array(), true, cuts, breaks)
 		"junctions":
-			if feature.kind == "block":
+			if feature.kind == "line":
+				# A kerb round a corner.
+				_ribbon(street_batch, points, float(feature.get("meters", Section.KERB_M)), float(feature.get("lift", 0.13)), feature.get("color", ROAD_TINT), PackedFloat32Array(), false)
+			elif feature.kind == "block":
 				# Kerb paint stands a little above the junction patches so
 				# overlapping pieces do not fight.
 				var lift := float(feature.get("lift", 0.12))
@@ -826,8 +872,20 @@ func _street_feature(street_batch: Batch, feature: Dictionary) -> void:
 				else:
 					_flat_polygon(street_batch, points, lift, feature.get("color", ROAD_TINT))
 		"street_details":
-			if feature.kind == "block":
-				_fan(street_batch, points, 0.15, feature.get("color", LANE_LINE_COLOR))
+			if feature.kind == "block" and feature.has("local_m"):
+				# A painted symbol's stroke: its anchor placed once, its
+				# corners in metres from it (exact, unlike map points).
+				var base: Vector2 = _to_metres(feature.anchor)
+				var corners: PackedVector2Array = feature.local_m
+				var height := float(feature.get("lift", 0.15))
+				var first := Vector3(base.x + corners[0].x, height, base.y + corners[0].y)
+				for index in range(1, corners.size() - 1):
+					street_batch.triangle(first, Vector3(base.x + corners[index].x, height, base.y + corners[index].y), Vector3(base.x + corners[index + 1].x, height, base.y + corners[index + 1].y), Vector3.UP, feature.get("color", LANE_LINE_COLOR))
+			elif feature.kind == "block":
+				_fan(street_batch, points, float(feature.get("lift", 0.15)), feature.get("color", LANE_LINE_COLOR))
+				if feature.has("walls"):
+					# A raised piece (a separator): its sides down to the road.
+					_walls(street_batch, points, float(feature.walls), float(feature.get("lift", 0.15)), feature.get("wall_color", feature.get("color", LANE_LINE_COLOR)))
 			else:
 				var slot: int = feature.get("slot", -7)
 				if slot == -9:
@@ -931,7 +989,7 @@ func _build_main_roads(region) -> Node3D:
 	for link in region.road_links:
 		if link.points.size() < 2 or not reach.intersects(_bounds(link.points)):
 			continue
-		var width: float = Section.carriageway(link.road_class, link.lanes_per_direction) + 2.0 * (0.0 if link.road_class == "Highway" else Section.KERB_M)
+		var width: float = Section.carriageway(Section.link_section(link)) + 2.0 * (0.0 if link.road_class == "Highway" else Section.KERB_M)
 		_ribbon(batch, link.points, width, ROAD_LIFT.get(link.road_class, 0.12), ROAD_COLORS.get(link.road_class, ROAD_COLORS[Roads.COLLECTOR]))
 	_add_mesh(node, batch, "roads")
 	return node
@@ -1128,7 +1186,105 @@ func _add_rails(node: Node3D, line: Dictionary) -> void:
 					rails.append(centres[k] + Vector2(-along.y, along.x) * rail / 1000.0)
 				_ribbon(batch, rails, 0.16, 0.135, RAIL_COLOR, PackedFloat32Array(), false)
 		start = end
+	# Through a junction between two stretches of its own lane, the lane's
+	# red carries on over the track bed (on the stretches the lane's strip
+	# covers the bed).
+	# Every 2 m, so a junction crossed straight has points in it.
+	var fine := PackedVector2Array()
+	var fine_spread := PackedFloat32Array()
+	var fine_centres := PackedVector2Array()
+	var fine_near := PackedByteArray()
+	for k in range(points.size()):
+		if k > 0:
+			var steps: int = ceili(points[k - 1].distance_to(points[k]) / 0.002)
+			for step in range(1, steps):
+				var t: float = float(step) / float(steps)
+				fine.append(points[k - 1].lerp(points[k], t))
+				fine_spread.append(lerpf(spread[k - 1], spread[k], t))
+				fine_centres.append(centres[k - 1].lerp(centres[k], t))
+				fine_near.append(maxi(near[k - 1], near[k]))
+		fine.append(points[k])
+		fine_spread.append(spread[k])
+		fine_centres.append(centres[k])
+		fine_near.append(near[k])
+	points = fine
+	spread = fine_spread
+	centres = fine_centres
+	near = fine_near
+	var owned: PackedByteArray = _own_lane_points(region, line, points)
+	var index := 0
+	while index < points.size() - 1:
+		if owned[index] != 2 or owned[index + 1] != 2:
+			index += 1
+			continue
+		var first: int = index
+		while index < points.size() - 1 and owned[index + 1] == 2:
+			index += 1
+		var run_spread: PackedFloat32Array = spread.slice(maxi(0, first - 1), mini(points.size(), index + 2))
+		var run: PackedVector2Array = points.slice(maxi(0, first - 1), mini(points.size(), index + 2))
+		if near.slice(first, index + 1).has(1):
+			_ribbon(batch, centres.slice(maxi(0, first - 1), mini(points.size(), index + 2)), 3.2, 0.128, StreetDetail.STRIP_COLORS[Section.TRAM], PackedFloat32Array(), false)
+		else:
+			for track in [-1.75, 1.75]:
+				_ribbon(batch, _spread_path(run, track, run_spread, 0.0), 3.5, 0.128, StreetDetail.STRIP_COLORS[Section.TRAM], PackedFloat32Array(), false)
 	_add_mesh(node, batch, "roads")
+
+
+## Per point of a tram line's track: 1 on a street where it has its own
+## lane, 0 on one where it has not, 2 in a junction (on no street) between
+## two of its own lanes.
+static func _own_lane_points(region, line: Dictionary, points: PackedVector2Array) -> PackedByteArray:
+	var result := PackedByteArray()
+	result.resize(points.size())
+	result.fill(0)
+	if region == null or points.size() < 2:
+		return result
+	var Policies = load("res://scripts/simulation/street_policies.gd")
+	var roads: Array = []
+	for ref in Policies.line_roads(region, line):
+		var facts: Dictionary = Policies.road(region, ref)
+		var road_points: PackedVector2Array = facts.get("points", PackedVector2Array())
+		if road_points.size() < 2:
+			continue
+		var section: String = ""
+		if ref.has("link_id"):
+			var at: int = load("res://scripts/simulation/road_graph.gd").link_index(region, int(ref.link_id))
+			section = Section.link_section(region.road_links[at]) if at >= 0 else ""
+		else:
+			section = Section.edge_section(region.neighborhoods[int(ref.neighborhood_id)].street_layout, int(ref.edge_id))
+		roads.append([road_points, section != "" and Section.count(section, Section.TRAM) > 0])
+	# -1: on no street (in a junction).
+	var states: Array = []
+	for point in points:
+		var state := -1
+		for entry in roads:
+			var road_points: PackedVector2Array = entry[0]
+			# Not within the junction at either end of the street.
+			if point.distance_to(road_points[0]) < 0.012 or point.distance_to(road_points[road_points.size() - 1]) < 0.012:
+				continue
+			for segment in range(1, road_points.size()):
+				if Geometry2D.get_closest_point_to_segment(point, road_points[segment - 1], road_points[segment]).distance_to(point) < 0.008:
+					state = 1 if entry[1] else 0
+					break
+			if state >= 0:
+				break
+		states.append(state)
+	for index in range(points.size()):
+		if states[index] >= 0:
+			result[index] = states[index]
+			continue
+		var before := -1
+		for k in range(index - 1, -1, -1):
+			if states[k] >= 0:
+				before = states[k]
+				break
+		var after := -1
+		for k in range(index + 1, points.size()):
+			if states[k] >= 0:
+				after = states[k]
+				break
+		result[index] = 2 if before == 1 and after == 1 else 0
+	return result
 
 
 ## A polyline moved sideways by offset_m (positive = right of travel).
@@ -1205,11 +1361,11 @@ func _add_site(batch: Batch, site: Dictionary, color: Color) -> void:
 			_box(batch, pole, along, 0.06, 0.7, 2.2, 2.9, color)
 		_:
 			# The bus halts in the kerb lane: a box painted there.
-			var lane_in: float = site.edge_m - Section.LANE_M + 0.3
+			var lane_in: float = site.edge_m - Section.lane_m(String(site.road_class)) + 0.3
 			var lane_out: float = site.edge_m - 0.3
 			var box := PackedVector2Array([StopSites.at(site, -half, lane_in), StopSites.at(site, half, lane_in), StopSites.at(site, half, lane_out), StopSites.at(site, -half, lane_out), StopSites.at(site, -half, lane_in)])
 			_ribbon(batch, box, 0.2, 0.145, BUS_BAY, PackedFloat32Array(), false)
-			_shelter(batch, StopSites.at(site, 0.0, site.kerb_m + Section.walk_middle(site.road_class)), along, right, color)
+			_shelter(batch, StopSites.at(site, 0.0, site.kerb_m + Section.walk_middle(site.get("section", site.road_class))), along, right, color)
 
 
 ## A metro station: its entrance at the kerb, or an elevated station.
@@ -1469,7 +1625,7 @@ func _sync_parked_cars() -> void:
 		var batch := Batch.new()
 		for bay in parked_node.no_parking:
 			var along := Vector2(bay.z, bay.w)
-			_box(batch, Vector2(bay.x, bay.y) + Vector2(-along.y, along.x) * (StreetDetail.KERB_EDGE_M + Section.PARKING_M) * 0.0005, along, StreetDetail.STALL_M + 0.6, StreetDetail.KERB_EDGE_M, 0.1, 0.155, StreetDetail.NO_PARKING_COLOR)
+			_box(batch, Vector2(bay.x, bay.y) + Vector2(-along.y, along.x) * (Section.KERB_M + Section.PARKING_M) * 0.0005, along, StreetDetail.STALL_M + 0.6, Section.KERB_M, 0.1, 0.155, StreetDetail.NO_PARKING_COLOR)
 		_add_mesh(red_kerbs_node, batch, "roads")
 	parked_node.update(host.region, host.traffic_state, distance)
 
@@ -1516,7 +1672,7 @@ func _build_traffic(region) -> Node3D:
 		if link.points.size() < 2 or not reach.intersects(_bounds(link.points)):
 			continue
 		traffic_slots.append([0, index])
-		traffic_paths.append([link.points, Section.carriageway(link.road_class, link.lanes_per_direction)])
+		traffic_paths.append([link.points, Section.carriageway(Section.link_section(link))])
 	for neighborhood_id in region.cities[city_id]["neighborhood_ids"]:
 		var layout = region.neighborhoods[neighborhood_id].street_layout
 		if layout == null:
@@ -1526,7 +1682,7 @@ func _build_traffic(region) -> Node3D:
 				continue
 			var ends: Vector2 = layout.edges[edge_id]
 			traffic_slots.append([1, neighborhood_id, edge_id])
-			traffic_paths.append([layout.edge_paths.get(edge_id, PackedVector2Array([layout.nodes[int(ends.x)], layout.nodes[int(ends.y)]])), Section.carriageway(Roads.LOCAL, 1)])
+			traffic_paths.append([layout.edge_paths.get(edge_id, PackedVector2Array([layout.nodes[int(ends.x)], layout.nodes[int(ends.y)]])), Section.carriageway(Section.edge_section(layout, edge_id))])
 	if traffic_slots.is_empty():
 		return null
 	var rows: int = maxi(2, ceili(float(traffic_slots.size()) / 256.0) * 2)
@@ -1685,12 +1841,35 @@ func _sync_draft() -> void:
 	if map == null:
 		return
 	var hover: Vector2 = map.transit_hover_point
-	var key: int = hash([map.transit_drawing, map.transit_draft_points, map.transit_draft_line.get("length_km", 0.0), map.transit_draft_line.get("segments", []), map.transit_draft_line.get("mode", ""), map.transit_draft_line.get("path_points", PackedVector2Array()).size(), hover, map.transit_selected_stop, map.transit_mode, map.transit_hover_stop, map.transit_hover_travel, map.transit_ghost_path, line_scale_step, top_down, host.region.transit_revision if host != null and host.region != null else 0])
+	var key: int = hash([map.transit_drawing, map.transit_draft_points, map.transit_draft_line.get("length_km", 0.0), map.transit_draft_line.get("segments", []), map.transit_draft_line.get("mode", ""), map.transit_draft_line.get("path_points", PackedVector2Array()).size(), hover, map.transit_selected_stop, map.transit_mode, map.transit_hover_stop, map.transit_hover_travel, map.transit_ghost_path, line_scale_step, top_down, host.region.transit_revision if host != null and host.region != null else 0, map.policy_overlay, map.policy_items_key if map.policy_overlay else 0, map.street_picks, map.street_pick_hover if map.street_picking else PackedVector2Array(), map.street_focus])
+	if map.policy_overlay:
+		key = hash([key, map.street_policy_items().size(), map.policy_items_key])
 	if key == draft_key:
 		return
 	draft_key = key
 	var node := Node3D.new()
 	node.name = "Draft"
+	var pick_hover: PackedVector2Array = map.street_pick_hover if map.street_picking else PackedVector2Array()
+	if map.policy_overlay or not map.street_picks.is_empty() or pick_hover.size() >= 2 or not map.street_focus.is_empty():
+		# Street policies: treated roads tinted, gaps dashed; streets picked
+		# for a district's lane policies highlighted over them.
+		var policies := Batch.new()
+		# Six pixels across, but no wider than a lane up close, so the
+		# street's own lanes show either side.
+		var width_m: float = maxf(1.5, 6.0 * _metres_per_pixel())
+		for item in (map.street_policy_items() if map.policy_overlay else []):
+			if item.gap:
+				_dashes(policies, item.points, width_m, 1.2, item.color, width_m * 3.0)
+			else:
+				_ribbon(policies, item.points, width_m, 1.1, Color(item.color, 0.85))
+		for focused in map.street_focus:
+			_ribbon(policies, focused, width_m * 1.6, 1.25, Color(map.street_pick_color).lerp(Color.WHITE, 0.6))
+		if pick_hover.size() >= 2:
+			# Paler than a picked street (these meshes are opaque).
+			_ribbon(policies, pick_hover, width_m * 1.6, 1.25, Color(map.street_pick_color).lerp(Color.WHITE, 0.6))
+		for picked in map.street_picks:
+			_ribbon(policies, picked, width_m * 1.3, 1.3, map.street_pick_color)
+		_add_mesh(node, policies, "transit")
 	if map.transit_drawing:
 		if not map.transit_draft_line.is_empty():
 			_add_line(node, map.transit_draft_line, Color("26363c"), 1.6, true)
@@ -1915,6 +2094,28 @@ func _flat_polygon(batch: Batch, polygon: PackedVector2Array, height: float, col
 
 
 ## A convex outline (junction pads, curb patches, crosswalk stripes) as a fan.
+## Upright sides round a convex polygon, from `base` to `top`, each facing
+## out from its middle.
+func _walls(batch: Batch, polygon: PackedVector2Array, base: float, top: float, color: Color) -> void:
+	if polygon.size() < 3 or top <= base:
+		return
+	var corners: Array = []
+	var centre := Vector2.ZERO
+	for point in polygon:
+		corners.append(_to_metres(point))
+		centre += corners[-1]
+	centre /= float(corners.size())
+	for index in range(corners.size()):
+		var a: Vector2 = corners[index]
+		var b: Vector2 = corners[(index + 1) % corners.size()]
+		if a.distance_to(b) < 0.01:
+			continue
+		var out: Vector2 = (b - a).orthogonal().normalized()
+		if out.dot((a + b) * 0.5 - centre) < 0.0:
+			out = -out
+		batch.quad(Vector3(a.x, base, a.y), Vector3(b.x, base, b.y), Vector3(b.x, top, b.y), Vector3(a.x, top, a.y), Vector3(out.x, 0.0, out.y), color)
+
+
 func _fan(batch: Batch, polygon: PackedVector2Array, height: float, color: Color) -> void:
 	if polygon.size() < 3:
 		return
@@ -2203,14 +2404,16 @@ func _street_index(neighborhood) -> StreetIndex:
 			continue
 		var edge: Vector2 = layout.edges[edge_id]
 		var path: PackedVector2Array = layout.edge_paths.get(edge_id, PackedVector2Array([layout.nodes[int(edge.x)], layout.nodes[int(edge.y)]]))
-		var half: float = (Section.carriageway(layout.classes[edge_id], 1) * 0.5 + Section.roadside(layout.classes[edge_id])) * 0.001
+		var section: String = Section.edge_section(layout, edge_id)
+		var half: float = (Section.carriageway(section) * 0.5 + Section.roadside(section)) * 0.001
 		for point in range(1, path.size()):
 			index.add(path[point - 1], path[point], half)
 	var box: Rect2 = layout.bounds.grow(0.05)
 	for link in host.region.road_links:
 		if not MapGeometry.bounds(link.points).intersects(box):
 			continue
-		var half: float = (Section.carriageway(link.road_class, link.lanes_per_direction) * 0.5 + Section.roadside(link.road_class)) * 0.001
+		var section: String = Section.link_section(link)
+		var half: float = (Section.carriageway(section) * 0.5 + Section.roadside(section)) * 0.001
 		for point in range(1, link.points.size()):
 			if Rect2(link.points[point - 1], Vector2.ZERO).expand(link.points[point]).grow(0.01).intersects(box):
 				index.add(link.points[point - 1], link.points[point], half)
@@ -2777,3 +2980,9 @@ static func _bounds(points: PackedVector2Array) -> Rect2:
 	for point in points:
 		rect = rect.expand(point)
 	return rect
+
+
+func _get_tooltip(at_position: Vector2) -> String:
+	if map == null or not map.policy_overlay:
+		return ""
+	return StreetPolicyOverlay.text_at(map.street_policy_items(), world_at(at_position), 10.0 * _metres_per_pixel() * 0.001)

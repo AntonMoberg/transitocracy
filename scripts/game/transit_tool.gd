@@ -30,6 +30,9 @@ const FlowTrace = preload("res://scripts/game/flow_trace.gd")
 const StopSites = preload("res://scripts/simulation/stop_sites.gd")
 const LineStrip = preload("res://scripts/ui/line_strip.gd")
 const TransitGlyph = preload("res://scripts/ui/transit_glyph.gd")
+const StreetPolicies = preload("res://scripts/simulation/street_policies.gd")
+const PRIORITIES := [StreetPolicies.PRIORITY_NONE, StreetPolicies.PRIORITY_OWN, StreetPolicies.PRIORITY_DIET]
+const PRIORITY_NAMES := ["None", "Own lanes where they fit", "Own lanes, may take car lanes"]
 
 const STOPS = "stops"
 const LINE = "line"
@@ -835,6 +838,8 @@ func _strip_rows() -> Array:
 func hover(world: Vector2, ghost: bool = true) -> void:
 	if not drawing or host.region == null or (ghost and not grab_kind.is_empty()):
 		return
+		host.map_view.queue_redraw()
+		return
 	var at := Vector2(NAN, NAN)
 	var travel := Vector2.ZERO
 	var line_task: bool = task == LINE
@@ -1200,6 +1205,8 @@ func refresh_lines() -> void:
 		remove.pressed.connect(remove_line.bind(line_id))
 		row.add_child(remove)
 		lines_box.add_child(row)
+		if StreetPolicies.line_kind(line) != "":
+			lines_box.add_child(_priority_row(line_id))
 		if line_id == traced_line:
 			var summary := RichTextLabel.new()
 			summary.bbcode_enabled = true
@@ -1209,6 +1216,48 @@ func refresh_lines() -> void:
 			summary.add_theme_font_size_override("bold_font_size", 12)
 			summary.text = FlowTrace.summary_text(trace) if not trace.pairs.is_empty() else "No riders yet today."
 			lines_box.add_child(summary)
+
+
+## A line's priority on the streets: none, its own lanes where they fit, or
+## its own lanes even where that takes a car lane; and how much of its way
+## has them.
+func _priority_row(line_id: int) -> HBoxContainer:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 6)
+	var title := Label.new()
+	title.text = "Priority"
+	title.add_theme_color_override("font_color", GameHUD.MUTED)
+	row.add_child(title)
+	var choice := OptionButton.new()
+	choice.focus_mode = Control.FOCUS_NONE
+	choice.tooltip_text = "Own lanes fit into the right of way each road already has: spare land, then parking; roads are never widened. Taking car lanes is a road diet."
+	for index in range(PRIORITIES.size()):
+		choice.add_item(PRIORITY_NAMES[index])
+	var current: String = StreetPolicies.line_priority(host.region, line_id)
+	choice.selected = PRIORITIES.find(current)
+	choice.item_selected.connect(func(index: int) -> void: host.set_line_priority(line_id, PRIORITIES[index]))
+	row.add_child(choice)
+	var policy: Dictionary = StreetPolicies.line_policy(host.region, line_id)
+	if not policy.is_empty():
+		var coverage := Label.new()
+		coverage.text = StreetPolicies.coverage_text(host.region, int(policy.id))
+		coverage.tooltip_text = _gap_reasons(int(policy.id))
+		coverage.mouse_filter = Control.MOUSE_FILTER_PASS
+		coverage.add_theme_font_size_override("font_size", 12)
+		coverage.add_theme_color_override("font_color", GameHUD.MUTED)
+		row.add_child(coverage)
+	return row
+
+
+## Why a policy's gaps are there, counted: "no room ×3".
+func _gap_reasons(policy_id: int) -> String:
+	var counts: Dictionary = {}
+	for gap in host.region.street_policy_coverage.get(policy_id, {}).get("gaps", []):
+		counts[gap.reason] = int(counts.get(gap.reason, 0)) + 1
+	var parts := PackedStringArray()
+	for reason in counts:
+		parts.append("%s ×%d" % [reason, counts[reason]])
+	return "Gaps (orange on the map): " + ", ".join(parts) if not parts.is_empty() else "Own lanes all along"
 
 
 static func _count(value: float) -> String:

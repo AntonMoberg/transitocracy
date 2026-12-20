@@ -15,6 +15,7 @@ const DevelopmentPlanner = preload("res://scripts/simulation/development_planner
 const StreetPatterns = preload("res://scripts/simulation/street_patterns.gd")
 const Geography = preload("res://scripts/simulation/state_geography.gd")
 const Roads = preload("res://scripts/simulation/road_link_data.gd")
+const Section = preload("res://scripts/simulation/street_cross_section.gd")
 const RoadGraph = preload("res://scripts/simulation/road_graph.gd")
 const UrbanFabric = preload("res://scripts/simulation/urban_fabric.gd")
 
@@ -885,7 +886,7 @@ static func _chart_lines(polygon: PackedVector2Array, chart: Dictionary) -> Arra
 ## What tells placements apart: equal keys lay out the same streets.
 static func placement_key(city_id: int, placement: Dictionary) -> String:
 	if placement.has("parts"):
-		return "placed:%d:fused%d" % [city_id, hash(placement.parts.map(func(part: Dictionary) -> String: return placement_key(city_id, part)))]
+		return "placed:%d:fused%d" % [city_id, hash(placement.parts.map(func(part: Dictionary) -> String: return placement_key(city_id, part)))] + _classes_key(placement)
 	var axis: Vector2 = placement.axis
 	var result := "placed:%d:%s:%d:%d:%d" % [city_id, placement.template, roundi(placement.origin.x * 1000.0), roundi(placement.origin.y * 1000.0), roundi(rad_to_deg(axis.angle()) * 10.0)]
 	if placement.has("cut"):
@@ -894,14 +895,27 @@ static func placement_key(city_id: int, placement: Dictionary) -> String:
 		result += ":mirror"
 	if placement.get("diagonal", false):
 		result += ":diagonal"
-	return result
+	return result + _classes_key(placement)
+
+
+## The street classes painted on a placement's grid lines (StreetLines), as
+## part of its key: they change its streets and blocks.
+static func _classes_key(placement: Dictionary) -> String:
+	var classes: Dictionary = placement.get("street_classes", {})
+	if classes.is_empty():
+		return ""
+	var keys: Array = classes.keys()
+	keys.sort()
+	return ":classes%d" % hash(keys.map(func(line: String) -> String: return line + "=" + String(classes[line])))
 
 
 static func layout_for(region, city_id: int, placement: Dictionary, pattern: String = "") -> Dictionary:
 	var template: Dictionary = by_id(placement.template)
 	var key: String = placement_key(city_id, placement)
+	var street_classes: Dictionary = placement.get("street_classes", {})
 	var chart: Dictionary = _chart(placement.parts[0] if placement.has("parts") else placement)
 	chart["key"] = key
+	chart["street_classes"] = street_classes
 	# The wedges where a grid meets a slanted side stay green rather than
 	# being joined to the next block, so every street runs to the edge.
 	var piece := {"polygon": outline(placement), "chart": chart, "key": key, "pattern": template.pattern if pattern.is_empty() else pattern, "green_slivers": true}
@@ -910,6 +924,7 @@ static func layout_for(region, city_id: int, placement: Dictionary, pattern: Str
 		for index in range(placement.parts.size()):
 			var part_chart: Dictionary = _chart(placement.parts[index])
 			part_chart["key"] = "%s:%d" % [key, index]
+			part_chart["street_classes"] = street_classes
 			pieces.append({"polygon": outline(placement.parts[index]), "chart": part_chart})
 		piece["pieces"] = pieces
 	if template.has("warp_km"):

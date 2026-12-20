@@ -76,7 +76,7 @@ func _road_use_by_city(region, traffic_profile) -> Dictionary:
 			city_id = region.road_nodes[link.to_node_id].city_id
 		if city_id < 0:
 			continue
-		var capacity: float = RoadGraph.capacity_per_lane(link.road_class) * link.lanes_per_direction
+		var capacity: float = RoadGraph.link_capacity(link)
 		var peak := 0.0
 		for hour in PEAK_HOURS:
 			var volumes: PackedVector2Array = traffic_profile.hourly_volumes[hour]

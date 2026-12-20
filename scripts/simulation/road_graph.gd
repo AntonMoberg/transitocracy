@@ -1,6 +1,7 @@
 extends RefCounted
 
 const RoadLinkData = preload("res://scripts/simulation/road_link_data.gd")
+const CrossSection = preload("res://scripts/simulation/street_cross_section.gd")
 const LOCAL_ACCESS_MINUTES = 5.0
 const UNREACHABLE_MINUTES = 1000000.0
 const FREE_SPEEDS_KMH = {RoadLinkData.HIGHWAY: 90.0, RoadLinkData.ARTERIAL: 50.0, RoadLinkData.COLLECTOR: 50.0, RoadLinkData.LOCAL: 20.0}
@@ -12,7 +13,15 @@ const TOWN_SPEEDS_KMH = {RoadLinkData.ARTERIAL: 35.0, RoadLinkData.COLLECTOR: 28
 
 
 ## A road's speed without queues or stops: slower where both its ends lie in one town.
+## A road without car lanes (a transit-only section) counts as this many
+## lanes for capacity, and cars crawl on it, so routes keep off it.
+const TRANSIT_ONLY_LANES := 0.001
+const TRANSIT_ONLY_KMH := 1.0
+
+
 static func link_speed_kmh(region, link) -> float:
+	if link.lanes_per_direction <= 0:
+		return TRANSIT_ONLY_KMH
 	if link.from_node_id < 0 or link.to_node_id < 0 or maxi(link.from_node_id, link.to_node_id) >= region.road_nodes.size():
 		return free_speed_kmh(link.road_class)
 	var city_id: int = region.road_nodes[link.from_node_id].city_id
@@ -27,6 +36,16 @@ static func free_speed_kmh(road_class: String) -> float:
 
 static func capacity_per_lane(road_class: String) -> float:
 	return CAPACITY_PER_LANE.get(road_class, 900.0)
+
+
+## Cars an hour each way a road carries: its car lanes alone (bus lanes,
+## tram tracks and parking carry none; StreetCrossSection). A road without
+## car lanes keeps a trickle, so congestion maths stays finite.
+static func link_capacity(link) -> float:
+	var lanes: int = link.lanes_per_direction
+	if not link.treatments.is_empty(): # a road diet takes car lanes
+		lanes = mini(lanes, CrossSection.car_lanes(CrossSection.link_section(link)))
+	return capacity_per_lane(link.road_class) * maxf(float(lanes), TRANSIT_ONLY_LANES)
 
 
 # Costs stay per link: one (forward, reverse) minute pair for each whole road.
