@@ -58,6 +58,8 @@ const FOV = 40.0
 const MIN_DISTANCE = 120.0 # metres from the camera to the point it looks at
 const FLOOR_HEIGHT = 3.3
 const BUILD_BUDGET_MSEC = 8
+## Time a frame may spend turning finished street batches into meshes.
+const STREET_MESH_BUDGET_USEC = 3000
 const ROAD_COLORS = {
 	Roads.LOCAL: Color("d0d7de"), Roads.COLLECTOR: Color("bfc9d3"),
 	Roads.ARTERIAL: Color("aab7c5"), Roads.HIGHWAY: Color("93a5b8"),
@@ -131,6 +133,10 @@ var street_key := ""
 var street_node: Node3D
 var street_thread: Thread
 var street_thread_key := ""
+## A finished street build being turned into meshes a few batches a frame
+## (STREET_MESH_BUDGET_USEC), shown in place of street_node once whole.
+var street_building: Node3D
+var street_batches: Array = []
 var labels_node: Node3D
 var labels_key := ""
 var check_timer := 0.0
@@ -307,6 +313,10 @@ func clear() -> void:
 	street_key = ""
 	labels_key = ""
 	_finish_street_thread(true)
+	if street_building != null:
+		street_building.free()
+		street_building = null
+	street_batches.clear()
 	static_node = null
 	roads_node = null
 	transit_node = null
@@ -328,7 +338,7 @@ func clear() -> void:
 
 
 func is_ready() -> bool:
-	return pending.is_empty() and pending_details.is_empty() and static_node != null and (roads_node != null or (street_node != null and street_thread == null))
+	return pending.is_empty() and pending_details.is_empty() and static_node != null and (roads_node != null or (street_node != null and street_thread == null and street_building == null))
 
 
 func _aspect() -> float:
@@ -639,6 +649,7 @@ func _detail_source_ready() -> bool:
 func _build_streets() -> void:
 	if street_thread != null and not street_thread.is_alive():
 		_finish_street_thread(false)
+	_publish_street_meshes()
 	var source: Dictionary = _detail_source()
 	if source.is_empty():
 		return
@@ -648,40 +659,59 @@ func _build_streets() -> void:
 		return
 	street_key = key
 	labels_key = ""
-	var ids: Array = []
-	var reach: Rect2 = city_bounds.grow(2.0)
-	for layer in ["sidewalks", "roads", "junctions", "street_details"]:
-		ids.append_array(MapGeometry.query(source, reach, layer))
 	street_thread = Thread.new()
 	street_thread_key = key
-	street_thread.start(_street_batches.bind(source, ids, street_zones, lane_jogs.duplicate(true)), Thread.PRIORITY_LOW)
+	street_thread.start(_street_batches.bind(source, city_bounds.grow(2.0), street_zones, lane_jogs.duplicate(true)), Thread.PRIORITY_LOW)
 
 
 ## The street worker calls back into this view: let it finish before the
 ## view is freed (e.g. when the game quits mid-build).
 func _exit_tree() -> void:
 	_finish_street_thread(true)
+	if street_building != null:
+		street_building.free() # never in the tree: freed here or it leaks
+		street_building = null
 
 
 func _finish_street_thread(discard: bool) -> void:
 	if street_thread == null:
 		return
-	var batches: Array = street_thread.wait_to_finish()
+	var built: Dictionary = street_thread.wait_to_finish()
 	street_thread = null
 	if discard or street_thread_key != street_key:
 		return
-	var started: int = Time.get_ticks_msec()
-	var node := Node3D.new()
-	node.name = "Streets"
-	for batch in batches:
-		_add_mesh(node, batch, "roads")
-	_replace("street_node", node)
-	timings["street_meshes"] = Time.get_ticks_msec() - started
+	timings["street_worker"] = built.msec
+	timings["street_features"] = built.features
+	timings["street_meshes"] = 0
+	# A newer build replaces one still being turned into meshes.
+	if street_building != null:
+		street_building.free()
+	street_building = Node3D.new()
+	street_building.name = "Streets"
+	street_batches = built.batches
 
 
-## Worker: geometry for the given features, in batches of a few thousand.
-func _street_batches(source: Dictionary, ids: Array, zones: Array = [], jogs: Array = []) -> Array:
+## Turns the finished build's batches into meshes, a few a frame, and shows
+## them in place of the old streets once all are made.
+func _publish_street_meshes() -> void:
+	if street_building == null:
+		return
+	var started: int = Time.get_ticks_usec()
+	while not street_batches.is_empty() and Time.get_ticks_usec() - started < STREET_MESH_BUDGET_USEC:
+		_add_mesh(street_building, street_batches.pop_front(), "roads")
+	timings["street_meshes"] = int(timings.get("street_meshes", 0)) + (Time.get_ticks_usec() - started) / 1000
+	if street_batches.is_empty():
+		_replace("street_node", street_building)
+		street_building = null
+
+
+## Worker: geometry for the features within `reach`, in batches of a few
+## thousand: {batches, features, msec}.
+func _street_batches(source: Dictionary, reach: Rect2, zones: Array = [], jogs: Array = []) -> Dictionary:
 	var started: int = Time.get_ticks_msec()
+	var ids: Array = []
+	for layer in ["sidewalks", "roads", "junctions", "street_details"]:
+		ids.append_array(MapGeometry.query(source, reach, layer))
 	var batches: Array = []
 	var batch := Batch.new()
 	var count := 0
@@ -736,9 +766,7 @@ func _street_batches(source: Dictionary, ids: Array, zones: Array = [], jogs: Ar
 			batches.append(batch)
 			batch = Batch.new()
 	batches.append(batch)
-	timings["street_worker"] = Time.get_ticks_msec() - started
-	timings["street_features"] = ids.size()
-	return batches
+	return {"batches": batches, "features": ids.size(), "msec": Time.get_ticks_msec() - started}
 
 
 ## A lane line swung out round the tram islands beside it, as the lanes are

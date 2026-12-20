@@ -92,6 +92,10 @@ var week_thread: Thread
 var week_buffer
 var active_snapshot_buffers: Array = []
 var deferred_region_edits: Array[Callable] = []
+## Today's car demand being built again after a transit or street change
+## (MultiScaleTraffic.begin_demand_refresh), some hours each frame so the
+## change shows at once; {} when none is. Day workers wait for it.
+var demand_refresh: Dictionary = {}
 var deferred_mode_index: int = -1
 var pending_day_key: int = -1
 var pending_day_source_mode: int = -1
@@ -329,6 +333,7 @@ func _process(delta: float) -> void:
 	_poll_day_worker()
 	if generation_start_pending or generation_thread!=null or generation_render_pending:
 		return
+	_pump_demand_refresh()
 	if pending_inspector_refresh:
 		pending_inspector_refresh = false
 		_refresh_inspector(false)
@@ -1548,6 +1553,7 @@ func _apply_generated_region(result: Dictionary) -> void:
 	city_view.clear()
 	city_view.city_id = -1
 	deferred_region_edits.clear()
+	demand_refresh = {}
 	deferred_mode_index = -1
 	region = result["region"]
 	region.dev_mode = dev_mode_enabled
@@ -1692,7 +1698,7 @@ func _ensure_week_worker() -> void:
 		week_buffer = null
 	if week_thread != null or week_buffer != null or pending_day_thread != null or pending_day_result_key >= 0:
 		return
-	if _region_snapshot_busy():
+	if _region_snapshot_busy() or not demand_refresh.is_empty():
 		return
 	if Time.get_ticks_msec() < day_worker_retry_at_msec:
 		return
@@ -1756,7 +1762,7 @@ func _queue_next_day(current_day_key: int) -> void:
 		_poll_week_worker()
 		if week_buffer != null:
 			return
-	if Time.get_ticks_msec() < day_worker_retry_at_msec:
+	if Time.get_ticks_msec() < day_worker_retry_at_msec or not demand_refresh.is_empty():
 		return
 	var target_day_key: int = current_day_key + 1
 	if pending_day_result_key == target_day_key or pending_day_key == target_day_key:
@@ -3807,20 +3813,54 @@ func record_transit_undo(label: String, undo: Callable) -> void:
 
 
 ## Lines changed: today's car demand, prepared days and the money all follow.
-## Line policies follow the lines (StreetPolicies.resolve).
-func _on_transit_changed() -> void:
-	if StreetPolicies.resolve(region).changed:
+## Line policies follow the lines (StreetPolicies.resolve), unless the change
+## resolved them already (`resolve_policies` false: a street policy edit).
+## What shows changes now; the demand is built again over the next frames
+## (_pump_demand_refresh).
+func _on_transit_changed(resolve_policies: bool = true) -> void:
+	if resolve_policies and StreetPolicies.resolve(region).changed:
 		map_view.refresh_static()
 	_refresh_street_policy_box()
 	TransitNetwork.settle_day(region, region.transit_riders)
-	if traffic_state != null and flow_profile != null:
-		MultiScaleTraffic.refresh_demand(region, flow_profile, traffic_state)
-	_discard_pending_day()
+	_queue_demand_refresh()
 	transit_tool.refresh_lines()
 	_refresh_fiscal_controls()
 	refresh_info_view()
 	_refresh_line_trace()
 	map_view.queue_redraw()
+
+
+## Starts building today's demand again (begun anew if already under way);
+## prepared days are dropped, and no new one starts until it is done.
+func _queue_demand_refresh() -> void:
+	_discard_pending_day()
+	if traffic_state == null or flow_profile == null:
+		demand_refresh = {}
+		return
+	demand_refresh = MultiScaleTraffic.begin_demand_refresh(region, flow_profile)
+
+
+## One step of the demand being built again; the money and info views
+## follow once it is in.
+func _pump_demand_refresh() -> void:
+	if demand_refresh.is_empty():
+		return
+	if traffic_state == null or flow_profile == null:
+		demand_refresh = {}
+		return
+	if demand_refresh.region != region or demand_refresh.flow != flow_profile:
+		# A new day came in meanwhile: build against it.
+		_queue_demand_refresh()
+	if MultiScaleTraffic.step_demand_refresh(demand_refresh, traffic_state, MultiScaleTraffic.demand_step_hours(region)):
+		demand_refresh = {}
+		_refresh_fiscal_controls()
+		refresh_info_view()
+
+
+## Finishes any demand being built again at once (saving, tests).
+func finish_demand_refresh() -> void:
+	while not demand_refresh.is_empty():
+		_pump_demand_refresh()
 
 
 ## Kilometres per screen pixel in the view showing, for picking stops by click.
@@ -3844,7 +3884,10 @@ func edit_street_policies(label: String, change: Callable) -> void:
 	var treasuries: Dictionary = {}
 	for index in range(region.jurisdictions.size()):
 		treasuries[index] = region.jurisdictions[index].treasury
+	var roads_before: int = region.road_geometry_revision
 	change.call()
+	if region.road_geometry_revision != roads_before:
+		map_view.refresh_static()
 	# What the change charged, by payer, to refund on undo.
 	var spent: Dictionary = {}
 	for index in treasuries:
@@ -3858,7 +3901,8 @@ func edit_street_policies(label: String, change: Callable) -> void:
 			for index in spent:
 				region.jurisdictions[index].treasury += float(spent[index])
 			_on_transit_changed(), _current_day_key())
-	_on_transit_changed()
+	# The change resolved the policies itself (StreetPolicies.enact, repeal…).
+	_on_transit_changed(false)
 
 
 ## The selected city's or neighbourhood's street policies: a row for each
