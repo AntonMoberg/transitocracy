@@ -6,6 +6,7 @@ const RoadLand = preload("res://scripts/simulation/road_land.gd")
 const RiverGeometry = preload("res://scripts/ui/river_geometry.gd")
 const StreetDetail = preload("res://scripts/ui/street_detail_geometry.gd")
 const CrossSection = preload("res://scripts/simulation/street_cross_section.gd")
+const LowJobs = preload("res://scripts/ui/low_jobs.gd")
 const GRID = 64
 const MAX_VERTICES = 12288
 
@@ -91,10 +92,7 @@ static func index_source(source: Dictionary) -> Dictionary:
 	var work:=func(batch:int):
 		for i in range(batch*batch_size,mini((batch+1)*batch_size,pending.size())):
 			pending[i].parts=building_parts(pending[i].feature)
-	if pending.size()>batch_size:
-		var task:=WorkerThreadPool.add_group_task(work,ceili(float(pending.size())/batch_size),maxi(1,mini(8,OS.get_processor_count()-1)),false,"Building map geometry")
-		WorkerThreadPool.wait_for_group_task_completion(task)
-	else: work.call(0)
+	LowJobs.run(ceili(float(pending.size())/batch_size),work)
 	for entry in buildings:
 		var feature:Dictionary=entry.feature
 		var parts:Array=entry.parts
@@ -114,33 +112,71 @@ static func index_source(source: Dictionary) -> Dictionary:
 	var changed := {}
 	var previous: Dictionary = source.get("previous", {})
 	var extent: Rect2 = source.bounds
-	for i in range(source.features.size()):
-		var feature: Dictionary = source.features[i]
-		feature["bounds"] = bounds(feature.points).grow(RiverGeometry.coverage_margin(feature) if feature.has("river_corners") else .04)
-		var identity: String = feature.get("identity", "%s:%d" % [feature.layer, i])
-		var fingerprint: int = hash(feature)
-		fingerprints[identity] = {"hash": fingerprint, "bounds": feature.bounds, "layer": feature.layer}
-		if not previous.has(identity) or previous[identity].hash != fingerprint:
-			if not changed.has(feature.layer):
-				changed[feature.layer] = []
-			changed[feature.layer].append(feature.bounds)
-			if previous.has(identity):
-				changed[feature.layer].append(previous[identity].bounds)
-		if not grid.has(feature.layer): grid[feature.layer]={"coarse":{},"fine":{}}
-		var resolution:int=clampi(ceili(extent.size.x/.5),64,4096)
-		var first:=cell(feature.bounds.position,extent,resolution)
-		var last:=cell(feature.bounds.end,extent,resolution)
-		var bucket:String="fine"
-		# Long rivers, borders and regional roads keep a coarse footprint; city
-		# features use a sparse 500 m grid instead of scanning an entire metropolis.
-		if (last.x-first.x+1)*(last.y-first.y+1)>64:
-			bucket="coarse"; first=cell(feature.bounds.position,extent); last=cell(feature.bounds.end,extent)
-		var layer_grid:Dictionary=grid[feature.layer][bucket]
-		for y in range(first.y,last.y+1):
-			for x in range(first.x,last.x+1):
-				var key:=Vector2i(x,y)
-				if not layer_grid.has(key): layer_grid[key]=[]
-				layer_grid[key].append(i)
+	# Bounds, fingerprints and grid cells are each feature's own: on helper
+	# threads (LowJobs), a run of features to a part, joined in order.
+	var indexed: Array = source.features
+	var hash_parts: Array = []
+	for start in range(0, indexed.size(), 2048):
+		hash_parts.append({"from": start, "to": mini(indexed.size(), start + 2048)})
+	var resolution:int=clampi(ceili(extent.size.x/.5),64,4096)
+	var fingerprint_run := func(part_index: int) -> void:
+		var part: Dictionary = hash_parts[part_index]
+		var hashes := PackedInt64Array()
+		var part_grid: Dictionary = {}
+		for index in range(part.from, part.to):
+			var feature: Dictionary = indexed[index]
+			feature["bounds"] = bounds(feature.points).grow(RiverGeometry.coverage_margin(feature) if feature.has("river_corners") else .04)
+			hashes.append(hash(feature))
+			if not part_grid.has(feature.layer): part_grid[feature.layer]={"coarse":{},"fine":{}}
+			var first:=cell(feature.bounds.position,extent,resolution)
+			var last:=cell(feature.bounds.end,extent,resolution)
+			var bucket:String="fine"
+			# Long rivers, borders and regional roads keep a coarse footprint; city
+			# features use a sparse 500 m grid instead of scanning an entire metropolis.
+			if (last.x-first.x+1)*(last.y-first.y+1)>64:
+				bucket="coarse"; first=cell(feature.bounds.position,extent); last=cell(feature.bounds.end,extent)
+			var layer_grid:Dictionary=part_grid[feature.layer][bucket]
+			for y in range(first.y,last.y+1):
+				for x in range(first.x,last.x+1):
+					var key:=Vector2i(x,y)
+					if not layer_grid.has(key): layer_grid[key]=PackedInt32Array()
+					layer_grid[key].append(index)
+		part["grid"] = part_grid
+		# Fingerprints, and where features changed since the previous source.
+		var part_prints: Dictionary = {}
+		var part_changed: Dictionary = {}
+		for index in range(part.from, part.to):
+			var feature: Dictionary = indexed[index]
+			var identity: String = feature.get("identity", "%s:%d" % [feature.layer, index])
+			var fingerprint: int = hashes[index - part.from]
+			part_prints[identity] = {"hash": fingerprint, "bounds": feature.bounds, "layer": feature.layer}
+			var old: Dictionary = previous.get(identity, {})
+			if old.is_empty() or old.hash != fingerprint:
+				if not part_changed.has(feature.layer):
+					part_changed[feature.layer] = []
+				part_changed[feature.layer].append(feature.bounds)
+				if not old.is_empty():
+					part_changed[feature.layer].append(old.bounds)
+		part["prints"] = part_prints
+		part["changed"] = part_changed
+	LowJobs.run(hash_parts.size(), fingerprint_run)
+	timings["fingerprints"] = Time.get_ticks_usec() - measured
+	for part in hash_parts:
+		fingerprints.merge(part.prints, true)
+		for layer in part.changed:
+			if not changed.has(layer):
+				changed[layer] = []
+			changed[layer].append_array(part.changed[layer])
+	# The parts' grids joined, in order: each cell's features stay in order.
+	for part in hash_parts:
+		for layer in part.grid:
+			if not grid.has(layer): grid[layer]={"coarse":{},"fine":{}}
+			for bucket in part.grid[layer]:
+				var layer_grid:Dictionary=grid[layer][bucket]
+				var part_cells:Dictionary=part.grid[layer][bucket]
+				for key in part_cells:
+					if layer_grid.has(key): layer_grid[key].append_array(part_cells[key])
+					else: layer_grid[key]=part_cells[key]
 	for identity in previous:
 		if not fingerprints.has(identity):
 			var old: Dictionary = previous[identity]
@@ -261,7 +297,12 @@ static func build(source: Dictionary, key: Vector3i, layer: String) -> Dictionar
 			if buffer.get("line", false) and not buffer.vertices.is_empty():
 				flush(buffer, chunks)
 			buffer["line"] = false
-			append_polygon(buffer, chunks, feature.points, feature.color, rect)
+			if feature.has("pieces"):
+				# A painted symbol: each of its convex pieces.
+				for piece in feature.pieces:
+					append_polygon(buffer, chunks, piece, feature.color, rect)
+			else:
+				append_polygon(buffer, chunks, feature.points, feature.color, rect)
 		elif feature.kind == "buildings":
 			var buildings: Array = ParcelGeometry.buildings(feature.block, feature.zone, feature.density, feature.character, source.terrain)
 			for building_id in range(buildings.size()):
