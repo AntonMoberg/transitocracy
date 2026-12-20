@@ -119,6 +119,7 @@ var traffic_cursor := 0
 var traffic_next_msec := 0
 var cars_node # TrafficLayer: animated cars
 var footways_key := 0
+var heavy_frame := -1 # the process frame a heavy rebuild took (_take_heavy_turn)
 var foot_traffic := FootTraffic.new()
 var parked_node # ParkedCars: cars in the kerbside bays
 var red_kerbs_node: Node3D # in parked_node: no parking where buses and trams turn
@@ -463,6 +464,7 @@ func _keyboard_motion(delta: float) -> void:
 func _process(delta: float) -> void:
 	if not visible or host == null or host.region == null or city_id < 0:
 		return
+	var started: int = Time.get_ticks_msec()
 	if get_global_rect().has_point(get_viewport().get_mouse_position()):
 		_keyboard_motion(delta)
 	check_timer -= delta
@@ -488,8 +490,8 @@ func _process(delta: float) -> void:
 		_replace("flow_node", _build_flows(map.flow_trace))
 	_sync_traffic()
 	_sync_cars(delta)
-	_sync_parked_cars()
-	var started: int = Time.get_ticks_msec()
+	if heavy_frame != Engine.get_process_frames():
+		_sync_parked_cars()
 	while not pending.is_empty() and Time.get_ticks_msec() - started < BUILD_BUDGET_MSEC:
 		_build_neighborhood(pending.pop_front())
 	if pending.is_empty() and not pending_details.is_empty() and Time.get_ticks_msec() - started < BUILD_BUDGET_MSEC:
@@ -671,6 +673,7 @@ func _exit_tree() -> void:
 	if street_building != null:
 		street_building.free() # never in the tree: freed here or it leaks
 		street_building = null
+	ParkingLots.finish_all()
 
 
 func _finish_street_thread(discard: bool) -> void:
@@ -1563,7 +1566,8 @@ func _sync_cars(delta: float) -> void:
 			signs_node = JunctionSigns.new()
 			world.add_child(signs_node)
 		signs_node.visible = true
-		signs_node.sync(cars_node.lanes, source, origin_km)
+		if signs_node.is_current(cars_node.lanes, source) or _take_heavy_turn():
+			signs_node.sync(cars_node.lanes, source, origin_km)
 		signs_node.show_lights(cars_node.now, distance)
 	_sync_people(source)
 	cars_node.fleet.sync(region, city_id, origin_km, fposmod(host.calendar_clock.unix_seconds / 3600.0, 24.0))
@@ -1600,7 +1604,9 @@ func _sync_people(source: Dictionary) -> void:
 	for id in ids:
 		parts.append(region.neighborhoods[id].building_geometry_revision)
 	var key: int = hash(parts)
-	if key != footways_key or not cars_node.people.ready_to_walk:
+	# Footways after the stop lines are placed (signs), never in one frame
+	# with another rebuild.
+	if (key != footways_key or not cars_node.people.ready_to_walk) and signs_node != null and signs_node.is_current(cars_node.lanes, source) and _take_heavy_turn():
 		footways_key = key
 		var lanes = cars_node.lanes
 		var built: Dictionary = {}
@@ -1625,6 +1631,17 @@ func _sync_people(source: Dictionary) -> void:
 	if foot_traffic.update(region, host.flow_profile, city_id, int(fposmod(host.calendar_clock.unix_seconds / 3600.0, 24.0)), 500) or not foot_traffic.walking.is_empty():
 		cars_node.people.targets = foot_traffic.walking
 		cars_node.bikes.target = Array(foot_traffic.cycling).reduce(func(sum: float, value: float) -> float: return sum + value, 0.0)
+
+
+## Whether this frame may take one of the rebuilds that cost tens of ms
+## (junction signs, footways, parked cars' bays): each waits a frame for
+## the one before, so they never stack into one long frame. Claims it.
+func _take_heavy_turn() -> bool:
+	var frame: int = Engine.get_process_frames()
+	if heavy_frame == frame:
+		return false
+	heavy_frame = frame
+	return true
 
 
 func _sync_parked_cars() -> void:
@@ -2242,13 +2259,19 @@ func _build_details(neighborhood_id: int, deadline: int) -> bool:
 	var yards := Batch.new()
 	var trees := Batch.new()
 	if not detail_jobs.has(neighborhood_id):
-		var open_step: int = neighborhood.development_plan.completed_phase
-		var new_index := TreeIndex.new()
-		var new_streets: StreetIndex = _street_index(neighborhood)
+		detail_jobs[neighborhood_id] = {"stage": 0, "cursor": 0, "index": TreeIndex.new(), "streets": null, "fenced": {}, "front_yards": null, "drives": {}}
+	var job: Dictionary = detail_jobs[neighborhood_id]
+	# Ground before the lots, in stages a frame may stop between: at once,
+	# a district's took 50-100 ms of one frame.
+	var open_step: int = neighborhood.development_plan.completed_phase
+	if job.stage == 0:
+		job.streets = _street_index(neighborhood)
 		for block in neighborhood.street_layout.blocks:
 			if block.get("park", false) and String(block.get("fill", "")) not in ["Plaza", "Parking"] and int(block.get("phase", 1)) <= open_step and not block.get("demolished", false):
-				_park_trees(trees, new_index, new_streets, block["polygon"], int(block.get("seed", 0)))
-		var drives: Dictionary = {} # cell (FRONT_YARD_CELL_KM) -> drives and garages there
+				_park_trees(trees, job.index, job.streets, block["polygon"], int(block.get("seed", 0)))
+		job.stage = 1
+	if job.stage == 1 and Time.get_ticks_msec() < deadline:
+		var drives: Dictionary = job.drives # cell (FRONT_YARD_CELL_KM) -> drives and garages there
 		var records_by_id: Dictionary = {}
 		for record in neighborhood.buildings:
 			records_by_id[record.id] = record
@@ -2257,9 +2280,17 @@ func _build_details(neighborhood_id: int, deadline: int) -> bool:
 			for covered in [drive.polygon] + ([drive.garage] if not drive.garage.is_empty() else []):
 				var cell := Vector2i((Vector2(covered[0]) / FRONT_YARD_CELL_KM).floor())
 				drives.get_or_add(cell, []).append(covered)
-		detail_jobs[neighborhood_id] = {"cursor": 0, "index": new_index, "streets": new_streets, "fenced": {}, "front_yards": _front_yards(neighborhood), "drives": drives}
-		# Parking lots, a block at a time (ParkedCars parks cars in them).
-		for parking in ParkingLots.for_neighborhood(neighborhood):
+		job.stage = 2
+	if job.stage == 2 and Time.get_ticks_msec() < deadline:
+		job.front_yards = _front_yards(neighborhood)
+		job.stage = 3
+	# Parking lots, a block at a time (ParkedCars parks cars in them), once
+	# a worker has laid them out.
+	var parking_lots = ParkingLots.ready_for(neighborhood) if job.stage == 3 else null
+	if parking_lots != null and Time.get_ticks_msec() < deadline:
+		var new_index: TreeIndex = job.index
+		var new_streets: StreetIndex = job.streets
+		for parking in parking_lots:
 			if parking.entrances.is_empty():
 				# No car can get in (a courtyard closed by buildings): a
 				# garden instead.
@@ -2275,7 +2306,11 @@ func _build_details(neighborhood_id: int, deadline: int) -> bool:
 			rng.seed = hash(parking.polygon)
 			for tree_at in parking.get("trees", []):
 				_try_tree(trees, new_index, new_streets, tree_at, _tree_size(rng, 0.6, 1.1), rng)
-	var job: Dictionary = detail_jobs[neighborhood_id]
+		job.stage = 4
+	if job.stage < 4:
+		_add_mesh(chunk.node, yards, "static")
+		_add_mesh(chunk.node, trees, "buildings", true)
+		return false
 	var index: TreeIndex = job["index"]
 	var streets: StreetIndex = job["streets"]
 	var fences := Batch.new()

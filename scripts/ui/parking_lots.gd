@@ -38,31 +38,84 @@ const JOIN_KM := 0.0003
 static func for_neighborhood(neighborhood) -> Array:
 	# Laid out once for each state of the neighborhood's buildings: the 3D
 	# view and the parked cars both ask.
+	var key: int = _signature(neighborhood)
+	_lock.lock()
+	var cached = _laid_out.get(key)
+	_lock.unlock()
+	if cached != null:
+		return cached
+	var result: Array = _lay_out(_inputs(neighborhood))
+	_store(key, result)
+	return result
+
+
+## A district's lots as for_neighborhood, if laid out; if not, null, and they
+## are laid out on a worker: a district's can take 80 ms, too long for a
+## frame.
+static func ready_for(neighborhood):
+	var key: int = _signature(neighborhood)
+	_lock.lock()
+	var done: Array = _tasks.keys().filter(func(signature: int) -> bool: return WorkerThreadPool.is_task_completed(_tasks[signature]))
+	var finished: Array = done.map(func(signature: int) -> int: return _tasks[signature])
+	for signature in done:
+		_tasks.erase(signature)
+	var cached = _laid_out.get(key)
+	var running: bool = _tasks.has(key)
+	_lock.unlock()
+	for task in finished:
+		WorkerThreadPool.wait_for_task_completion(task)
+	if cached != null:
+		return cached
+	if not running:
+		var inputs: Array = _inputs(neighborhood)
+		_lock.lock()
+		_tasks[key] = WorkerThreadPool.add_task(func() -> void: _store(key, _lay_out(inputs)), true, "Parking lots")
+		_lock.unlock()
+	return null
+
+
+## Waits for the lots being laid out: before the game quits, which a task
+## still running would crash.
+static func finish_all() -> void:
+	_lock.lock()
+	var running: Array = _tasks.values()
+	_tasks.clear()
+	_lock.unlock()
+	for task in running:
+		WorkerThreadPool.wait_for_task_completion(task)
+
+
+static func _signature(neighborhood) -> int:
 	var signature: Array = [neighborhood.id, neighborhood.street_layout.blocks.size() if neighborhood.street_layout != null else 0]
 	for record in neighborhood.buildings:
 		if record.get("parking") != null or record.state != "Planned":
 			signature.append([record.block_id, record.state, record.get("parking", []), record.footprints])
-	var key: int = hash(signature)
-	if _laid_out.has(key):
-		return _laid_out[key]
+	return hash(signature)
+
+
+static func _store(key: int, lots: Array) -> void:
+	_lock.lock()
 	if _laid_out.size() > 256:
 		_laid_out.clear()
-	var result: Array = _for_neighborhood(neighborhood)
-	_laid_out[key] = result
-	return result
+	_laid_out[key] = lots
+	_lock.unlock()
 
 
 static var _laid_out: Dictionary = {} # signature -> lots
+static var _tasks: Dictionary = {} # signature -> WorkerThreadPool task laying them out
+static var _lock := Mutex.new()
 
 
-static func _for_neighborhood(neighborhood) -> Array:
+## What laying out a district's lots needs, by block: [{block, pieces, axis,
+## home, work, footprints, outline}], read on the caller's thread.
+static func _inputs(neighborhood) -> Array:
 	var groups: Dictionary = {}
 	for record in neighborhood.buildings:
 		if record.state != "Complete" or record.get("parking", []).is_empty():
 			continue
 		var key: int = int(record.block_id)
 		if not groups.has(key):
-			groups[key] = {"pieces": [], "axis": Vector2(record.get("parking_axis", Vector2.RIGHT)), "home": 0, "work": 0, "footprints": []}
+			groups[key] = {"block": key, "pieces": [], "axis": Vector2(record.get("parking_axis", Vector2.RIGHT)), "home": 0, "work": 0, "footprints": [], "outline": PackedVector2Array()}
 		var group: Dictionary = groups[key]
 		group.pieces.append_array(record.parking)
 		group["home" if record.zone == "Residential" else "work"] += 1
@@ -72,13 +125,20 @@ static func _for_neighborhood(neighborhood) -> Array:
 	for record in neighborhood.buildings:
 		if groups.has(int(record.block_id)) and record.state != "Planned":
 			groups[int(record.block_id)].footprints.append_array(record.footprints)
-	var result: Array = []
+	var blocks: Array = neighborhood.street_layout.blocks if neighborhood.street_layout != null else []
 	for key in groups:
-		var group: Dictionary = groups[key]
+		if key >= 0 and key < blocks.size():
+			groups[key].outline = blocks[key].polygon
+	return groups.values()
+
+
+## Lots from _inputs; any thread.
+static func _lay_out(groups: Array) -> Array:
+	var result: Array = []
+	for group in groups:
 		for area in _join(group.pieces):
-			var lot: Dictionary = {"polygon": area, "block": key, "axis": group.axis.normalized(), "home": group.home > group.work, "stalls": [], "lines": [], "entrances": []}
-			var block_outline: PackedVector2Array = neighborhood.street_layout.blocks[key].polygon if key >= 0 and key < neighborhood.street_layout.blocks.size() else PackedVector2Array()
-			_stalls(lot, group.footprints, block_outline)
+			var lot: Dictionary = {"polygon": area, "block": group.block, "axis": group.axis.normalized(), "home": group.home > group.work, "stalls": [], "lines": [], "entrances": []}
+			_stalls(lot, group.footprints, group.outline)
 			result.append(lot)
 	return result
 

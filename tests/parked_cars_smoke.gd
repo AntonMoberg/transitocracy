@@ -33,7 +33,8 @@ func _run() -> void:
 	var layer = ParkedCars.new()
 	root.add_child(layer)
 	layer.sync(region, city, source, view.origin_km)
-	while layer.thread != null and Time.get_ticks_msec() < deadline:
+	# Until laid out: first the districts' lots (on workers), then the bays.
+	while (layer.thread != null or layer.streets_key == 0) and Time.get_ticks_msec() < deadline:
 		await process_frame
 		layer.sync(region, city, source, view.origin_km)
 	var bays := 0

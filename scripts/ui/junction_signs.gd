@@ -33,9 +33,18 @@ func _init() -> void:
 	name = "JunctionSigns"
 
 
+## Whether sync would place nothing again.
+func is_current(new_lanes, source: Dictionary) -> bool:
+	return _key(new_lanes, source) == key
+
+
+static func _key(new_lanes, source: Dictionary) -> int:
+	return hash([new_lanes.get_instance_id(), source.epoch, source.stop_lines.size(), new_lanes.revision])
+
+
 ## Place everything again when the streets or their stop lines changed.
 func sync(new_lanes, source: Dictionary, origin_km: Vector2) -> void:
-	var wanted: int = hash([new_lanes.get_instance_id(), source.epoch, source.stop_lines.size(), new_lanes.revision])
+	var wanted: int = _key(new_lanes, source)
 	if wanted == key:
 		return
 	key = wanted
