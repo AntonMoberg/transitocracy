@@ -736,13 +736,27 @@ static func prepare(source:Dictionary) -> void:
 	for f in roads:
 		free_runs.append(_free_runs(f.points,marked))
 		_remember(f.points,marked)
+	# A road's or junction's markings are kept (source.street_marks) by what
+	# they are made of: after a street edit only the streets it changed and
+	# those meeting them are marked again.
+	var previous_marks:Dictionary=source.get("street_marks",{})
 	var road_parts:Array=_fan_out(roads.size(),func(index:int,part:Dictionary)->void:
-		_mark_road(part.additions,part.bays,roads[index],free_runs[index],nodes,urban_grid))
+		var key:int=_road_key(roads[index],free_runs[index],nodes,urban_grid)
+		var made:Variant=previous_marks.get(key)
+		if made==null:
+			made={"additions":[],"bays":[],"stop_lines":[]}
+			_mark_road(made.additions,made.bays,roads[index],free_runs[index],nodes,urban_grid)
+		_take_marks(part,key,made))
 	var junction_keys:Array=[]
 	for key in nodes:
 		if nodes[key].urban and nodes[key].arms.size()>=3: junction_keys.append(key)
 	var junction_parts:Array=_fan_out(junction_keys.size(),func(index:int,part:Dictionary)->void:
-		_mark_junction(part.additions,part.stop_lines,junction_keys[index],nodes,junction_grid))
+		var key:int=_junction_key(junction_keys[index],nodes,junction_grid)
+		var made:Variant=previous_marks.get(key)
+		if made==null:
+			made={"additions":[],"bays":[],"stop_lines":[]}
+			_mark_junction(made.additions,made.stop_lines,junction_keys[index],nodes,junction_grid)
+		_take_marks(part,key,made))
 	# Kerb paint over the junction patches: after everything else, each kept
 	# in the order made (_fan_out sets each part's kerbs apart).
 	var first:Dictionary={"additions":additions,"bays":[],"stop_lines":[]}
@@ -757,6 +771,10 @@ static func prepare(source:Dictionary) -> void:
 		stop_lines.append_array(part.stop_lines)
 	for part in parts:
 		additions.append_array(part.kerbs)
+	var marks:Dictionary={}
+	for part in parts:
+		marks.merge(part.get("marks",{}),true)
+	source["street_marks"]=marks
 	source.features.append_array(additions)
 	source["label_grid"]=label_grid
 	source["parking_bays"]=bays
@@ -772,7 +790,7 @@ static func _fan_out(count:int,work:Callable) -> Array:
 	var size:=64
 	var parts:Array=[]
 	for start in range(0,count,size):
-		parts.append({"additions":[],"bays":[],"stop_lines":[],"from":start,"to":mini(count,start+size)})
+		parts.append({"additions":[],"bays":[],"stop_lines":[],"marks":{},"from":start,"to":mini(count,start+size)})
 	var run:=func(part_index:int)->void:
 		var part:Dictionary=parts[part_index]
 		for index in range(part.from,part.to):
@@ -780,6 +798,54 @@ static func _fan_out(count:int,work:Callable) -> Array:
 		_kerbs_apart(part)
 	preload("res://scripts/ui/low_jobs.gd").run(parts.size(),run)
 	return parts
+
+
+## Adds a road's or junction's markings (`made`: {additions, bays,
+## stop_lines}) to a part, and keeps them by `key` for the next source. Its
+## features are copies: index_source sets their bounds, and the source they
+## came from may still be drawn.
+static func _take_marks(part:Dictionary,key:int,made:Dictionary) -> void:
+	for feature in made.additions:
+		part.additions.append(feature.duplicate())
+	part.bays.append_array(made.bays)
+	part.stop_lines.append_array(made.stop_lines)
+	part.marks[key]=made
+
+
+## What a road's markings are made of (_mark_road): the road, the stretches
+## it marks, the junctions along it and, for a main road, the town round it.
+static func _road_key(f:Dictionary,free:Array,nodes:Dictionary,urban_grid:Dictionary) -> int:
+	var points:PackedVector2Array=f.points
+	var parts:Array=[0,f,free]
+	for point in points:
+		parts.append(nodes.get(node_key(point)))
+	for junction in f.get("junctions",[]):
+		parts.append(nodes.get(node_key(Topology.sample(points,junction.station_km).point)))
+	if not (f.get("urban",false) or f.get("local",false)):
+		# Every cell under each segment's box: the town runs look in those.
+		var cells:Dictionary={}
+		for index in range(1,points.size()):
+			var first:=Vector2i((points[index-1].min(points[index])/.5).floor())
+			var last:=Vector2i((points[index-1].max(points[index])/.5).floor())
+			for y in range(first.y,last.y+1):
+				for x in range(first.x,last.x+1):
+					cells[Vector2i(x,y)]=true
+		for cell in cells:
+			parts.append(urban_grid.get(cell))
+	return hash(parts)
+
+
+## What a junction's markings are made of (_mark_junction): its node and
+## the junctions near enough to be its neighbours (_neighbour_along).
+static func _junction_key(key:Vector2i,nodes:Dictionary,junction_grid:Dictionary) -> int:
+	var node:Dictionary=nodes[key]
+	var parts:Array=[1,key,node]
+	var center:=Vector2i((node.point/.05).floor())
+	for y in range(center.y-1,center.y+2):
+		for x in range(center.x-1,center.x+2):
+			for other_key in junction_grid.get(Vector2i(x,y),[]):
+				parts.append(nodes[other_key])
+	return hash(parts)
 
 
 ## Moves a part's kerb paint (":kerb:" features) from its additions to its

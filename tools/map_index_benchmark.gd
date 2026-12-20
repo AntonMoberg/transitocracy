@@ -25,10 +25,16 @@ func _run() -> void:
 	main.playing = false
 	var renderer = main.map_view.chunk_renderer
 	var city_area: int = main.region.city_jurisdiction_ids[main.region.start_city_id]
-	_bench("plain", _capture(renderer), runs)
+	var plain: Dictionary = _capture(renderer)
+	var plain_marks: Dictionary = _bench("plain", plain, runs, {})
+	# Kept markings (source.street_marks) must change nothing: the same
+	# digest warm as cold.
+	_bench("plain again", plain, runs, plain_marks)
 	StreetPolicies.enact(main.region, Section.BIKE_LANE, StreetPolicies.area_scope(city_area, StreetPolicies.AREA_GROUPS[0]))
 	StreetPolicies.enact(main.region, Section.BIKE_LANE, StreetPolicies.area_scope(city_area, StreetPolicies.AREA_GROUPS[1]))
-	_bench("bike lanes", _capture(renderer), runs)
+	var bikes: Dictionary = _capture(renderer)
+	_bench("bike lanes", bikes, runs, {})
+	_bench("bike lanes after plain", bikes, runs, plain_marks)
 	quit(0)
 
 
@@ -51,11 +57,16 @@ func _capture(renderer) -> Dictionary:
 	return snapshot
 
 
-func _bench(label: String, snapshot: Dictionary, runs: int) -> void:
+## Prepares `snapshot` with the markings `marks` kept from before; returns
+## the markings it kept.
+func _bench(label: String, snapshot: Dictionary, runs: int, marks: Dictionary) -> Dictionary:
 	var best: Dictionary = {}
 	var digest := ""
+	var kept: Dictionary = {}
+	snapshot.street_marks = {}
 	for run in range(runs):
 		var copy: Dictionary = snapshot.duplicate(true)
+		copy.street_marks = marks
 		var started := Time.get_ticks_usec()
 		var source: Dictionary = Geometry.index_source(copy)
 		var total := Time.get_ticks_usec() - started
@@ -64,6 +75,7 @@ func _bench(label: String, snapshot: Dictionary, runs: int) -> void:
 			best[stage] = mini(int(best.get(stage, 1 << 62)), int(timings[stage]))
 		best["wall"] = mini(int(best.get("wall", 1 << 62)), total)
 		digest = _digest(source)
+		kept = source.get("street_marks", {})
 		if run == 0 and OS.get_cmdline_user_args().has("--kinds"):
 			var kinds: Dictionary = {}
 			for feature in source.features:
@@ -77,6 +89,7 @@ func _bench(label: String, snapshot: Dictionary, runs: int) -> void:
 	for stage in best:
 		parts.append("%s %.0f" % [stage, best[stage] / 1000.0])
 	print("%s: %s ms | %s" % [label, ", ".join(parts), digest])
+	return kept
 
 
 ## Features, fingerprints and grid, summed up.

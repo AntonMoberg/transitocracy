@@ -24,6 +24,7 @@ const Section = preload("res://scripts/simulation/street_cross_section.gd")
 const ParcelGeometry = preload("res://scripts/simulation/parcel_geometry.gd")
 const MapStyle = preload("res://scripts/ui/map_style.gd")
 const MapGeometry = preload("res://scripts/ui/map_geometry.gd")
+const LowJobs = preload("res://scripts/ui/low_jobs.gd")
 const StreetDetail = preload("res://scripts/ui/street_detail_geometry.gd")
 const TransitNetwork = preload("res://scripts/simulation/transit_network.gd")
 const StreetPolicyOverlay = preload("res://scripts/ui/street_policy_overlay.gd")
@@ -60,6 +61,10 @@ const FLOOR_HEIGHT = 3.3
 const BUILD_BUDGET_MSEC = 8
 ## Time a frame may spend turning finished street batches into meshes.
 const STREET_MESH_BUDGET_USEC = 3000
+## Street features to a batch (a mesh), and to a helper thread's piece of
+## the work of making them.
+const STREET_BATCH_FEATURES = 4000
+const STREET_PIECE_FEATURES = 500
 const ROAD_COLORS = {
 	Roads.LOCAL: Color("d0d7de"), Roads.COLLECTOR: Color("bfc9d3"),
 	Roads.ARTERIAL: Color("aab7c5"), Roads.HIGHWAY: Color("93a5b8"),
@@ -715,61 +720,80 @@ func _street_batches(source: Dictionary, reach: Rect2, zones: Array = [], jogs: 
 	var ids: Array = []
 	for layer in ["sidewalks", "roads", "junctions", "street_details"]:
 		ids.append_array(MapGeometry.query(source, reach, layer))
-	var batches: Array = []
-	var batch := Batch.new()
-	var count := 0
 	var zone_cells: Dictionary = {} # cell -> the zones near it
 	for zone in zones:
 		var cell := Vector2i((Vector2(zone[0]) / ParkedCars.ZONE_CELL_KM).floor())
 		for dx in range(-1, 2):
 			for dy in range(-1, 2):
 				zone_cells.get_or_add(cell + Vector2i(dx, dy), []).append(zone)
-	for id in ids:
-		var feature: Dictionary = source.features[id]
-		var points: PackedVector2Array = feature.get("points", PackedVector2Array())
-		var near: Array = zone_cells.get(Vector2i((points[0] / ParkedCars.ZONE_CELL_KM).floor()), []) if not points.is_empty() else []
-		if not near.is_empty() and feature.layer == "street_details" and ":stall" in String(feature.get("identity", "")):
-			var middle := Vector2.ZERO
-			for point in points:
-				middle += point
-			if ":stall:" in String(feature.identity) and points.size() == 9:
-				# A T between two bays: gone where both are, an L where one
-				# is, by a lot's entrance or a house's drive.
-				var mark: Variant = _entrance_mark(near, points)
-				if mark == null:
-					continue
-				feature = feature.duplicate()
-				feature.points = mark
-			elif ParkedCars.in_zones(near, middle / maxf(1.0, points.size())):
-				continue # a lot's entrance crosses the kerb here
-		if not jogs.is_empty() and feature.layer == "street_details" and ":lane:" in String(feature.get("identity", "")):
-			var swung: PackedVector2Array = jogged_line(points, jogs)
-			if swung != points:
-				feature = feature.duplicate()
-				feature.points = swung
-		elif not jogs.is_empty() and String(feature.get("identity", "")).begins_with("arrow:"):
-			# A lane arrow moves with its lane, whole, where the lane swings
-			# out round an island.
-			# The whole arrow by its middle, not each piece by its own.
-			var centre := Vector2.ZERO
-			for point in points:
-				centre += point
-			var moved: Vector2 = arrow_shift(feature.get("anchor", centre / maxf(1.0, points.size())), jogs)
-			if moved != Vector2.ZERO:
-				var shifted := PackedVector2Array()
-				for point in points:
-					shifted.append(point + moved)
-				feature = feature.duplicate()
-				feature.points = shifted
-				if feature.has("anchor"):
-					feature.anchor = Vector2(feature.anchor) + moved
-		_street_feature(batch, feature)
-		count += 1
-		if count % 4000 == 0:
-			batches.append(batch)
-			batch = Batch.new()
-	batches.append(batch)
+	# Each feature is drawn on its own: in pieces of a run of features, made
+	# on helper threads (LowJobs) and joined in order, STREET_BATCH_FEATURES
+	# to a mesh. On one thread a town's took 0.5-1 s after every street edit.
+	var pieces: Array = []
+	pieces.resize(ceili(float(ids.size()) / STREET_PIECE_FEATURES))
+	var work := func(piece: int) -> void:
+		var batch := Batch.new()
+		for index in range(piece * STREET_PIECE_FEATURES, mini(ids.size(), (piece + 1) * STREET_PIECE_FEATURES)):
+			var feature = _street_shape(source.features[ids[index]], zone_cells, jogs)
+			if feature != null:
+				_street_feature(batch, feature)
+		pieces[piece] = batch
+	LowJobs.run(pieces.size(), work)
+	var batches: Array = []
+	var per_batch: int = STREET_BATCH_FEATURES / STREET_PIECE_FEATURES
+	for piece in range(pieces.size()):
+		if piece % per_batch == 0:
+			batches.append(pieces[piece])
+			continue
+		var batch: Batch = batches[-1]
+		batch.vertices.append_array(pieces[piece].vertices)
+		batch.normals.append_array(pieces[piece].normals)
+		batch.colors.append_array(pieces[piece].colors)
 	return {"batches": batches, "features": ids.size(), "msec": Time.get_ticks_msec() - started}
+
+
+## A street feature as the 3D view draws it: stall marks left out or cut by
+## lots' entrances (`zone_cells`), lane lines and arrows moved where lanes
+## swing out (`jogs`); null if not drawn. Any thread.
+static func _street_shape(feature: Dictionary, zone_cells: Dictionary, jogs: Array):
+	var points: PackedVector2Array = feature.get("points", PackedVector2Array())
+	var near: Array = zone_cells.get(Vector2i((points[0] / ParkedCars.ZONE_CELL_KM).floor()), []) if not points.is_empty() else []
+	if not near.is_empty() and feature.layer == "street_details" and ":stall" in String(feature.get("identity", "")):
+		var middle := Vector2.ZERO
+		for point in points:
+			middle += point
+		if ":stall:" in String(feature.identity) and points.size() == 9:
+			# A T between two bays: gone where both are, an L where one
+			# is, by a lot's entrance or a house's drive.
+			var mark: Variant = _entrance_mark(near, points)
+			if mark == null:
+				return null
+			feature = feature.duplicate()
+			feature.points = mark
+		elif ParkedCars.in_zones(near, middle / maxf(1.0, points.size())):
+			return null # a lot's entrance crosses the kerb here
+	if not jogs.is_empty() and feature.layer == "street_details" and ":lane:" in String(feature.get("identity", "")):
+		var swung: PackedVector2Array = jogged_line(points, jogs)
+		if swung != points:
+			feature = feature.duplicate()
+			feature.points = swung
+	elif not jogs.is_empty() and String(feature.get("identity", "")).begins_with("arrow:"):
+		# A lane arrow moves with its lane, whole, where the lane swings
+		# out round an island.
+		# The whole arrow by its middle, not each piece by its own.
+		var centre := Vector2.ZERO
+		for point in points:
+			centre += point
+		var moved: Vector2 = arrow_shift(feature.get("anchor", centre / maxf(1.0, points.size())), jogs)
+		if moved != Vector2.ZERO:
+			var shifted := PackedVector2Array()
+			for point in points:
+				shifted.append(point + moved)
+			feature = feature.duplicate()
+			feature.points = shifted
+			if feature.has("anchor"):
+				feature.anchor = Vector2(feature.anchor) + moved
+	return feature
 
 
 ## A lane line swung out round the tram islands beside it, as the lanes are

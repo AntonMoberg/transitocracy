@@ -5,15 +5,21 @@ const Section=preload("res://scripts/simulation/street_cross_section.gd")
 
 static func prepare(source:Dictionary) -> void:
 	var nodes:Dictionary={}
+	var interchanges:Dictionary=source.get("interchanges",{})
+	if interchanges.is_empty(): return
 	for feature in source.features:
 		if feature.layer!="roads" or feature.kind!="line": continue
-		var length:=Topology.length(feature.points)
+		# Measured only for a road reaching an interchange: most do not.
 		var contacts:Array=[]
 		for endpoint in ["from","to"]:
 			var id:int=feature.get(endpoint+"_node",-1)
-			if source.get("interchanges",{}).has(id): contacts.append({"id":id,"station":0.0 if endpoint=="from" else length})
+			if interchanges.has(id): contacts.append({"id":id,"station":-1.0 if endpoint=="to" else 0.0})
 		for junction in feature.get("junctions",[]):
-			if source.get("interchanges",{}).has(junction.node_id): contacts.append({"id":junction.node_id,"station":junction.station_km})
+			if interchanges.has(junction.node_id): contacts.append({"id":junction.node_id,"station":junction.station_km})
+		if contacts.is_empty(): continue
+		var length:=Topology.length(feature.points)
+		for contact in contacts:
+			if contact.station<0.0: contact.station=length
 		for contact in contacts:
 			if not nodes.has(contact.id): nodes[contact.id]={"highway":[],"feeder":[],"point":source.interchanges[contact.id]}
 			for sign_value in [-1.0,1.0]:

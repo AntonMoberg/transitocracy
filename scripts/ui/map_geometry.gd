@@ -49,21 +49,33 @@ static func index_source(source: Dictionary) -> Dictionary:
 	var timings:Dictionary={}
 	# A narrow land-cover skirt closes street-width gaps between completed
 	# blocks. It never includes undeveloped administrative city polygons.
+	# Each block's skirt is its own: on helper threads, a run of features to
+	# a part, joined in order.
+	var captured:Array=source.features
+	var cover_parts:Array=[]
+	for start in range(0,captured.size(),1024):
+		cover_parts.append({"from":start,"to":mini(captured.size(),start+1024),"features":[]})
+	var exclusions=source.terrain.water_exclusions if source.get("terrain")!=null else null
+	var cover:=func(part_index:int)->void:
+		var part:Dictionary=cover_parts[part_index]
+		for index in range(part.from,part.to):
+			var feature:Dictionary=captured[index]
+			if feature.layer == "water" and feature.kind == "line": RiverGeometry.prepare(feature)
+			if feature.get("urban_fill", false):
+				var expanded: Array[PackedVector2Array] = Geometry2D.offset_polygon(feature.points, 0.012)
+				var part_id:=0
+				for polygon in expanded:
+					var dry:Array=[polygon]
+					if exclusions!=null: dry=exclusions.clip(polygon)
+					for piece in dry:
+						var skirt:Dictionary=feature.duplicate()
+						skirt.points=piece
+						skirt.identity=feature.identity+":dry:%d"%part_id
+						part.features.append(skirt); part_id+=1
+			else: part.features.append(feature)
+	LowJobs.run(cover_parts.size(),cover)
 	var features:Array=[]
-	for feature in source.features:
-		if feature.layer == "water" and feature.kind == "line": RiverGeometry.prepare(feature)
-		if feature.get("urban_fill", false):
-			var expanded: Array[PackedVector2Array] = Geometry2D.offset_polygon(feature.points, 0.012)
-			var part_id:=0
-			for polygon in expanded:
-				var dry:Array=[polygon]
-				if source.get("terrain")!=null and source.terrain.water_exclusions!=null: dry=source.terrain.water_exclusions.clip(polygon)
-				for piece in dry:
-					var part:Dictionary=feature.duplicate()
-					part.points=piece
-					part.identity=feature.identity+":dry:%d"%part_id
-					features.append(part); part_id+=1
-		else: features.append(feature)
+	for part in cover_parts: features.append_array(part.features)
 	source.features=features
 	timings["landcover"]=Time.get_ticks_usec()-measured
 	measured=Time.get_ticks_usec()
@@ -79,12 +91,17 @@ static func index_source(source: Dictionary) -> Dictionary:
 	var buildings:Array=[]
 	var pending:Array=[]
 	for feature in source.features:
-		if feature.kind!="building_inventory": continue
-		var stamp:int=hash([feature.points,feature.footprints,feature.color,feature.constructing])
-		var old:Dictionary=source.get("prepared_buildings",{}).get(feature.identity,{})
-		var entry:Dictionary={"feature":feature,"stamp":stamp,"parts":[]}
-		buildings.append(entry)
-		if old.get("stamp",0)==stamp: entry.parts=old.parts
+		if feature.kind=="building_inventory": buildings.append({"feature":feature,"stamp":0,"parts":[]})
+	# Stamped on helper threads: hashing every building took 60 ms.
+	var stamp_run:=func(batch:int)->void:
+		for i in range(batch*512,mini((batch+1)*512,buildings.size())):
+			var feature:Dictionary=buildings[i].feature
+			buildings[i].stamp=hash([feature.points,feature.footprints,feature.color,feature.constructing])
+	LowJobs.run(ceili(float(buildings.size())/512),stamp_run)
+	var prepared_before:Dictionary=source.get("prepared_buildings",{})
+	for entry in buildings:
+		var old:Dictionary=prepared_before.get(entry.feature.identity,{})
+		if old.get("stamp",0)==entry.stamp: entry.parts=old.parts
 		else: pending.append(entry)
 	# Owned feature packets can be tessellated independently. Batch small
 	# houses to avoid one worker-pool dispatch per footprint.

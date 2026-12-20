@@ -8,6 +8,10 @@ const FILL_SHADER = preload("res://scripts/ui/shaders/map_fill.gdshader")
 const LINE_SHADER = preload("res://scripts/ui/shaders/map_line.gdshader")
 const LAYERS = ["water", "borders", "blocks", "clearance", "sidewalks", "roads", "junctions", "structures", "street_details", "buildings"]
 const BUDGET_US = 1000
+## Capturing the world after the player changed its streets: they wait to
+## see the change, so a frame gives the capture more (0.3 s at BUDGET_US,
+## 0.2 s at this, its frames still well within 60 fps).
+const EDIT_BUDGET_US = 6000
 const CACHE_BYTES = 192 * 1024 * 1024
 const MAX_WORKERS = 2
 # Publish topology and water before expensive decorative detail, at every LOD.
@@ -15,6 +19,8 @@ const JOB_LAYERS = ["water", "roads", "structures", "blocks", "buildings", "junc
 
 var map
 var preparing_world:=false
+var captured_roads := -1 # road_geometry_revision of the last capture
+var edit_capture := false # this capture follows a street edit (EDIT_BUDGET_US)
 var source: Dictionary = {}
 var snapshot: Dictionary = {}
 var snapshot_region
@@ -144,7 +150,7 @@ func tick(features_only: bool = false) -> void:
 	# must leave room for it instead of starving uploads for the entire city.
 	# Loading has no active simulation/input workload. Spend up to 8 ms on
 	# capture/publication there, then restore the normal 1 ms navigation budget.
-	var budget:int=8000 if preparing_world else BUDGET_US
+	var budget:int=8000 if preparing_world else (EDIT_BUDGET_US if edit_capture and not snapshot.is_empty() else BUDGET_US)
 	_capture_snapshot(started + (budget / 2 if not uploads.is_empty() else budget))
 	_publish(started + budget)
 	if not source.is_empty() and not features_only:
@@ -181,6 +187,8 @@ func _start_snapshot(next_signature: String) -> void:
 	epoch += 1
 	requested_signature = next_signature
 	snapshot_region = map.region
+	edit_capture = captured_roads >= 0 and snapshot_region.road_geometry_revision != captured_roads and source.get("terrain") == snapshot_region.terrain
+	captured_roads = snapshot_region.road_geometry_revision
 	var bounds: Rect2 = snapshot_region.jurisdictions[0].bounds_km
 	var width: float = pow(2.0, ceilf(log(maxf(bounds.size.x, bounds.size.y)) / log(2.0)))
 	var same_terrain: bool = source.get("terrain") == snapshot_region.terrain
@@ -218,6 +226,7 @@ func _start_snapshot(next_signature: String) -> void:
 	reservation_part = 0
 	base_snapshot_started = false
 	snapshot["prepared_buildings"]=source.get("prepared_buildings",{}) if same_terrain else {}
+	snapshot["street_marks"]=source.get("street_marks",{}) if same_terrain else {}
 	_retire_cpu_data(old_data)
 
 func _capture_snapshot(deadline: int) -> void:
