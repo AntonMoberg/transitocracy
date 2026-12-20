@@ -5,6 +5,7 @@ const ParcelGeometry = preload("res://scripts/simulation/parcel_geometry.gd")
 const RoadLand = preload("res://scripts/simulation/road_land.gd")
 const RiverGeometry = preload("res://scripts/ui/river_geometry.gd")
 const StreetDetail = preload("res://scripts/ui/street_detail_geometry.gd")
+const Topology = preload("res://scripts/simulation/road_topology.gd")
 const CrossSection = preload("res://scripts/simulation/street_cross_section.gd")
 const LowJobs = preload("res://scripts/ui/low_jobs.gd")
 const GRID = 64
@@ -200,6 +201,10 @@ static func index_source(source: Dictionary) -> Dictionary:
 			if not changed.has(old.layer):
 				changed[old.layer] = []
 			changed[old.layer].append(old.bounds)
+	# Where patches changed the source those fingerprints came from.
+	for layer in source.get("unprinted", {}):
+		changed.get_or_add(layer, []).append_array(source.unprinted[layer])
+	source.erase("unprinted")
 	source.erase("previous")
 	source["fingerprints"] = fingerprints
 	source["changed"] = changed
@@ -208,6 +213,324 @@ static func index_source(source: Dictionary) -> Dictionary:
 	timings["total"]=Time.get_ticks_usec()-started
 	source["preparation_us"]=timings
 	return source
+
+## Layers whose features a patch makes again: street markings, the walks
+## along streets, junction patches and corners.
+const PATCHED_LAYERS = ["street_details", "sidewalks", "junctions"]
+## How far round the streets a patch marks again it takes the roads (km):
+## enough for the junctions near theirs, and those junctions' neighbours.
+const PATCH_ROADS_KM := 0.35
+## How far it takes the blocks (km): a main road is in town where blocks lie
+## in the 500 m cells along it (StreetDetail._town_runs).
+const PATCH_BLOCKS_KM := 0.6
+const PATCH_CELL_KM := 0.25
+
+
+## A source with streets' cross sections changed (`sections`: road identity
+## -> its section id, "" for none), made from `old` without preparing the
+## world again: their geometry is the same, so only their markings, the
+## junctions on them and near them (crosswalks look at their neighbours), the
+## roads meeting those junctions and their corners are made again, from the
+## roads and blocks round them (StreetDetail.prepare on those), and patched
+## in. `old` is left as it is: it is still drawn. A removed feature leaves a
+## "removed" one in its place, so indices in the grid hold.
+static func patch_source(old: Dictionary, sections: Dictionary) -> Dictionary:
+	var started := Time.get_ticks_usec()
+	var features: Array = old.features.duplicate()
+	var changed: Dictionary = {}
+	var note_change := func(layer: String, rect: Rect2) -> void:
+		if not changed.has(layer):
+			changed[layer] = []
+		changed[layer].append(rect)
+	# The changed roads, their sections put in.
+	# Road lines and blocks, found on helper threads.
+	var scan_runs: Array = []
+	for start in range(0, features.size(), 8192):
+		scan_runs.append({"from": start, "to": mini(features.size(), start + 8192), "roads": PackedInt32Array(), "blocks": PackedInt32Array()})
+	LowJobs.run(scan_runs.size(), func(part_index: int) -> void:
+		var part: Dictionary = scan_runs[part_index]
+		for index in range(part.from, part.to):
+			var feature: Dictionary = features[index]
+			if feature.layer == "roads" and feature.kind == "line":
+				part.roads.append(index)
+			elif feature.layer == "blocks" and feature.kind == "block":
+				part.blocks.append(index))
+	var roads := PackedInt32Array() # indices of every road line
+	var blocks := PackedInt32Array()
+	for part in scan_runs:
+		roads.append_array(part.roads)
+		blocks.append_array(part.blocks)
+	var edited: Array = []
+	for index in roads:
+		var feature: Dictionary = features[index]
+		var identity: String = feature.get("identity", "")
+		if not sections.has(identity):
+			continue
+		var copy: Dictionary = feature.duplicate()
+		if String(sections[identity]).is_empty():
+			copy.erase("section")
+		elif copy.has("section"):
+			copy["section"] = sections[identity]
+		else:
+			# Where the capture puts it: a feature's fingerprint follows the
+			# order of its keys.
+			copy = {}
+			var before: String = "from_node" if feature.has("from_node") else "street_name"
+			for key in feature:
+				if key == before:
+					copy["section"] = sections[identity]
+				copy[key] = feature[key]
+		features[index] = copy
+		edited.append(index)
+		note_change.call("roads", copy.bounds)
+	# Junctions whose arms changed (on the changed roads), and those near
+	# enough to look at them: by 50 m cell, as StreetDetail finds neighbours.
+	var near_cells: Dictionary = {}
+	for index in edited:
+		for point in _road_nodes(features[index]):
+			var cell := Vector2i((point / 0.05).floor())
+			for dy in range(-1, 2):
+				for dx in range(-1, 2):
+					near_cells[cell + Vector2i(dx, dy)] = true
+	# Made again: the roads meeting those junctions, and the junctions. Each
+	# road looked at on helper threads, a run of roads to a part.
+	var road_runs: Array = []
+	for start in range(0, roads.size(), 1024):
+		road_runs.append({"from": start, "to": mini(roads.size(), start + 1024), "roads": [], "junctions": []})
+	LowJobs.run(road_runs.size(), func(part_index: int) -> void:
+		var part: Dictionary = road_runs[part_index]
+		for position in range(part.from, part.to):
+			var feature: Dictionary = features[roads[position]]
+			var touches := false
+			for point in _road_nodes(feature):
+				if near_cells.has(Vector2i((point / 0.05).floor())):
+					touches = true
+					part.junctions.append("%s" % StreetDetail.node_key(point))
+			if touches:
+				part.roads.append(roads[position]))
+	var remade_roads: Dictionary = {} # identity -> true
+	var remade_junctions: Dictionary = {} # "%s" % node key -> true
+	var road_cells: Dictionary = {} # PATCH_CELL_KM cells of the roads taken
+	var block_cells: Dictionary = {}
+	for part in road_runs:
+		for key in part.junctions:
+			remade_junctions[key] = true
+		for index in part.roads:
+			var feature: Dictionary = features[index]
+			remade_roads[feature.identity] = true
+			_mark_cells(road_cells, feature.bounds.grow(PATCH_ROADS_KM))
+			_mark_cells(block_cells, feature.bounds.grow(PATCH_BLOCKS_KM))
+	# The roads and blocks round them, as StreetDetail saw them (copies: the
+	# end cuts are put in again), in the source's order.
+	var sub_features: Array = []
+	for index in roads:
+		var feature: Dictionary = features[index]
+		if _in_cells(road_cells, feature.bounds):
+			var copy: Dictionary = feature.duplicate()
+			copy.erase("bounds")
+			sub_features.append(copy)
+	for index in blocks:
+		if _in_cells(block_cells, features[index].bounds):
+			sub_features.append(features[index])
+	var sub: Dictionary = {"features": sub_features, "interchanges": old.get("interchanges", {}), "street_marks": old.get("street_marks", {}), "only_owners": {"roads": remade_roads, "junctions": remade_junctions}}
+	var taken: int = sub_features.size()
+	var timings: Dictionary = {"setup": Time.get_ticks_usec() - started}
+	var measured := Time.get_ticks_usec()
+	_prepare_end_cuts(sub)
+	StreetDetail.prepare(sub)
+	timings["street_details"] = Time.get_ticks_usec() - measured
+	measured = Time.get_ticks_usec()
+	var is_remade := func(identity: String) -> bool:
+		var owner: String = _owner(identity)
+		return remade_junctions.has(owner) if owner.begins_with("(") else remade_roads.has(owner)
+	# The old features of what is made again, found on helper threads, with
+	# their cells in the grid and the PATCH_CELL_KM cells they changed.
+	var extent: Rect2 = old.bounds
+	var resolution: int = clampi(ceili(extent.size.x / .5), 64, 4096)
+	var feature_runs: Array = []
+	for start in range(0, features.size(), 4096):
+		feature_runs.append({"from": start, "to": mini(features.size(), start + 4096), "removed": PackedInt32Array(), "gone": {}, "changed": {}})
+	LowJobs.run(feature_runs.size(), func(part_index: int) -> void:
+		var part: Dictionary = feature_runs[part_index]
+		for index in range(part.from, part.to):
+			var feature: Dictionary = features[index]
+			if not PATCHED_LAYERS.has(feature.layer) or not _in_cells(road_cells, feature.bounds) or not is_remade.call(String(feature.get("identity", ""))):
+				continue
+			part.removed.append(index)
+			var place: Array = _grid_cells(feature.bounds, extent, resolution)
+			for y in range(place[1].y, place[2].y + 1):
+				for x in range(place[1].x, place[2].x + 1):
+					part.gone[[feature.layer, place[0], Vector2i(x, y)]] = true
+			_mark_cells(part.changed.get_or_add(feature.layer, {}), feature.bounds))
+	var removed := PackedInt32Array()
+	var gone: Dictionary = {} # [layer, bucket, cell] -> true
+	var changed_cells: Dictionary = {} # layer -> PATCH_CELL_KM cell -> true
+	for part in feature_runs:
+		removed.append_array(part.removed)
+		gone.merge(part.gone)
+		for layer in part.changed:
+			changed_cells.get_or_add(layer, {}).merge(part.changed[layer])
+	# One stand-in for every feature removed: nothing writes to it.
+	var stand_in: Dictionary = {"identity": "", "layer": "removed", "kind": "removed", "points": PackedVector2Array(), "bounds": Rect2()}
+	var dead := PackedByteArray()
+	dead.resize(features.size())
+	for index in removed:
+		features[index] = stand_in
+		dead[index] = 1
+	# And theirs made again, in the order made: picked, given bounds and
+	# filed by grid cell on helper threads.
+	var sub_runs: Array = []
+	for start in range(taken, sub.features.size(), 2048):
+		sub_runs.append({"from": start, "to": mini(sub.features.size(), start + 2048), "picked": [], "cells": {}, "changed": {}})
+	LowJobs.run(sub_runs.size(), func(part_index: int) -> void:
+		var part: Dictionary = sub_runs[part_index]
+		for index in range(part.from, part.to):
+			var feature: Dictionary = sub.features[index]
+			if not PATCHED_LAYERS.has(feature.layer) or not is_remade.call(String(feature.get("identity", ""))):
+				continue
+			feature["bounds"] = bounds(feature.points).grow(.04)
+			part.picked.append(feature)
+			_mark_cells(part.changed.get_or_add(feature.layer, {}), feature.bounds))
+	var added := PackedInt32Array()
+	for part in sub_runs:
+		for feature in part.picked:
+			added.append(features.size())
+			features.append(feature)
+		for layer in part.changed:
+			changed_cells.get_or_add(layer, {}).merge(part.changed[layer])
+	var added_runs: Array = []
+	for start in range(0, added.size(), 2048):
+		added_runs.append({"from": start, "to": mini(added.size(), start + 2048), "cells": {}})
+	LowJobs.run(added_runs.size(), func(part_index: int) -> void:
+		var part: Dictionary = added_runs[part_index]
+		for position in range(part.from, part.to):
+			var index: int = added[position]
+			var feature: Dictionary = features[index]
+			var place: Array = _grid_cells(feature.bounds, extent, resolution)
+			for y in range(place[1].y, place[2].y + 1):
+				for x in range(place[1].x, place[2].x + 1):
+					var key: Array = [feature.layer, place[0], Vector2i(x, y)]
+					if not part.cells.has(key):
+						part.cells[key] = PackedInt32Array()
+					part.cells[key].append(index))
+	for layer in changed_cells:
+		for key in changed_cells[layer]:
+			note_change.call(layer, Rect2(Vector2(key) * PATCH_CELL_KM, Vector2.ONE * PATCH_CELL_KM))
+	# The grid: the removed out of their cells, the added in. Cells are
+	# copied before they change: the old source's are still read.
+	var grid: Dictionary = old.grid.duplicate()
+	for layer in PATCHED_LAYERS:
+		if grid.has(layer):
+			grid[layer] = {"coarse": grid[layer].coarse.duplicate(), "fine": grid[layer].fine.duplicate()}
+		else:
+			grid[layer] = {"coarse": {}, "fine": {}}
+	var gone_cells: Array = gone.keys()
+	var kept: Array = []
+	kept.resize(gone_cells.size())
+	LowJobs.run(gone_cells.size(), func(position: int) -> void:
+		var entry: Array = gone_cells[position]
+		var list := PackedInt32Array()
+		for index in old.grid[entry[0]][entry[1]].get(entry[2], PackedInt32Array()):
+			if dead[index] == 0:
+				list.append(index)
+		kept[position] = list)
+	for position in range(gone_cells.size()):
+		var entry: Array = gone_cells[position]
+		grid[entry[0]][entry[1]][entry[2]] = kept[position]
+	for part in added_runs:
+		for key in part.cells:
+			var cells: Dictionary = grid[key[0]][key[1]]
+			var list: PackedInt32Array = cells.get(key[2], PackedInt32Array())
+			list.append_array(part.cells[key])
+			cells[key[2]] = list
+	# Bays and stop lines, each road's and junction's in their order.
+	var by_owner: Dictionary = old.get("marks_by_owner", {}).duplicate()
+	var sub_owners: Dictionary = sub.get("marks_by_owner", {})
+	for owner in sub_owners:
+		if remade_junctions.has(owner) if owner.begins_with("(") else remade_roads.has(owner):
+			by_owner[owner] = sub_owners[owner]
+	var bays: Array = []
+	var stop_lines: Array = []
+	for owner in by_owner:
+		bays.append_array(by_owner[owner].bays)
+		stop_lines.append_array(by_owner[owner].stop_lines)
+	var marks: Dictionary = old.get("street_marks", {}).duplicate()
+	marks.merge(sub.get("street_marks", {}), true)
+	var result: Dictionary = old.duplicate()
+	result.features = features
+	result.grid = grid
+	# Fingerprints stay the old source's: the next preparation of the whole
+	# map compares with them, so it is told where the patches changed things.
+	var unprinted: Dictionary = {}
+	for layer in old.get("unprinted", {}):
+		unprinted[layer] = old.unprinted[layer].duplicate()
+	for layer in changed:
+		unprinted.get_or_add(layer, []).append_array(changed[layer])
+	result.unprinted = unprinted
+	result.changed = changed
+	result.parking_bays = bays
+	result.stop_lines = stop_lines
+	result.marks_by_owner = by_owner
+	result.street_marks = marks
+	timings["removed"] = removed.size()
+	# Stand-ins left by patches: MapChunkRenderer prepares the whole map
+	# again, which leaves none, once they are many.
+	result["removed_count"] = int(old.get("removed_count", 0)) + removed.size()
+	timings["changed"] = changed.values().reduce(func(sum, rects): return sum + rects.size(), 0)
+	timings["added"] = added.size()
+	timings["index"] = Time.get_ticks_usec() - measured
+	timings["total"] = Time.get_ticks_usec() - started
+	timings["roads"] = remade_roads.size()
+	timings["taken"] = taken
+	result.preparation_us = timings
+	return result
+
+
+## Where StreetDetail finds a road's nodes: its points and its junctions.
+static func _road_nodes(feature: Dictionary) -> PackedVector2Array:
+	var points: PackedVector2Array = feature.points.duplicate()
+	for junction in feature.get("junctions", []):
+		points.append(Topology.sample(feature.points, junction.station_km).point)
+	return points
+
+
+## Who made a feature: a road's identity ("road:3", "street:4:7"), a
+## junction's node key ("(x, y)"), or "".
+static func _owner(identity: String) -> String:
+	var open: int = identity.find("(")
+	if open >= 0:
+		return identity.substr(open, identity.find(")", open) - open + 1)
+	if identity.begins_with("road:"):
+		return "road:" + identity.get_slice(":", 1)
+	if identity.begins_with("street:"):
+		return "street:%s:%s" % [identity.get_slice(":", 1), identity.get_slice(":", 2)]
+	return ""
+
+
+static func _mark_cells(cells: Dictionary, rect: Rect2) -> void:
+	for y in range(floori(rect.position.y / PATCH_CELL_KM), floori(rect.end.y / PATCH_CELL_KM) + 1):
+		for x in range(floori(rect.position.x / PATCH_CELL_KM), floori(rect.end.x / PATCH_CELL_KM) + 1):
+			cells[Vector2i(x, y)] = true
+
+
+## Whether `rect` reaches a cell marked.
+static func _in_cells(cells: Dictionary, rect: Rect2) -> bool:
+	for y in range(floori(rect.position.y / PATCH_CELL_KM), floori(rect.end.y / PATCH_CELL_KM) + 1):
+		for x in range(floori(rect.position.x / PATCH_CELL_KM), floori(rect.end.x / PATCH_CELL_KM) + 1):
+			if cells.has(Vector2i(x, y)):
+				return true
+	return false
+
+
+## A feature's place in the grid: [bucket, first cell, last cell], as
+## index_source files it.
+static func _grid_cells(rect: Rect2, extent: Rect2, resolution: int) -> Array:
+	var first := cell(rect.position, extent, resolution)
+	var last := cell(rect.end, extent, resolution)
+	if (last.x - first.x + 1) * (last.y - first.y + 1) > 64:
+		return ["coarse", cell(rect.position, extent), cell(rect.end, extent)]
+	return ["fine", first, last]
+
 
 static func cell(point: Vector2, extent: Rect2, resolution:int=GRID) -> Vector2i:
 	var relative: Vector2 = (point - extent.position) / extent.size * resolution

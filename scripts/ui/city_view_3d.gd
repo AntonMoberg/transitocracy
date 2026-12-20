@@ -61,10 +61,8 @@ const FLOOR_HEIGHT = 3.3
 const BUILD_BUDGET_MSEC = 8
 ## Time a frame may spend turning finished street batches into meshes.
 const STREET_MESH_BUDGET_USEC = 3000
-## Street features to a batch (a mesh), and to a helper thread's piece of
-## the work of making them.
-const STREET_BATCH_FEATURES = 4000
-const STREET_PIECE_FEATURES = 500
+## The streets' tiles (km): a feature is in the one its middle is in.
+const STREET_TILE_KM = 0.5
 const ROAD_COLORS = {
 	Roads.LOCAL: Color("d0d7de"), Roads.COLLECTOR: Color("bfc9d3"),
 	Roads.ARTERIAL: Color("aab7c5"), Roads.HIGHWAY: Color("93a5b8"),
@@ -140,9 +138,16 @@ var street_node: Node3D
 var street_thread: Thread
 var street_thread_key := ""
 ## A finished street build being turned into meshes a few batches a frame
-## (STREET_MESH_BUDGET_USEC), shown in place of street_node once whole.
-var street_building: Node3D
-var street_batches: Array = []
+## (STREET_MESH_BUDGET_USEC), its tiles shown once all are made.
+var street_batches: Array = [] # [tile, Batch] still to be made meshes
+## The streets in tiles (STREET_TILE_KM), each a child of street_node:
+## a change to the map's features rebuilds only the tiles it reaches.
+var street_tiles: Dictionary = {} # tile -> Node3D
+var street_built: Dictionary = {} # tile -> Node3D, made for the build being published
+var street_full := false # the build being published replaces every tile
+var street_base := "" # city and lane jogs the tiles were built for
+var street_epoch := -1 # the source they were built from
+var street_publishes := 0 # builds shown
 var labels_node: Node3D
 var labels_key := ""
 var check_timer := 0.0
@@ -319,10 +324,10 @@ func clear() -> void:
 	street_key = ""
 	labels_key = ""
 	_finish_street_thread(true)
-	if street_building != null:
-		street_building.free()
-		street_building = null
-	street_batches.clear()
+	_drop_street_build()
+	street_tiles.clear()
+	street_base = ""
+	street_epoch = -1
 	static_node = null
 	roads_node = null
 	transit_node = null
@@ -344,7 +349,7 @@ func clear() -> void:
 
 
 func is_ready() -> bool:
-	return pending.is_empty() and pending_details.is_empty() and static_node != null and (roads_node != null or (street_node != null and street_thread == null and street_building == null))
+	return pending.is_empty() and pending_details.is_empty() and static_node != null and (roads_node != null or (street_node != null and street_thread == null and street_built.is_empty() and not street_full))
 
 
 func _aspect() -> float:
@@ -662,23 +667,55 @@ func _build_streets() -> void:
 		return
 	var jogs_key: int = _lane_jogs_key(host.region) if host != null and host.region != null else 0
 	var key: String = "%d:%d:%d:%d" % [source.epoch, city_id, source.features.size(), jogs_key]
-	if key == street_key or street_thread != null:
+	if key == street_key or street_thread != null or not street_batches.is_empty():
 		return
 	street_key = key
 	labels_key = ""
+	# Only the tiles the new features changed, when they were compared with
+	# those the tiles were built from (MapChunkRenderer: baseline_epoch).
+	var base: String = "%d:%d:%d" % [city_id, jogs_key, street_zones_key]
+	var tiles: Dictionary = {}
+	var full: bool = base != street_base or street_node == null or int(source.get("baseline_epoch", -2)) != street_epoch
+	if not full:
+		for layer in ["sidewalks", "roads", "junctions", "street_details"]:
+			for rect in source.get("changed", {}).get(layer, []):
+				_mark_street_tiles(tiles, rect)
+	street_base = base
+	street_epoch = int(source.epoch)
+	if not full and tiles.is_empty():
+		street_publishes += 1
+		return
 	street_thread = Thread.new()
 	street_thread_key = key
-	street_thread.start(_street_batches.bind(source, city_bounds.grow(2.0), street_zones, lane_jogs.duplicate(true)), Thread.PRIORITY_LOW)
+	street_thread.start(_street_batches.bind(source, city_bounds.grow(2.0), tiles, street_zones, lane_jogs.duplicate(true)), Thread.PRIORITY_LOW)
+
+
+static func _mark_street_tiles(tiles: Dictionary, rect: Rect2) -> void:
+	for y in range(floori(rect.position.y / STREET_TILE_KM), floori(rect.end.y / STREET_TILE_KM) + 1):
+		for x in range(floori(rect.position.x / STREET_TILE_KM), floori(rect.end.x / STREET_TILE_KM) + 1):
+			tiles[Vector2i(x, y)] = true
+
+
+static func _street_tile(feature: Dictionary) -> Vector2i:
+	return Vector2i((Rect2(feature.bounds).get_center() / STREET_TILE_KM).floor())
 
 
 ## The street worker calls back into this view: let it finish before the
 ## view is freed (e.g. when the game quits mid-build).
 func _exit_tree() -> void:
 	_finish_street_thread(true)
-	if street_building != null:
-		street_building.free() # never in the tree: freed here or it leaks
-		street_building = null
+	_drop_street_build()
 	ParkingLots.finish_all()
+
+
+## Frees the tiles made for a build not shown: never in the tree, they would
+## leak.
+func _drop_street_build() -> void:
+	for node in street_built.values():
+		node.free()
+	street_built.clear()
+	street_batches.clear()
+	street_full = false
 
 
 func _finish_street_thread(discard: bool) -> void:
@@ -687,69 +724,106 @@ func _finish_street_thread(discard: bool) -> void:
 	var built: Dictionary = street_thread.wait_to_finish()
 	street_thread = null
 	if discard or street_thread_key != street_key:
+		# Tiles of this build stay as they were: build them all next time.
+		street_base = ""
 		return
 	timings["street_worker"] = built.msec
 	timings["street_features"] = built.features
+	timings["street_tiles"] = built.tiles.size()
 	timings["street_meshes"] = 0
-	# A newer build replaces one still being turned into meshes.
-	if street_building != null:
-		street_building.free()
-	street_building = Node3D.new()
-	street_building.name = "Streets"
-	street_batches = built.batches
+	_drop_street_build()
+	street_full = built.full
+	for tile in built.tiles:
+		var node := Node3D.new()
+		node.name = "Tile %d %d" % [tile.x, tile.y]
+		street_built[tile] = node
+		street_batches.append([tile, built.tiles[tile]])
 
 
 ## Turns the finished build's batches into meshes, a few a frame, and shows
-## them in place of the old streets once all are made.
+## its tiles in place of the old ones once all are made.
 func _publish_street_meshes() -> void:
-	if street_building == null:
+	if street_built.is_empty() and not street_full:
 		return
 	var started: int = Time.get_ticks_usec()
 	while not street_batches.is_empty() and Time.get_ticks_usec() - started < STREET_MESH_BUDGET_USEC:
-		_add_mesh(street_building, street_batches.pop_front(), "roads")
+		var next: Array = street_batches.pop_front()
+		_add_mesh(street_built[next[0]], next[1], "roads")
 	timings["street_meshes"] = int(timings.get("street_meshes", 0)) + (Time.get_ticks_usec() - started) / 1000
-	if street_batches.is_empty():
-		_replace("street_node", street_building)
-		street_building = null
+	if not street_batches.is_empty():
+		return
+	if street_full or street_node == null:
+		var parent := Node3D.new()
+		parent.name = "Streets"
+		street_tiles.clear()
+		for tile in street_built:
+			parent.add_child(street_built[tile])
+			street_tiles[tile] = street_built[tile]
+		_replace("street_node", parent)
+	else:
+		for tile in street_built:
+			if street_tiles.has(tile):
+				street_tiles[tile].hide()
+				street_tiles[tile].queue_free()
+			street_node.add_child(street_built[tile])
+			street_tiles[tile] = street_built[tile]
+	street_built.clear()
+	street_full = false
+	street_publishes += 1
 
 
-## Worker: geometry for the features within `reach`, in batches of a few
-## thousand: {batches, features, msec}.
-func _street_batches(source: Dictionary, reach: Rect2, zones: Array = [], jogs: Array = []) -> Dictionary:
+## Worker: the street geometry of each tile in `tiles` (all within `reach`
+## if empty), a Batch a tile, made on helper threads (LowJobs). Returns
+## {tiles: {tile: Batch}, full, features, msec}; a tile in `tiles` with no
+## features left gets an empty Batch, so it is cleared.
+func _street_batches(source: Dictionary, reach: Rect2, tiles: Dictionary = {}, zones: Array = [], jogs: Array = []) -> Dictionary:
 	var started: int = Time.get_ticks_msec()
-	var ids: Array = []
-	for layer in ["sidewalks", "roads", "junctions", "street_details"]:
-		ids.append_array(MapGeometry.query(source, reach, layer))
+	var full: bool = tiles.is_empty()
+	var area: Rect2 = reach
+	if not full:
+		var first := true
+		for tile in tiles:
+			var rect := Rect2(Vector2(tile) * STREET_TILE_KM, Vector2.ONE * STREET_TILE_KM)
+			area = rect if first else area.merge(rect)
+			first = false
+		area = area.intersection(reach)
+	# Each tile's features in the order drawn: by layer, then as in the map.
+	var by_tile: Dictionary = {}
+	for tile in tiles:
+		by_tile[tile] = PackedInt32Array()
+	var count := 0
+	if area.has_area():
+		for layer in ["sidewalks", "roads", "junctions", "street_details"]:
+			for id in MapGeometry.query(source, area, layer):
+				var tile: Vector2i = _street_tile(source.features[id])
+				if full:
+					if not by_tile.has(tile):
+						by_tile[tile] = PackedInt32Array()
+				elif not by_tile.has(tile):
+					continue
+				by_tile[tile].append(id)
+				count += 1
 	var zone_cells: Dictionary = {} # cell -> the zones near it
 	for zone in zones:
 		var cell := Vector2i((Vector2(zone[0]) / ParkedCars.ZONE_CELL_KM).floor())
 		for dx in range(-1, 2):
 			for dy in range(-1, 2):
 				zone_cells.get_or_add(cell + Vector2i(dx, dy), []).append(zone)
-	# Each feature is drawn on its own: in pieces of a run of features, made
-	# on helper threads (LowJobs) and joined in order, STREET_BATCH_FEATURES
-	# to a mesh. On one thread a town's took 0.5-1 s after every street edit.
-	var pieces: Array = []
-	pieces.resize(ceili(float(ids.size()) / STREET_PIECE_FEATURES))
-	var work := func(piece: int) -> void:
+	# Each feature is drawn on its own; on one thread a town's took 0.5-1 s.
+	var order: Array = by_tile.keys()
+	var batches: Array = []
+	batches.resize(order.size())
+	LowJobs.run(order.size(), func(position: int) -> void:
 		var batch := Batch.new()
-		for index in range(piece * STREET_PIECE_FEATURES, mini(ids.size(), (piece + 1) * STREET_PIECE_FEATURES)):
-			var feature = _street_shape(source.features[ids[index]], zone_cells, jogs)
+		for id in by_tile[order[position]]:
+			var feature = _street_shape(source.features[id], zone_cells, jogs)
 			if feature != null:
 				_street_feature(batch, feature)
-		pieces[piece] = batch
-	LowJobs.run(pieces.size(), work)
-	var batches: Array = []
-	var per_batch: int = STREET_BATCH_FEATURES / STREET_PIECE_FEATURES
-	for piece in range(pieces.size()):
-		if piece % per_batch == 0:
-			batches.append(pieces[piece])
-			continue
-		var batch: Batch = batches[-1]
-		batch.vertices.append_array(pieces[piece].vertices)
-		batch.normals.append_array(pieces[piece].normals)
-		batch.colors.append_array(pieces[piece].colors)
-	return {"batches": batches, "features": ids.size(), "msec": Time.get_ticks_msec() - started}
+		batches[position] = batch)
+	var result: Dictionary = {}
+	for position in range(order.size()):
+		result[order[position]] = batches[position]
+	return {"tiles": result, "full": full, "features": count, "msec": Time.get_ticks_msec() - started}
 
 
 ## A street feature as the 3D view draws it: stall marks left out or cut by

@@ -87,7 +87,7 @@ func _measure(label: String, area_id: int, group: Dictionary, kind: String) -> v
 	var view = main.city_view
 	var three_d: bool = view.visible
 	var epoch_before: int = _source_epoch()
-	var street_before: int = view.street_node.get_instance_id() if view.street_node != null else 0
+	var street_before: int = view.street_publishes
 	var publish_before: int = main.map_view.chunk_renderer.publish_count
 	var started: int = Time.get_ticks_usec()
 	main.set_area_policy(area_id, group, kind)
@@ -131,7 +131,7 @@ func _drawn(three_d: bool, street_before: int, publish_before: int) -> bool:
 	var view = main.city_view
 	var renderer = main.map_view.chunk_renderer
 	if three_d:
-		return view.street_node != null and view.street_node.get_instance_id() != street_before and view.street_thread == null
+		return view.street_publishes != street_before and view.street_thread == null and view.street_batches.is_empty()
 	return renderer.publish_count != publish_before and renderer.is_settled()
 
 

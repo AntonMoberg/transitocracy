@@ -725,7 +725,9 @@ static func prepare(source:Dictionary) -> void:
 	# only where it runs through town.
 	# Main roads first; a street lying on one already marked (two districts'
 	# streets on the same line) is not marked again.
-	roads.sort_custom(func(a,b):return not (a.get("local",false) or a.get("urban",false)) and (b.get("local",false) or b.get("urban",false)))
+	# In the order captured otherwise, so a patch marking some of them
+	# (MapGeometry.patch_source) finds the same stretches free.
+	roads=roads.filter(func(f):return not (f.get("local",false) or f.get("urban",false)))+roads.filter(func(f):return f.get("local",false) or f.get("urban",false))
 	# Only the stretches no street marked before lies along: two streets on
 	# one line (a district's street on a main road, or along the seam of two
 	# districts) are marked once, even where they only overlap in part. That
@@ -740,23 +742,27 @@ static func prepare(source:Dictionary) -> void:
 	# they are made of: after a street edit only the streets it changed and
 	# those meeting them are marked again.
 	var previous_marks:Dictionary=source.get("street_marks",{})
+	# A patch marks only what it makes again (MapGeometry.patch_source).
+	var only:Dictionary=source.get("only_owners",{})
 	var road_parts:Array=_fan_out(roads.size(),func(index:int,part:Dictionary)->void:
+		if not only.is_empty() and not only.roads.has(roads[index].identity): return
 		var key:int=_road_key(roads[index],free_runs[index],nodes,urban_grid)
 		var made:Variant=previous_marks.get(key)
 		if made==null:
 			made={"additions":[],"bays":[],"stop_lines":[]}
 			_mark_road(made.additions,made.bays,roads[index],free_runs[index],nodes,urban_grid)
-		_take_marks(part,key,made))
+		_take_marks(part,key,made,roads[index].identity))
 	var junction_keys:Array=[]
 	for key in nodes:
 		if nodes[key].urban and nodes[key].arms.size()>=3: junction_keys.append(key)
 	var junction_parts:Array=_fan_out(junction_keys.size(),func(index:int,part:Dictionary)->void:
+		if not only.is_empty() and not only.junctions.has("%s" % junction_keys[index]): return
 		var key:int=_junction_key(junction_keys[index],nodes,junction_grid)
 		var made:Variant=previous_marks.get(key)
 		if made==null:
 			made={"additions":[],"bays":[],"stop_lines":[]}
 			_mark_junction(made.additions,made.stop_lines,junction_keys[index],nodes,junction_grid)
-		_take_marks(part,key,made))
+		_take_marks(part,key,made,"%s" % junction_keys[index]))
 	# Kerb paint over the junction patches: after everything else, each kept
 	# in the order made (_fan_out sets each part's kerbs apart).
 	var first:Dictionary={"additions":additions,"bays":[],"stop_lines":[]}
@@ -772,9 +778,13 @@ static func prepare(source:Dictionary) -> void:
 	for part in parts:
 		additions.append_array(part.kerbs)
 	var marks:Dictionary={}
+	var by_owner:Dictionary={}
 	for part in parts:
 		marks.merge(part.get("marks",{}),true)
+		for entry in part.get("owners",[]):
+			by_owner[entry[0]]=entry[1]
 	source["street_marks"]=marks
+	source["marks_by_owner"]=by_owner
 	source.features.append_array(additions)
 	source["label_grid"]=label_grid
 	source["parking_bays"]=bays
@@ -790,7 +800,7 @@ static func _fan_out(count:int,work:Callable) -> Array:
 	var size:=64
 	var parts:Array=[]
 	for start in range(0,count,size):
-		parts.append({"additions":[],"bays":[],"stop_lines":[],"marks":{},"from":start,"to":mini(count,start+size)})
+		parts.append({"additions":[],"bays":[],"stop_lines":[],"marks":{},"owners":[],"from":start,"to":mini(count,start+size)})
 	var run:=func(part_index:int)->void:
 		var part:Dictionary=parts[part_index]
 		for index in range(part.from,part.to):
@@ -801,15 +811,17 @@ static func _fan_out(count:int,work:Callable) -> Array:
 
 
 ## Adds a road's or junction's markings (`made`: {additions, bays,
-## stop_lines}) to a part, and keeps them by `key` for the next source. Its
+## stop_lines}) to a part, and keeps them by `key` for the next source and
+## by `owner` (the road's identity, the junction's key) for patches. Its
 ## features are copies: index_source sets their bounds, and the source they
 ## came from may still be drawn.
-static func _take_marks(part:Dictionary,key:int,made:Dictionary) -> void:
+static func _take_marks(part:Dictionary,key:int,made:Dictionary,owner:String) -> void:
 	for feature in made.additions:
 		part.additions.append(feature.duplicate())
 	part.bays.append_array(made.bays)
 	part.stop_lines.append_array(made.stop_lines)
 	part.marks[key]=made
+	part.owners.append([owner,made])
 
 
 ## What a road's markings are made of (_mark_road): the road, the stretches

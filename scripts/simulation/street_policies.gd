@@ -502,10 +502,13 @@ static func _apply(region, by_road: Dictionary, refs: Dictionary) -> bool:
 			if not for_edges.has(int(ref.neighborhood_id)):
 				for_edges[int(ref.neighborhood_id)] = {}
 			for_edges[int(ref.neighborhood_id)][int(ref.edge_id)] = treatments
+	var edited_links: Array = []
+	var edited_edges: Dictionary = {}
 	for link in region.road_links:
 		var treatments: Dictionary = for_links.get(link.id, {})
 		if treatments != link.treatments:
 			link.treatments = treatments
+			edited_links.append(link.id)
 			changed = true
 	for neighborhood in region.neighborhoods:
 		var layout = neighborhood.street_layout
@@ -513,11 +516,21 @@ static func _apply(region, by_road: Dictionary, refs: Dictionary) -> bool:
 			continue
 		var treatments: Dictionary = for_edges.get(neighborhood.id, {})
 		if treatments != layout.treatments:
+			var edges: Array = []
+			for edge_id in layout.treatments.keys() + treatments.keys():
+				if not edges.has(edge_id) and layout.treatments.get(edge_id) != treatments.get(edge_id):
+					edges.append(edge_id)
+			edited_edges[neighborhood.id] = edges
 			neighborhood.street_layout = layout.copy()
 			neighborhood.street_layout.treatments = treatments
 			changed = true
 	if changed:
 		region.road_geometry_revision += 1
+		# Only cross sections changed: the map patches these streets in.
+		region.street_section_edits[region.road_geometry_revision] = {"links": edited_links, "edges": edited_edges}
+		for revision in region.street_section_edits.keys():
+			if revision < region.road_geometry_revision - 64:
+				region.street_section_edits.erase(revision)
 	return changed
 
 

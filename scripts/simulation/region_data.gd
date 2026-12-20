@@ -28,6 +28,12 @@ var last_household_change: int = 0
 var next_road_link_id: int = 0
 var next_road_project_id: int = 0
 var road_geometry_revision: int = 0
+## The road changes that only changed streets' cross sections (policies), by
+## the road_geometry_revision they made: {revision: {"links": [link id],
+## "edges": {neighborhood id: [edge id]}}}. The map patches those streets in
+## rather than capturing the whole world again (MapChunkRenderer). Recent
+## ones only; not saved.
+var street_section_edits: Dictionary = {}
 
 # Each city has an id, name, center_km, and neighborhood_ids.
 var cities: Array[Dictionary] = []

@@ -2,7 +2,9 @@ extends SceneTree
 ## Map preparation (MapGeometry.index_source) on a capture of the test world's
 ## map, with and without bike lanes on the start city's roads: the time of
 ## each stage, best of a few runs, and a digest of the result (features,
-## their fingerprints and the grid) to check a change keeps it the same.
+## their fingerprints and the grid) to check a change keeps it the same. And
+## a patch of the plain map with each policy (MapGeometry.patch_source),
+## checked feature by feature against the map prepared whole.
 ##
 ##   Godot_console.exe --headless --path <project> --script res://tools/map_index_benchmark.gd [-- --runs=3]
 
@@ -10,6 +12,7 @@ const UiFixture = preload("res://tests/ui_fixture.gd")
 const Geometry = preload("res://scripts/ui/map_geometry.gd")
 const StreetPolicies = preload("res://scripts/simulation/street_policies.gd")
 const Section = preload("res://scripts/simulation/street_cross_section.gd")
+const Renderer = preload("res://scripts/ui/map_chunk_renderer.gd")
 
 
 func _initialize() -> void:
@@ -26,16 +29,86 @@ func _run() -> void:
 	var renderer = main.map_view.chunk_renderer
 	var city_area: int = main.region.city_jurisdiction_ids[main.region.start_city_id]
 	var plain: Dictionary = _capture(renderer)
-	var plain_marks: Dictionary = _bench("plain", plain, runs, {})
+	var plain_source: Dictionary = _bench("plain", plain, runs, {})
+	var plain_marks: Dictionary = plain_source.street_marks
 	# Kept markings (source.street_marks) must change nothing: the same
 	# digest warm as cold.
 	_bench("plain again", plain, runs, plain_marks)
-	StreetPolicies.enact(main.region, Section.BIKE_LANE, StreetPolicies.area_scope(city_area, StreetPolicies.AREA_GROUPS[0]))
-	StreetPolicies.enact(main.region, Section.BIKE_LANE, StreetPolicies.area_scope(city_area, StreetPolicies.AREA_GROUPS[1]))
-	var bikes: Dictionary = _capture(renderer)
-	_bench("bike lanes", bikes, runs, {})
-	_bench("bike lanes after plain", bikes, runs, plain_marks)
+	var district_area: int = main.region.neighborhoods[main.region.cities[main.region.start_city_id].neighborhood_ids[0]].jurisdiction_id
+	var scenarios: Array = [
+		["bike lanes on one district's streets", [StreetPolicies.AREA_GROUPS[1]], district_area],
+		["bike lanes on main roads", [StreetPolicies.AREA_GROUPS[0]], city_area],
+		["bike lanes on main roads and streets", [StreetPolicies.AREA_GROUPS[0], StreetPolicies.AREA_GROUPS[1]], city_area],
+	]
+	var failed := false
+	for scenario in scenarios:
+		var since: int = main.region.road_geometry_revision
+		for group in scenario[1]:
+			StreetPolicies.enact(main.region, Section.BIKE_LANE, StreetPolicies.area_scope(scenario[2], group))
+		var sections = Renderer.section_changes(main.region, since)
+		var full: Dictionary = _bench(scenario[0], _capture(renderer), runs, {})
+		# A patch of the plain source must come to what preparing it all does.
+		var plain_digest: String = _digest(plain_source)
+		var best := 1 << 62
+		var patched: Dictionary = {}
+		for run in range(runs):
+			var started := Time.get_ticks_usec()
+			patched = Geometry.patch_source(plain_source, sections)
+			best = mini(best, Time.get_ticks_usec() - started)
+		print("%s, patched: %.0f ms %s (%d streets changed)" % [scenario[0], best / 1000.0, patched.preparation_us, sections.size()])
+		failed = _compare(full, patched) or failed
+		if _digest(plain_source) != plain_digest:
+			print("  FAIL: the patch changed the source it was made from")
+			failed = true
+		_repeal(main)
+	print("PATCH CHECK %s" % ("FAILED" if failed else "passed"))
 	quit(0)
+
+
+## Every policy taken off again.
+func _repeal(main) -> void:
+	for policy in main.region.street_policies.duplicate():
+		StreetPolicies.repeal(main.region, int(policy.id))
+
+
+## Prints where a patched source differs from one prepared whole; true if it
+## does.
+func _compare(full: Dictionary, whole_patched: Dictionary) -> bool:
+	# The patch leaves fingerprints as they were: its features hashed here.
+	var patched: Dictionary = whole_patched.duplicate()
+	patched.fingerprints = {}
+	for feature in whole_patched.features:
+		if feature.layer != "removed":
+			patched.fingerprints[feature.get("identity", "")] = {"hash": hash(feature)}
+	var missing: Array = []
+	var extra: Array = []
+	var differ: Array = []
+	for identity in full.fingerprints:
+		if not patched.fingerprints.has(identity):
+			missing.append(identity)
+		elif patched.fingerprints[identity].hash != full.fingerprints[identity].hash:
+			differ.append(identity)
+	for identity in patched.fingerprints:
+		if not full.fingerprints.has(identity):
+			extra.append(identity)
+	var bays_full: Array = full.parking_bays.duplicate()
+	var bays_patched: Array = patched.parking_bays.duplicate()
+	bays_full.sort()
+	bays_patched.sort()
+	var stops_full: Array = full.stop_lines.map(func(line): return str(line))
+	var stops_patched: Array = patched.stop_lines.map(func(line): return str(line))
+	stops_full.sort()
+	stops_patched.sort()
+	var live := 0
+	for feature in patched.features:
+		if feature.layer != "removed":
+			live += 1
+	print("  features %d whole, %d patched; missing %d, extra %d, different %d; bays %s; stop lines %s" % [full.features.size(), live, missing.size(), extra.size(), differ.size(), "same" if bays_full == bays_patched else "DIFFERENT (%d / %d)" % [bays_full.size(), bays_patched.size()], "same" if stops_full == stops_patched else "DIFFERENT (%d / %d)" % [stops_full.size(), stops_patched.size()]])
+	for label in ["missing", "extra", "different"]:
+		var list: Array = {"missing": missing, "extra": extra, "different": differ}[label]
+		if not list.is_empty():
+			print("    %s e.g. %s" % [label, list.slice(0, 6)])
+	return not (missing.is_empty() and extra.is_empty() and differ.is_empty() and bays_full == bays_patched and stops_full == stops_patched and live == full.features.size())
 
 
 ## The renderer's capture of the region as it stands, before preparation.
@@ -58,7 +131,7 @@ func _capture(renderer) -> Dictionary:
 
 
 ## Prepares `snapshot` with the markings `marks` kept from before; returns
-## the markings it kept.
+## the source prepared.
 func _bench(label: String, snapshot: Dictionary, runs: int, marks: Dictionary) -> Dictionary:
 	var best: Dictionary = {}
 	var digest := ""
@@ -75,7 +148,7 @@ func _bench(label: String, snapshot: Dictionary, runs: int, marks: Dictionary) -
 			best[stage] = mini(int(best.get(stage, 1 << 62)), int(timings[stage]))
 		best["wall"] = mini(int(best.get("wall", 1 << 62)), total)
 		digest = _digest(source)
-		kept = source.get("street_marks", {})
+		kept = source
 		if run == 0 and OS.get_cmdline_user_args().has("--kinds"):
 			var kinds: Dictionary = {}
 			for feature in source.features:
