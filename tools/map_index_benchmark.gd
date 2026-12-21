@@ -61,8 +61,44 @@ func _run() -> void:
 			print("  FAIL: the patch changed the source it was made from")
 			failed = true
 		_repeal(main)
+	failed = _check_kept_kerbs(main, renderer, city_area, runs) or failed
 	print("PATCH CHECK %s" % ("FAILED" if failed else "passed"))
 	quit(0)
+
+
+## A patch that keeps every kerb where it was: the main roads (bike lanes on
+## them, so they carry sections) with a bus lane in their inner car lane's
+## place, the same widths. Only those roads and their junctions are made
+## again (the streets meeting them see nothing move); checked against the
+## map prepared whole. True if it differs.
+func _check_kept_kerbs(main, renderer, city_area: int, runs: int) -> bool:
+	StreetPolicies.enact(main.region, Section.BIKE_LANE, StreetPolicies.area_scope(city_area, StreetPolicies.AREA_GROUPS[0]))
+	var base: Dictionary = _capture(renderer)
+	var base_source: Dictionary = _bench("main roads with bike lanes", base, 1, {})
+	var kept: Dictionary = base.duplicate(true)
+	var sections: Dictionary = {}
+	for feature in kept.features:
+		if feature.get("layer") != "roads" or feature.get("kind") != "line" or not feature.has("section"):
+			continue
+		var section: Dictionary = Section.of(String(feature.section), int(feature.get("lanes", 1)))
+		var strips: Array = section.strips.duplicate(true)
+		for strip in strips:
+			if strip[0] == Section.CAR:
+				strip[0] = Section.BUS
+				break
+		feature.section = Section.encode(section.row_m, strips)
+		sections[String(feature.identity)] = feature.section
+	var full: Dictionary = _bench("bus lanes in car lanes (kerbs kept)", kept, runs, {})
+	var patched: Dictionary = {}
+	var best := 1 << 62
+	for run in range(runs):
+		var started := Time.get_ticks_usec()
+		patched = Geometry.patch_source(base_source, sections)
+		best = mini(best, Time.get_ticks_usec() - started)
+	print("bus lanes in car lanes (kerbs kept), patched: %.0f ms %s (%d streets changed)" % [best / 1000.0, patched.preparation_us, sections.size()])
+	var failed: bool = _compare(full, patched)
+	_repeal(main)
+	return failed
 
 
 ## Every policy taken off again.

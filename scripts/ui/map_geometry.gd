@@ -261,6 +261,7 @@ static func patch_source(old: Dictionary, sections: Dictionary) -> Dictionary:
 		roads.append_array(part.roads)
 		blocks.append_array(part.blocks)
 	var edited: Array = []
+	var reshaped: Array = [] # of those, the ones whose widths at a junction changed
 	for index in roads:
 		var feature: Dictionary = features[index]
 		var identity: String = feature.get("identity", "")
@@ -282,18 +283,28 @@ static func patch_source(old: Dictionary, sections: Dictionary) -> Dictionary:
 				copy[key] = feature[key]
 		features[index] = copy
 		edited.append(index)
+		if _shape_changed(feature, copy):
+			reshaped.append(index)
 		note_change.call("roads", copy.bounds)
-	# Junctions whose arms changed (on the changed roads), and those near
-	# enough to look at them: by 50 m cell, as StreetDetail finds neighbours.
-	var near_cells: Dictionary = {}
+	# Made again: the changed roads and the junctions at their nodes (their
+	# arms changed: lane arrows, stop lines). Where a road's widths at a
+	# junction changed (its kerb or sidewalk line: the junction's crosswalks
+	# and paving move), also the roads meeting those
+	# junctions and the junctions at those roads' other ends: their
+	# crosswalks look along their arms at the changed junctions (StreetDetail
+	# _neighbour_along). Nodes by StreetDetail's key.
+	var remade_roads: Dictionary = {} # identity -> true
+	var remade_junctions: Dictionary = {} # "%s" % node key -> true
+	var changed_nodes: Dictionary = {} # "%s" % node key -> true
 	for index in edited:
+		remade_roads[features[index].identity] = true
 		for point in _road_nodes(features[index]):
-			var cell := Vector2i((point / 0.05).floor())
-			for dy in range(-1, 2):
-				for dx in range(-1, 2):
-					near_cells[cell + Vector2i(dx, dy)] = true
-	# Made again: the roads meeting those junctions, and the junctions. Each
-	# road looked at on helper threads, a run of roads to a part.
+			remade_junctions["%s" % StreetDetail.node_key(point)] = true
+	for index in reshaped:
+		for point in _road_nodes(features[index]):
+			changed_nodes["%s" % StreetDetail.node_key(point)] = true
+	# Made again: the roads meeting those junctions, and the junctions at
+	# their nodes. Each road looked at on helper threads, a run to a part.
 	var road_runs: Array = []
 	for start in range(0, roads.size(), 1024):
 		road_runs.append({"from": start, "to": mini(roads.size(), start + 1024), "roads": [], "junctions": []})
@@ -301,23 +312,25 @@ static func patch_source(old: Dictionary, sections: Dictionary) -> Dictionary:
 		var part: Dictionary = road_runs[part_index]
 		for position in range(part.from, part.to):
 			var feature: Dictionary = features[roads[position]]
+			var keys: Array = []
 			var touches := false
 			for point in _road_nodes(feature):
-				if near_cells.has(Vector2i((point / 0.05).floor())):
-					touches = true
-					part.junctions.append("%s" % StreetDetail.node_key(point))
+				var key: String = "%s" % StreetDetail.node_key(point)
+				keys.append(key)
+				touches = touches or changed_nodes.has(key)
 			if touches:
-				part.roads.append(roads[position]))
-	var remade_roads: Dictionary = {} # identity -> true
-	var remade_junctions: Dictionary = {} # "%s" % node key -> true
+				part.roads.append(roads[position])
+				part.junctions.append_array(keys))
 	var road_cells: Dictionary = {} # PATCH_CELL_KM cells of the roads taken
 	var block_cells: Dictionary = {}
 	for part in road_runs:
 		for key in part.junctions:
 			remade_junctions[key] = true
 		for index in part.roads:
-			var feature: Dictionary = features[index]
-			remade_roads[feature.identity] = true
+			remade_roads[features[index].identity] = true
+	for index in roads:
+		var feature: Dictionary = features[index]
+		if remade_roads.has(feature.identity):
 			_mark_cells(road_cells, feature.bounds.grow(PATCH_ROADS_KM))
 			_mark_cells(block_cells, feature.bounds.grow(PATCH_BLOCKS_KM))
 	# The roads and blocks round them, as StreetDetail saw them (copies: the
@@ -487,6 +500,16 @@ static func patch_source(old: Dictionary, sections: Dictionary) -> Dictionary:
 
 
 ## Where StreetDetail finds a road's nodes: its points and its junctions.
+## Whether a road's widths where it meets a junction differ between two of
+## its features, as the streets meeting it see them (StreetDetail's arms:
+## its carriageway and sidewalk line place their crosswalks and kerbs).
+static func _shape_changed(before: Dictionary, after: Dictionary) -> bool:
+	var lanes: int = before.get("lanes", 1)
+	var old: String = StreetDetail._street(before)
+	var new: String = StreetDetail._street(after)
+	return not (is_equal_approx(CrossSection.carriageway(old, lanes), CrossSection.carriageway(new, lanes)) and is_equal_approx(CrossSection.crossing_line(old, lanes), CrossSection.crossing_line(new, lanes)))
+
+
 static func _road_nodes(feature: Dictionary) -> PackedVector2Array:
 	var points: PackedVector2Array = feature.points.duplicate()
 	for junction in feature.get("junctions", []):
