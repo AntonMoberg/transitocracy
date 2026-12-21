@@ -632,7 +632,18 @@ static func pick_entry(region, ref: Dictionary) -> Dictionary:
 	var bounds := Rect2(points[0], Vector2.ZERO)
 	for point in points:
 		bounds = bounds.expand(point)
-	return {"ref": ref, "key": key_of(ref), "points": points, "km": float(facts.km), "bounds": bounds, "half_km": float(facts.get("row_m", 0.0)) * 0.0005}
+	return {"ref": ref, "key": key_of(ref), "points": points, "km": float(facts.km), "bounds": bounds, "half_km": _drawn_half_km(region, ref, int(facts.get("lanes", 1)))}
+
+
+## Half a road's width as the map draws it, kerbs and sidewalks taken in
+## (its policies' lanes too), in km.
+static func _drawn_half_km(region, ref: Dictionary, lanes: int) -> float:
+	var section: String = ""
+	if ref.has("link_id"):
+		section = Section.link_section(region.road_links[load("res://scripts/simulation/road_graph.gd").link_index(region, int(ref.link_id))])
+	else:
+		section = Section.edge_section(region.neighborhoods[int(ref.neighborhood_id)].street_layout, int(ref.edge_id))
+	return (Section.carriageway(section, lanes) * 0.5 + Section.roadside(section, lanes)) * 0.001
 
 
 ## Gives a policy on picked streets other streets: those dropped lose its

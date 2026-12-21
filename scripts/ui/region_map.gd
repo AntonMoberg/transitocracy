@@ -170,6 +170,11 @@ var street_picking := false
 var street_picks: Array = [] # [PackedVector2Array], km
 ## The street under the pointer while picking, highlighted faintly.
 var street_pick_hover := PackedVector2Array()
+## Half the right of way (km) of each of those, so a street shows whole,
+## kerbs and sidewalks taken in: street_picks' and street_focus' in order.
+var street_pick_hover_half_km := 0.0
+var street_pick_halves: Array = []
+var street_focus_halves: Array = []
 ## Streets highlighted apart from picking: a listed policy's under the pointer.
 var street_focus: Array = [] # [PackedVector2Array], km
 var street_pick_color := Color("1f9bb0")
@@ -1571,6 +1576,14 @@ func _visible_segment_offsets(start_point: Vector2, tangent: Vector2, segment_le
 	return Vector2(maxf(0.0, min_offset), minf(segment_length, max_offset))
 
 
+## A street as a band as wide as its right of way (`half_km` each side),
+## at least `least_px` across.
+func _draw_street_band(pen, points: PackedVector2Array, half_km: float, color: Color, least_px: float) -> void:
+	var screen: PackedVector2Array = _screen_polyline(points)
+	var px_per_km: float = (_world_to_screen(points[0] + Vector2(0.01, 0.0)) - _world_to_screen(points[0])).length() * 100.0
+	pen.draw_polyline(screen, color, maxf(least_px, half_km * 2.0 * px_per_km), false)
+
+
 func _screen_polyline(world_points: PackedVector2Array) -> PackedVector2Array:
 	if _tilted():
 		var result := PackedVector2Array()
@@ -2488,12 +2501,15 @@ func _draw_transit(pen) -> void:
 						pen.draw_dashed_line(screen[index], screen[index + 1], item.color, ribbon + 2.0, 6.0, true)
 				else:
 					pen.draw_polyline(screen, Color(item.color, 0.8), ribbon + 3.0, true)
-		for focused in street_focus:
-			pen.draw_polyline(_screen_polyline(focused), Color(street_pick_color, 0.45), ribbon + 7.0, true)
+		# Each street highlighted whole, kerb to kerb and its sidewalks, a
+		# stronger line down its middle where picked.
+		for index in range(street_focus.size()):
+			_draw_street_band(pen, street_focus[index], float(street_focus_halves[index]) if index < street_focus_halves.size() else 0.0, Color(street_pick_color, 0.35), ribbon + 7.0)
 		if street_picking and street_pick_hover.size() >= 2:
-			pen.draw_polyline(_screen_polyline(street_pick_hover), Color(street_pick_color, 0.4), ribbon + 7.0, true)
-		for picked in street_picks:
-			pen.draw_polyline(_screen_polyline(picked), Color(street_pick_color, 0.9), ribbon + 5.0, true)
+			_draw_street_band(pen, street_pick_hover, street_pick_hover_half_km, Color(street_pick_color, 0.3), ribbon + 7.0)
+		for index in range(street_picks.size()):
+			_draw_street_band(pen, street_picks[index], float(street_pick_halves[index]) if index < street_pick_halves.size() else 0.0, Color(street_pick_color, 0.4), ribbon + 7.0)
+			pen.draw_polyline(_screen_polyline(street_picks[index]), Color(street_pick_color, 0.9), ribbon + 2.0, true)
 		for line in region.transit_lines:
 			if int(line.id) != transit_editing_line:
 				_draw_transit_line(pen, line, Color(String(line.color)), ribbon, false)

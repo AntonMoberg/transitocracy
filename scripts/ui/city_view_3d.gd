@@ -2180,13 +2180,19 @@ func _sync_draft() -> void:
 				_dashes(policies, item.points, width_m, 1.2, item.color, width_m * 3.0)
 			else:
 				_ribbon(policies, item.points, width_m, 1.1, Color(item.color, 0.85))
-		for focused in map.street_focus:
-			_ribbon(policies, focused, width_m * 1.6, 1.25, Color(map.street_pick_color).lerp(Color.WHITE, 0.6))
+		# Each street highlighted whole: tinted see-through kerb to kerb and
+		# over its sidewalks, outlined along their outer edges, a line down
+		# its middle too.
+		var tints := Batch.new()
+		var pale: Color = Color(map.street_pick_color).lerp(Color.WHITE, 0.6)
+		for index in range(map.street_focus.size()):
+			_street_outline(policies, tints, map.street_focus[index], float(map.street_focus_halves[index]) if index < map.street_focus_halves.size() else 0.0, width_m, pale, 0.22)
 		if pick_hover.size() >= 2:
-			# Paler than a picked street (these meshes are opaque).
-			_ribbon(policies, pick_hover, width_m * 1.6, 1.25, Color(map.street_pick_color).lerp(Color.WHITE, 0.6))
-		for picked in map.street_picks:
-			_ribbon(policies, picked, width_m * 1.3, 1.3, map.street_pick_color)
+			# Paler than a picked street.
+			_street_outline(policies, tints, pick_hover, map.street_pick_hover_half_km, width_m, pale, 0.22)
+		for index in range(map.street_picks.size()):
+			_street_outline(policies, tints, map.street_picks[index], float(map.street_pick_halves[index]) if index < map.street_pick_halves.size() else 0.0, width_m, map.street_pick_color, 0.3)
+		_add_mesh(node, tints, "info")
 		_add_mesh(node, policies, "transit")
 	if map.transit_drawing:
 		if not map.transit_draft_line.is_empty():
@@ -2326,6 +2332,19 @@ func _sync_junction_marks() -> void:
 			_disc(batch, at, 3.9 * scale, 1.3, tool.COLORS[lanes.node_control[index]])
 		_add_mesh(node, batch, "transit")
 	_replace("junction_marks_node", node)
+
+
+## A street highlighted (km path): a line down its middle and, where its
+## right of way is known (`half_km`), one along each outer edge and a
+## see-through tint between them (`tints`, `tint` its alpha).
+func _street_outline(batch: Batch, tints: Batch, path: PackedVector2Array, half_km: float, width_m: float, color: Color, tint: float) -> void:
+	_ribbon(batch, path, width_m * 1.3, 1.3, color)
+	if half_km <= 0.0:
+		return
+	_ribbon(tints, path, half_km * 2000.0, 1.28, Color(color, tint), PackedFloat32Array(), false)
+	var edge_m: float = maxf(0.6, width_m * 0.6)
+	for side in [-1.0, 1.0]:
+		_ribbon(batch, StreetDetail.offset_path(path, side * (half_km - edge_m * 0.0005)), edge_m, 1.3, color)
 
 
 ## Short centre-line dashes along a path, every `spacing_m` metres.

@@ -4112,21 +4112,23 @@ func _add_street_picking(area_id: int) -> void:
 		street_policy_box.add_child(row)
 
 
-## The streets of a policy on picked streets, as paths.
+## The streets of a policy on picked streets, as picks (pick_entry).
 func _policy_paths(policy_id: int) -> Array:
-	var paths: Array = []
+	var entries: Array = []
 	for ref in StreetPolicies.find(region, policy_id).get("scope", {}).get(StreetPolicies.CORRIDOR, []):
 		var entry: Dictionary = StreetPolicies.pick_entry(region, ref)
 		if not entry.is_empty():
-			paths.append(entry.points)
-	return paths
+			entries.append(entry)
+	return entries
 
 
-## Highlights streets on the map (2D and 3D) apart from any being picked.
-func _focus_streets(paths: Array) -> void:
-	if map_view == null or (paths.is_empty() and map_view.street_focus.is_empty()):
+## Highlights streets (picks, pick_entry) on the map (2D and 3D) apart from
+## any being picked.
+func _focus_streets(entries: Array) -> void:
+	if map_view == null or (entries.is_empty() and map_view.street_focus.is_empty()):
 		return
-	map_view.street_focus = paths
+	map_view.street_focus = entries.map(func(entry: Dictionary) -> PackedVector2Array: return entry.points)
+	map_view.street_focus_halves = entries.map(func(entry: Dictionary) -> float: return float(entry.get("half_km", 0.0)))
 	map_view.queue_redraw()
 
 
@@ -4201,6 +4203,7 @@ func _on_street_pick_hover(world: Vector2) -> void:
 	var points: PackedVector2Array = found.get("points", PackedVector2Array())
 	if points != map_view.street_pick_hover:
 		map_view.street_pick_hover = points
+		map_view.street_pick_hover_half_km = float(found.get("half_km", 0.0))
 		map_view.queue_redraw()
 
 
@@ -4240,6 +4243,7 @@ func _sync_street_picks() -> void:
 		street_pick_candidates = []
 		street_pick_candidates_key = 0
 	map_view.street_picks = street_pick_refs.map(func(picked: Dictionary) -> PackedVector2Array: return picked.points)
+	map_view.street_pick_halves = street_pick_refs.map(func(picked: Dictionary) -> float: return float(picked.get("half_km", 0.0)))
 	_show_street_policies(street_pick_area >= 0 or (hud != null and hud.section == "Transit"))
 	map_view.queue_redraw()
 
