@@ -1233,10 +1233,14 @@ func _decide(id: int, track) -> void:
 	# good deal fuller.
 	var tracks: Array = lanes.way_tracks[way]
 	var best = tracks[mini(track.lane, tracks.size() - 1)]
+	var turning_left := false
+	var turning_right := false
 	if routed and car_route[id].size() == 1:
 		best = tracks[-1] # into the kerbside lane, beside its place
 	elif routed and tracks.size() > 1:
 		var bend_to: float = tracks[0].heading_at_end().angle_to(lanes.way_tracks[car_route[id][1]][0].heading_at_start())
+		turning_left = bend_to < -0.6
+		turning_right = bend_to > 0.6
 		if absf(bend_to) > 0.6:
 			best = tracks[0] if bend_to < 0.0 else tracks[-1]
 	elif tracks.size() > 1:
@@ -1244,12 +1248,28 @@ func _decide(id: int, track) -> void:
 		var after: int = _pick_way(beyond, lanes.node_in[beyond].find(way))
 		car_plan[id] = after if after >= 0 else -2
 		var bend: float = tracks[0].heading_at_end().angle_to(lanes.way_tracks[after][0].heading_at_start()) if after >= 0 else 0.0
+		turning_left = bend < -0.6
+		turning_right = bend > 0.6
 		if absf(bend) > 0.6:
 			best = tracks[0] if bend < 0.0 else tracks[-1]
 		else:
 			for other in tracks:
 				if other.cars.size() + 2 < best.cars.size():
 					best = other
+	# One lane fewer straight on, past an island (TrafficLanes.way_pocket):
+	# the inner lane for left turns alone, or with no left turn there the
+	# outer lane for right turns alone.
+	var use: int = lanes.way_pocket[way] if tracks.size() > 1 and lanes.way_pocket.size() > way else 0
+	if use == Lanes.LEFT_ONLY:
+		if turning_left:
+			best = tracks[0]
+		elif best == tracks[0]:
+			best = tracks[1]
+	elif use == Lanes.RIGHT_ONLY and not (routed and car_route[id].size() == 1):
+		if turning_right:
+			best = tracks[-1]
+		elif best == tracks[-1]:
+			best = tracks[-2]
 	car_next[id] = lanes.curve(track, best)
 
 

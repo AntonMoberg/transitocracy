@@ -57,17 +57,23 @@ func _initialize() -> void:
 	_check(arterial.missing.is_empty() and Section.parking(arterial.id) == Section.PARKING_M and Section.car_lanes(arterial.id) == 2, "an arterial's lawn holds a bus lane")
 	kinds = Section.strips(arterial.id).map(func(strip: Array) -> String: return strip[0])
 	_check(kinds.find(Section.BUS) < kinds.find(Section.PARKING), "the bus lane lies inside the parking")
-	# A tram pair and a bus lane: the tram goes first and takes the lawn;
-	# the bus lane needs a car lane, taken only when the policy allows it.
+	_check(Section.moving(arterial.id)[0][0] == Section.BUS, "an arterial's bus lane lies beside the middle, where a tram's would")
+	# A tram pair and a bus lane: one lane, the tram's, which buses share; no
+	# car lane is taken for the bus.
 	var both: Dictionary = {Section.TRAM_LANE: Section.BOTH, Section.BUS_LANE: Section.BOTH}
-	var no_diet: Dictionary = Section.derive("Arterial", 2, arterial_row, both)
-	_check(Section.count(no_diet.id, Section.TRAM) == 1 and Section.count(no_diet.id, Section.BUS) == 0, "the tram is fitted first")
-	_check(no_diet.missing.size() == 2 and no_diet.missing[0].kind == Section.BUS_LANE and no_diet.missing[0].reason == Section.NEEDS_DIET, "without a road diet the bus lane is missing (%s)" % str(no_diet.missing))
-	var diet: Dictionary = Section.derive("Arterial", 2, arterial_row, both, [Section.BUS_LANE])
-	_check(diet.missing.is_empty() and Section.car_lanes(diet.id) == 1 and Section.count(diet.id, Section.BUS) == 1, "a road diet gives the bus lane a car lane")
-	_check(diet.applied[Section.FORWARD][Section.BUS_LANE].back().source == Section.DIET, "the car lane is the last source")
-	var tram_moving: Array = Section.moving(no_diet.id)
+	var shared: Dictionary = Section.derive("Arterial", 2, arterial_row, both)
+	_check(Section.count(shared.id, Section.TRAM) == 1 and Section.count(shared.id, Section.BUS) == 0 and Section.car_lanes(shared.id) == 2, "bus and tram share the tram's lane (%s)" % str(Section.strips(shared.id)))
+	_check(shared.missing.is_empty() and shared.applied[Section.FORWARD][Section.BUS_LANE].is_empty(), "the shared bus lane takes no room (%s)" % str(shared.missing))
+	_check(Section.derive("Arterial", 2, arterial_row, both, [Section.BUS_LANE]).id == shared.id, "a road diet changes nothing for it")
+	# A road diet the bus lane may take is the tram's too: the shared lane,
+	# never a bus lane in the middle and the tram left in the traffic.
+	var three_row: float = Section.row_m(Section.preset_id("Arterial", 3))
+	var dieted: Dictionary = Section.derive("Arterial", 3, three_row, both, [Section.BUS_LANE])
+	_check(Section.count(dieted.id, Section.TRAM) == 1 and Section.count(dieted.id, Section.BUS) == 0 and dieted.missing.is_empty(), "a bus lane's road diet lets the tram take the lane (%s)" % str(Section.strips(dieted.id)))
+	var tram_moving: Array = Section.moving(shared.id)
 	_check(tram_moving[0][0] == Section.TRAM, "the tram lane lies beside the median")
+	var collector_both: Dictionary = Section.derive("Collector", 1, collector_row, both)
+	_check(Section.count(collector_both.id, Section.TRAM) == 1 and Section.count(collector_both.id, Section.BUS) == 0 and Section.moving(collector_both.id)[-1][0] == Section.TRAM, "on a collector they share the kerb lane")
 	# A tram lane is a pair, even when asked for one way.
 	var one_way: Dictionary = Section.derive("Arterial", 2, arterial_row, {Section.TRAM_LANE: Section.FORWARD})
 	_check(Section.count(one_way.id, Section.TRAM, 1, Section.SIDE_LEFT) == 1, "a tram lane each way")

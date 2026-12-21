@@ -744,6 +744,11 @@ static func _derive_treatments(road_class: String, lanes: int, row: float, treat
 	for kind in wanted:
 		var to: String = String(treatments[kind])
 		var diet: bool = (allow_diet is bool and allow_diet) or (allow_diet is Array and (allow_diet as Array).has(kind))
+		# A tram lane and a bus lane are one lane (the buses share the
+		# tram's): either one allowed to take a car lane lets the pair.
+		if (kind == TRAM_LANE and wanted.has(BUS_LANE)) or (kind == BUS_LANE and wanted.has(TRAM_LANE)):
+			var other: String = BUS_LANE if kind == TRAM_LANE else TRAM_LANE
+			diet = diet or (allow_diet is Array and (allow_diet as Array).has(other))
 		if kind == TRAM_LANE:
 			to = BOTH # a pair, a track each way
 		var trial: Dictionary = {}
@@ -776,7 +781,7 @@ static func _derive_treatments(road_class: String, lanes: int, row: float, treat
 ## One side of a class's preset, as parts to fit treatments into.
 static func _side_state(road_class: String, lanes: int, row: float) -> Dictionary:
 	var preset: Dictionary = of(road_class, lanes)
-	var state: Dictionary = {"median": 0.0, "bus_m": LANE_M, "tram_m": TRAM_M, "cars": [], "tram": "", "bus": false, "parking": 0.0, "bike": 0.0, "protected": false,
+	var state: Dictionary = {"median": 0.0, "bus_m": LANE_M, "tram_m": TRAM_M, "cars": [], "tram": "", "bus": "", "bus_on_tram": false, "parking": 0.0, "bike": 0.0, "protected": false,
 		"verge": 0.0, "sidewalk": 0.0, "reserve": 0.0, "unused": 0.0, "slack": 0.0}
 	var used := 0.0
 	for strip in preset.strips:
@@ -809,7 +814,12 @@ static func _fit(state: Dictionary, kind: String, diet: bool, road_class: String
 		state.parking = 0.0
 		state.slack += freed
 		return [{"source": FROM_PARKING, "m": freed}]
-	if (kind == BUS_LANE and state.bus) or (kind == TRAM_LANE and state.tram != "") or (kind == BIKE_LANE and (state.bike > 0.0 or state.protected)) or (kind == BIKE_PROTECTED and state.protected):
+	# A tram lane is the buses' lane too: a bus lane shares it, where the
+	# tram's tracks are, and takes no room of its own.
+	if kind == BUS_LANE and state.tram != "":
+		state.bus_on_tram = true
+		return []
+	if (kind == BUS_LANE and state.bus != "") or (kind == TRAM_LANE and state.tram != "") or (kind == BIKE_LANE and (state.bike > 0.0 or state.protected)) or (kind == BIKE_PROTECTED and state.protected):
 		return []
 	var need: float = treatment_m(kind, road_class)
 	var narrowest: float = LANE_M if road_class == "Arterial" else STREET_LANE_M
@@ -823,7 +833,7 @@ static func _fit(state: Dictionary, kind: String, diet: bool, road_class: String
 	if without_diet + 0.001 < need:
 		# A bike lane that would need the only car lane, next to a bus or
 		# tram lane: that lane is what took the room.
-		if kind in [BIKE_LANE, BIKE_PROTECTED] and (state.bus or state.tram != "") and state.cars.size() < 2:
+		if kind in [BIKE_LANE, BIKE_PROTECTED] and (state.bus != "" or state.tram != "") and state.cars.size() < 2:
 			return BESIDE_TRANSIT
 		if without_diet + lane_m_freed + 0.001 < need:
 			return NO_ROOM
@@ -867,10 +877,10 @@ static func _fit(state: Dictionary, kind: String, diet: bool, road_class: String
 		left = 0.0
 	match kind:
 		BUS_LANE:
-			state.bus = true
+			state.bus = "kerb" if transit_at_kerb(road_class, lanes) else "middle"
 			state.bus_m = need
 		TRAM_LANE:
-			state.tram = "kerb" if _tram_at_kerb(road_class, lanes) else "middle"
+			state.tram = "kerb" if transit_at_kerb(road_class, lanes) else "middle"
 			state.tram_m = need
 		BIKE_LANE: state.bike = BIKE_M
 		BIKE_PROTECTED:
@@ -879,11 +889,13 @@ static func _fit(state: Dictionary, kind: String, diet: bool, road_class: String
 	return taken
 
 
-## Whether a reserved tram lane runs at the kerb: on local streets and
-## collectors (their stops kerbside, no island platforms), and on a road of
-## two or more car lanes each way without parking, where trams already keep
-## to the kerb lane; else (an arterial's) it lies beside the middle.
-static func _tram_at_kerb(road_class: String, lanes: int) -> bool:
+## Whether a reserved bus or tram lane runs at the kerb: on local streets
+## and collectors (their stops kerbside, no island platforms), and on a road
+## of two or more car lanes each way without parking, where trams already
+## keep to the kerb lane; else (an arterial's) it lies beside the middle,
+## stops on islands. Bus and tram lanes lie in the same place, so a street
+## with both has one lane, the tram's, for both.
+static func transit_at_kerb(road_class: String, lanes: int) -> bool:
 	return road_class in ["Local", "Collector"] or (road_class != "Highway" and lanes >= 2 and parking(road_class, lanes) <= 0.0)
 
 
@@ -912,9 +924,11 @@ static func _assemble(state: Dictionary) -> Array:
 	var strips: Array = [[MEDIAN, state.median]] if float(state.median) > 0.0 else []
 	if state.tram == "middle":
 		strips.append([TRAM, state.tram_m])
+	if state.bus == "middle":
+		strips.append([BUS, state.bus_m])
 	for width in state.cars:
 		strips.append([CAR, snappedf(float(width), 0.01)])
-	if state.bus:
+	if state.bus == "kerb":
 		strips.append([BUS, state.bus_m])
 	if state.tram == "kerb":
 		strips.append([TRAM, state.tram_m])

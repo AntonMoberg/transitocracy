@@ -153,6 +153,9 @@ const SEPARATOR_TOP:=.24
 const SEPARATOR_BASE:=.11
 const SEPARATOR_SIDE_COLOR:=Color(.55,.56,.57)
 const RAIL_COLOR:=Color(.36,.37,.39)
+## Rails stand just above their lane's paint (drawn at the default 0.15),
+## below painted lines and symbols.
+const RAIL_LIFT:=0.155
 ## The narrower side's walk, painted over the paving its wider side needs.
 const FILL_COLOR:=Color(.80,.79,.75)
 const RAIL_GAUGE_M:=1.435
@@ -214,7 +217,7 @@ static func _side_strips(additions:Array,section:String,path:PackedVector2Array,
 				var a:=offset_path(path,(at-.09)*.001)
 				var b:=offset_path(path,(at+.09)*.001)
 				for i in range(1,path.size()):
-					additions.append({"identity":"%s:rail:%s:%s:%d"%[identity,side,rail,i],"kind":"block","layer":"street_details","points":PackedVector2Array([a[i-1],a[i],b[i],b[i-1]]),"color":RAIL_COLOR,"min_ppk":1500.0})
+					additions.append({"identity":"%s:rail:%s:%s:%d"%[identity,side,rail,i],"kind":"block","layer":"street_details","points":PackedVector2Array([a[i-1],a[i],b[i],b[i-1]]),"color":RAIL_COLOR,"lift":RAIL_LIFT,"min_ppk":1500.0})
 	_lane_symbols(additions,section,path,identity,side,own)
 
 
@@ -233,14 +236,17 @@ static func _separator(additions:Array,path:PackedVector2Array,identity:String,s
 
 
 ## Painted symbols along a stretch's bus and bike lanes on one side, read by
-## those coming along them: "BUS", "TAXI" and an arrow in a bus lane, a
-## bicycle and an arrow in a bike lane, every SYMBOL_EVERY_M.
+## those coming along them: "BUS", "TAXI" and an arrow in a bus lane (and a
+## tram lane beside car lanes: buses share it), a bicycle and an arrow in a
+## bike lane, every SYMBOL_EVERY_M.
 static func _lane_symbols(additions:Array,section:String,path:PackedVector2Array,identity:String,side:float,own:int) -> void:
 	var length_m:float=Topology.length(path)*1000.0
 	# Traffic keeps right: the right side (-1) runs along the path.
 	var ahead:float=1.0 if side<0.0 else -1.0
+	var shared:bool=not Section.transit_only(section)
 	for placed in Section.layout(section,1,own):
 		var kind:String=placed[0]
+		if kind==Section.TRAM and shared: kind=Section.BUS
 		if kind!=Section.BUS and kind!=Section.BIKE: continue
 		var pieces:Array=_bus_symbol() if kind==Section.BUS else _bike_symbol()
 		var reach:float=BUS_SYMBOL_M if kind==Section.BUS else BIKE_SYMBOL_M
@@ -1130,6 +1136,30 @@ static func _word(text:String,y0:float) -> Array:
 
 ## A lane arrow from y 0 to ARROW_M: straight on, and branches to the left
 ## and right turns allowed from the lane.
+## An arrow feature (_paint's) painted again with other moves, in place.
+static func repaint_arrow(feature:Dictionary,left:bool,straight:bool,right:bool) -> Dictionary:
+	var forward:Vector2=feature.forward
+	var side:Vector2=-forward.orthogonal()
+	var anchor:Vector2=feature.anchor
+	var corners:=PackedVector2Array()
+	var placed:Array=[]
+	var local:Array=[]
+	for piece in _arrow(left,straight,right):
+		var points:=PackedVector2Array()
+		var metres:=PackedVector2Array()
+		for at in piece:
+			var offset:Vector2=side*at.x+forward*(at.y-ARROW_M*.5)
+			points.append(anchor+offset*.001)
+			metres.append(offset)
+		placed.append(points)
+		local.append(metres)
+		corners.append_array(points)
+	var result:Dictionary=feature.duplicate()
+	result.points=corners
+	result.pieces=placed
+	result.local_pieces=local
+	return result
+
 static func _arrow(left:bool,straight:bool,right:bool) -> Array:
 	var result:Array=[]
 	var stem:float=ARROW_M-1.1 if straight else 2.0
@@ -1223,7 +1253,11 @@ static func _junction_arrows(additions:Array,key:Vector2i,node:Dictionary,nodes:
 		if cars.is_empty(): continue
 		var tip_m:float=float(arm.get("crosswalk",node.clearance))*1000.0+3.5+ARROW_BACK_M
 		var neighbour:Variant=_neighbour_along(nodes,junction_grid,key,arm.direction)
-		if neighbour!=null and float(neighbour[2])*1000.0<(tip_m+ARROW_M)*2.0+2.0: continue
+		# Room before the junction behind: clear of its crosswalk (a short
+		# block's lanes still get theirs).
+		if neighbour!=null:
+			var behind_m:float=float(neighbour[1].get("crosswalk",neighbour[0].clearance))*1000.0+3.5
+			if float(neighbour[2])*1000.0<tip_m+ARROW_M+behind_m+1.0: continue
 		for index in range(cars.size()):
 			var left:bool=moves[0] and index==0
 			var right:bool=moves[2] and index==cars.size()-1
@@ -1234,4 +1268,10 @@ static func _junction_arrows(additions:Array,key:Vector2i,node:Dictionary,nodes:
 			# The right of coming in (against the arm) is the arm's orthogonal().
 			var origin:Vector2=node.point+Vector2(arm.direction)*(tip_m+ARROW_M)*.001+Vector2(arm.direction).orthogonal()*float(cars[index][1])*.001
 			_paint(additions,"arrow:%s:%d:%d"%[key,arm_id,index],_arrow(left,straight,right),origin,travel,ARROW_M)
+			# What the junction allows, for the 3D view to repaint a turning
+			# lane's arrows past an island (CityView3D._street_shape).
+			additions[-1]["moves"]=moves
+			additions[-1]["forward"]=travel
+			additions[-1]["lane"]=index
+			additions[-1]["lanes"]=cars.size()
 

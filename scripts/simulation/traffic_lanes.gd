@@ -19,6 +19,12 @@ const StopSites = preload("res://scripts/simulation/stop_sites.gd")
 const MERGE_M := 2.5 # street ends this close are one junction
 const TEE_M := 2.0 # an end this close to another street's line joins it there
 const MIN_STREET_M := 6.0
+## Where a lane opens or closes mid-block, lanes end this far either side
+## of the cut, so cars move across over twice this.
+const LANE_CHANGE_M := 7.0
+## A lane an island closes opens again this far past the island's nose
+## (the cut, less LANE_CHANGE_M: cars start across as they pass the nose).
+const OPEN_PAST_M := StopSites.LANE_OPENS_M
 const CELL_M := 60.0
 const STOP_BACK_M := 7.5 # a waiting car's centre is this far before its lane's end: clear of the crosswalk
 const CAR_FRONT_M := 2.8 # from a waiting car's centre to the stop line
@@ -106,6 +112,16 @@ var way_no_cars := PackedByteArray()
 ## way -> its lanes' swings around tram islands (StopSites.lane_jog):
 ## [station (m along the way), half length, shift, taper], lanes 1 and up.
 var way_jogs: Array = []
+## How a way's lanes are used where the street straight on has a lane fewer,
+## an island just past the junction taking one (StopSites.lane_jog): one
+## lane goes straight on. LEFT_ONLY: the inner lane for left turns alone,
+## the others straight on and right; RIGHT_ONLY (no left turn there): the
+## outer lane for right turns alone, the others straight on; 0 as usual.
+var way_pocket := PackedByteArray()
+const LEFT_ONLY := 1
+const RIGHT_ONLY := 2
+## 1 for a way beside an island that closes one of its car lanes.
+var way_closed := PackedByteArray()
 var way_source := PackedInt32Array()
 ## Where each street's traffic comes from: [0, link index, link id] or
 ## [1, neighborhood id, edge id]. A way takes direction `way % 2` of it.
@@ -127,12 +143,16 @@ var _conflicts: Dictionary = {}
 var _lookup: Dictionary = {}
 var _rivals: Array[PackedInt32Array] = [] # way -> rivals, until controls change
 var _curves: Dictionary = {}
+## Junctions (km) given traffic lights whatever else they would have: where
+## riders cross to a stop's island (StopSites.island_junctions).
+var lit_points: Array = []
 
 
 ## The streets of the city, ready for `build`.
 static func collect(region, city_id: int, reach: Rect2) -> Array:
 	var result: Array = []
 	var jogs: Array = StopSites.lane_jogs(region, city_id)
+	var lit: Array = StopSites.island_junctions(region, city_id)
 	for index in range(region.road_links.size()):
 		var link = region.road_links[index]
 		if link.points.size() < 2 or not reach.intersects(_bounds(link.points)):
@@ -140,7 +160,7 @@ static func collect(region, city_id: int, reach: Rect2) -> Array:
 		var stations := PackedFloat32Array()
 		for junction in link.junctions:
 			stations.append(float(junction["station_km"]) * 1000.0)
-		result.append({"key": "r%d" % link.id, "path": link.points, "class": link.road_class, "section": Section.link_section(link), "lanes": Section.car_lanes(Section.link_section(link)), "speed": (RoadGraph.free_speed_kmh(link.road_class) if Section.transit_only(Section.link_section(link)) else RoadGraph.link_speed_kmh(region, link)) / 3.6, "source": [0, index, link.id], "stations": stations, "separated": link.road_class == Roads.HIGHWAY, "jogs": _jogs_on(link.points, jogs) if link.lanes_per_direction >= 2 or Section.count(Section.link_section(link), Section.TRAM) > 0 else []})
+		result.append({"key": "r%d" % link.id, "path": link.points, "class": link.road_class, "section": Section.link_section(link), "lanes": Section.car_lanes(Section.link_section(link)), "speed": (RoadGraph.free_speed_kmh(link.road_class) if Section.transit_only(Section.link_section(link)) else RoadGraph.link_speed_kmh(region, link)) / 3.6, "source": [0, index, link.id], "stations": stations, "separated": link.road_class == Roads.HIGHWAY, "jogs": _jogs_on(link.points, jogs) if link.lanes_per_direction >= 2 or Section.count(Section.link_section(link), Section.TRAM) > 0 else [], "lit": lit})
 	for neighborhood_id in region.cities[city_id]["neighborhood_ids"]:
 		var neighborhood = region.neighborhoods[neighborhood_id]
 		var layout = neighborhood.street_layout
@@ -178,6 +198,12 @@ func _build(streets: Array, origin_km: Vector2, driven: bool) -> void:
 		street["length"] = _length(line)
 		kept.append(street)
 	_find_tees(kept)
+	for street in kept:
+		_island_cuts(street)
+	for street in kept:
+		if street.has("lit"):
+			lit_points = street.lit
+			break
 	var lookup: Dictionary = {}
 	for street in kept:
 		sources.append(street.source)
@@ -190,6 +216,10 @@ func _build(streets: Array, origin_km: Vector2, driven: bool) -> void:
 		cuts.append(street.length)
 		for index in range(1, cuts.size()):
 			_add_street(street, _cut(street.line, cuts[index - 1], cuts[index]), index - 1, lookup, cuts[index - 1])
+	# Where an island just past a junction takes a lane of the street
+	# straight on, one lane fewer goes straight on (way_pocket).
+	for way in range(way_from.size()):
+		way_pocket[way] = _lane_use(way)
 	for way in range(way_from.size()):
 		if driven:
 			_lay_tracks(way)
@@ -198,6 +228,57 @@ func _build(streets: Array, origin_km: Vector2, driven: bool) -> void:
 # --- Who goes first ---------------------------------------------------------------
 
 ## Each junction's control and what it means for each way into it.
+## A way's way_pocket: LEFT_ONLY or RIGHT_ONLY where the way straight on is
+## beside an island with fewer car lanes than it has, else 0.
+func _lane_use(way: int) -> int:
+	if way_no_cars[way] == 1 or way_tracks[way].size() < 2:
+		return 0
+	var heading: Vector2 = way_tracks[way][0].heading_at_end()
+	var narrowed := false
+	var left := false
+	for out in node_out[way_to[way]]:
+		if out / 2 == way / 2 or way_no_cars[out] == 1:
+			continue
+		var bend: float = heading.angle_to(way_tracks[out][0].heading_at_start())
+		if absf(bend) < 0.6:
+			narrowed = way_closed[out] == 1 and way_tracks[out].size() < way_tracks[way].size()
+		elif bend < 0.0 and bend > -2.6:
+			left = true
+	if not narrowed:
+		return 0
+	return LEFT_ONLY if left else RIGHT_ONLY
+
+
+## Where an island takes the inner car lane's room (StopSites.lane_jog), the
+## street is cut where that lane opens again past it (and, mid-block, where
+## it closes before it), so cars pick their lane there: the way beside the
+## island has one lane fewer, the one beyond has them all, the inner one for
+## turning at the next junction. A cut too near a junction is left out.
+static func _island_cuts(street: Dictionary) -> void:
+	var stations: PackedFloat32Array = street.stations
+	var added := PackedFloat32Array()
+	for jog in street.get("jogs", []):
+		if jog.size() < 6 or int(jog[5]) != 1:
+			continue
+		var reach: float = float(jog[2]) + OPEN_PAST_M
+		var ahead: float = 1.0 if int(jog[1]) == 0 else -1.0
+		# Where it opens again past the island, unless the block is too
+		# short (StopSites.lane_jog): then it stays closed to the junction.
+		var at_cuts: Array = [float(jog[0]) - ahead * reach]
+		if jog.size() <= 7 or int(jog[7]) == 1:
+			at_cuts.append(float(jog[0]) + ahead * reach)
+		for at in at_cuts:
+			if at <= MIN_STREET_M + 1.0 or street.length - at <= MIN_STREET_M + 1.0:
+				continue
+			var clear := true
+			for other in stations:
+				clear = clear and absf(other - at) > MIN_STREET_M + 1.0
+			if clear:
+				added.append(at)
+	stations.append_array(added)
+	street.stations = stations
+
+
 func _set_controls(busy: Dictionary, origin_km: Vector2) -> void:
 	var nodes: int = node_points.size()
 	node_control.resize(nodes)
@@ -219,6 +300,9 @@ func _set_controls(busy: Dictionary, origin_km: Vector2) -> void:
 		node_arms.append(arms)
 		var classes: Array = arms.map(func(arm: Dictionary) -> String: return arm.class)
 		var control: String = Junctions.control(classes, Junctions.busy_at(busy, origin_km + node_points[node] * 0.001))
+		if arms.size() >= 3 and _lit_here(origin_km + node_points[node] * 0.001):
+			node_automatic[node] = Junctions.SIGNALS # a crossing to an island
+			continue
 		if control == Junctions.SIGNALS:
 			wanted.append([classes, node_points[node].length() * 0.001, node_points[node] * 0.001])
 			lit.append(node)
@@ -228,6 +312,13 @@ func _set_controls(busy: Dictionary, origin_km: Vector2) -> void:
 	for index in range(lit.size()):
 		node_automatic[lit[index]] = Junctions.SIGNALS if kept[index] else Junctions.unlit(wanted[index][0])
 	apply_choices([], origin_km)
+
+
+func _lit_here(point_km: Vector2) -> bool:
+	for point in lit_points:
+		if point.distance_to(point_km) < 0.015:
+			return true
+	return false
 
 
 ## Control every junction automatically, or as the player chose (RegionData's
@@ -253,7 +344,7 @@ func apply_choices(choices: Array, origin_km: Vector2) -> void:
 ## junctions and who goes first there: no lanes to drive in.
 func controlled(choices: Array, origin_km: Vector2):
 	var result = get_script().new()
-	for field in ["node_points", "node_out", "node_in", "way_from", "way_to", "way_class", "way_section", "way_length", "way_speed", "way_tracks", "way_transit", "way_no_cars", "way_jogs", "way_source", "sources", "node_automatic", "node_arms", "node_control", "node_main", "node_chosen", "node_offset", "way_control", "way_phase"]:
+	for field in ["node_points", "node_out", "node_in", "way_from", "way_to", "way_class", "way_section", "way_length", "way_speed", "way_tracks", "way_transit", "way_no_cars", "way_jogs", "way_pocket", "way_closed", "way_source", "sources", "node_automatic", "node_arms", "node_control", "node_main", "node_chosen", "node_offset", "way_control", "way_phase"]:
 		result.set(field, get(field))
 	result.apply_choices(choices, origin_km)
 	return result
@@ -548,17 +639,32 @@ func _add_street(street: Dictionary, line: PackedVector2Array, part: int, lookup
 			var station: float = float(jog[0]) - from_m
 			if int(jog[1]) != direction or station < -float(jog[2]) - float(jog[4]) or station > length + float(jog[2]) + float(jog[4]):
 				continue
-			jogs.append([station if direction == 0 else length - station, jog[2], jog[3], jog[4]])
+			jogs.append([station if direction == 0 else length - station, jog[2], jog[3], jog[4], jog[5] if jog.size() > 5 else 0, jog[6] if jog.size() > 6 else 0])
 		way_jogs.append(jogs)
+		way_pocket.append(0) # set once every way is known (_build)
+		# An island standing in the inner car lane (no parking lane to swing
+		# into): that lane is closed along the way (cut short past the
+		# island, _island_cuts), cars keep to the others.
+		var closed_inner: bool = jogs.any(func(one: Array) -> bool: return int(one[4]) == 1 and float(one[0]) + float(one[1]) > 0.0 and float(one[0]) - float(one[1]) < length)
 		var tracks: Array = []
 		var transit: Array = []
-		for placed in Section.moving(way_section[way], 1, way & 1): # forward ways (even) keep to the right side
+		var closed_done := false
+		var moving: Array = Section.moving(way_section[way], 1, way & 1) # forward ways (even) keep to the right side
+		# Beside a tram or bus lane the island stands in the inner car lane;
+		# where a tram shares the inner car lane, in the next one out.
+		var close_at: int = 1 if not moving.is_empty() and moving[0][0] == Section.CAR else 0
+		var car_index := 0
+		for placed in moving:
 			var track := Track.new()
 			track.points = path
 			track.way = way
 			track.kind = placed[0]
 			track.offset = float(placed[1])
 			if placed[0] == Section.CAR:
+				car_index += 1
+				if closed_inner and not closed_done and car_index - 1 == close_at and Section.car_lanes(way_section[way], 1) >= 2:
+					closed_done = true
+					continue
 				track.lane = tracks.size()
 				tracks.append(track)
 			else:
@@ -578,9 +684,11 @@ func _add_street(street: Dictionary, line: PackedVector2Array, part: int, lookup
 			tracks.append(only)
 		way_tracks.append(tracks)
 		way_transit.append(transit)
+		way_closed.append(1 if closed_done else 0)
 
 
 ## The way's own lane for `kind` (StreetCrossSection.BUS or TRAM), or null.
+## Buses have a tram lane on a street with cars for theirs too.
 func transit_track(way: int, kind: String) -> Track:
 	if way < 0 or way >= way_transit.size():
 		return null
@@ -589,6 +697,10 @@ func transit_track(way: int, kind: String) -> Track:
 			return track
 	if way_no_cars[way] == 1 and way_tracks[way][0].kind == kind:
 		return way_tracks[way][0]
+	if kind == Section.BUS and way_no_cars[way] == 0:
+		for track in way_transit[way]:
+			if track.kind == Section.TRAM:
+				return track
 	return null
 
 
@@ -598,9 +710,9 @@ func _lay_tracks(way: int) -> void:
 	for track in way_tracks[way] + way_transit[way]:
 		var offset: float = track.offset
 		var line: PackedVector2Array = _cut(track.points, start, finish)
-		# Car lanes outside the tram's swing round its islands: all of them
-		# where the tram has the middle of the street to itself.
-		var outside: bool = track.lane > 0 or (not way_transit[way].is_empty() and way_transit[way][0].kind == Section.TRAM and way_transit[way][0].offset < track.offset)
+		# Car lanes outside a stop's island swing round it: all of them where
+		# a tram or bus lane has the middle of the street.
+		var outside: bool = track.lane > 0 or (not way_transit[way].is_empty() and way_transit[way][0].offset < track.offset)
 		if outside and track.lane < TRANSIT_LANE and not way_jogs[way].is_empty():
 			track.set_points(_jogged(line, offset, way_jogs[way], start))
 		else:
@@ -609,7 +721,7 @@ func _lay_tracks(way: int) -> void:
 
 ## Where the islands of `jogs` (StopSites.lane_jogs) lie on a street's path
 ## (km): [station (m), 0 if their vehicles travel along the path else 1,
-## half length, shift, taper].
+## half length, shift, taper, 1 if it closes the inner car lane].
 static func _jogs_on(path: PackedVector2Array, jogs: Array) -> Array:
 	var result: Array = []
 	for jog in jogs:
@@ -622,7 +734,7 @@ static func _jogs_on(path: PackedVector2Array, jogs: Array) -> Array:
 			var closest: Vector2 = Geometry2D.get_closest_point_to_segment(point, a, b)
 			if length > 0.0 and point.distance_to(closest) < StopSites.LINK_REACH_KM:
 				var direction: int = 0 if (b - a).dot(jog[1]) >= 0.0 else 1
-				result.append([(along + a.distance_to(closest)) * 1000.0, direction, jog[2], jog[3], jog[4]])
+				result.append([(along + a.distance_to(closest)) * 1000.0, direction, jog[2], jog[3], jog[4], jog[5] if jog.size() > 5 else 0, jog[7] if jog.size() > 7 else 0, jog[9] if jog.size() > 9 else 1])
 				break
 			along += length
 	return result
@@ -679,7 +791,17 @@ func _mouth(node: int, way: int) -> float:
 		arms += 1
 		if other / 2 != way / 2:
 			reach = maxf(reach, Section.carriageway(way_section[other]) * 0.5 + 3.0)
+	if arms == 2 and _lanes_change(node):
+		return LANE_CHANGE_M # a lane opening or closing past an island: room to move across
 	return reach if arms > 2 else (4.0 if arms == 2 else 1.0)
+
+
+## Whether the ways through a node have different numbers of car lanes.
+func _lanes_change(node: int) -> bool:
+	var counts: Dictionary = {}
+	for way in node_out[node] + node_in[node]:
+		counts[way_tracks[way].size()] = true
+	return counts.size() > 1
 
 
 ## The curve from a lane into a lane of another way, made when first driven.

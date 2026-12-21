@@ -31,6 +31,7 @@ const StreetPolicyOverlay = preload("res://scripts/ui/street_policy_overlay.gd")
 const LocalTraffic = preload("res://scripts/simulation/local_street_traffic.gd")
 const TransitStreets = preload("res://scripts/simulation/transit_streets.gd")
 const StopSites = preload("res://scripts/simulation/stop_sites.gd")
+const TrafficLanes = preload("res://scripts/simulation/traffic_lanes.gd")
 const TrafficLayer = preload("res://scripts/ui/traffic_layer.gd")
 const ParkedCars = preload("res://scripts/ui/parked_cars.gd")
 const PeopleLayer = preload("res://scripts/ui/people_layer.gd")
@@ -62,6 +63,9 @@ const BUILD_BUDGET_MSEC = 8
 ## Time a frame may spend turning finished street batches into meshes.
 const STREET_MESH_BUDGET_USEC = 3000
 ## The streets' tiles (km): a feature is in the one its middle is in.
+## A tram line's rails: above its lane's red paint (0.15), below painted
+## lines and symbols (0.16).
+const TRACK_RAIL_LIFT = 0.155
 const STREET_TILE_KM = 0.5
 const ROAD_COLORS = {
 	Roads.LOCAL: Color("d0d7de"), Roads.COLLECTOR: Color("bfc9d3"),
@@ -830,6 +834,8 @@ func _street_batches(source: Dictionary, reach: Rect2, tiles: Dictionary = {}, z
 ## lots' entrances (`zone_cells`), lane lines and arrows moved where lanes
 ## swing out (`jogs`); null if not drawn. Any thread.
 static func _street_shape(feature: Dictionary, zone_cells: Dictionary, jogs: Array):
+	if feature.layer == "street_details" and ":rail:" in String(feature.get("identity", "")):
+		return null # the lines' own rails are drawn, on their tracks (TRACK_RAIL_LIFT)
 	var points: PackedVector2Array = feature.get("points", PackedVector2Array())
 	var near: Array = zone_cells.get(Vector2i((points[0] / ParkedCars.ZONE_CELL_KM).floor()), []) if not points.is_empty() else []
 	if not near.is_empty() and feature.layer == "street_details" and ":stall" in String(feature.get("identity", "")):
@@ -847,10 +853,22 @@ static func _street_shape(feature: Dictionary, zone_cells: Dictionary, jogs: Arr
 		elif ParkedCars.in_zones(near, middle / maxf(1.0, points.size())):
 			return null # a lot's entrance crosses the kerb here
 	if not jogs.is_empty() and feature.layer == "street_details" and ":lane:" in String(feature.get("identity", "")):
-		var swung: PackedVector2Array = jogged_line(points, jogs)
+		var opened: Array = opened_line(jogged_line(points, jogs), jogs)
+		var swung: PackedVector2Array = opened[0]
+		if swung.size() < 2:
+			return null
 		if swung != points:
 			feature = feature.duplicate()
 			feature.points = swung
+			if opened[1]:
+				feature.dashed = true
+	elif not jogs.is_empty() and feature.has("moves") and not (_lane_moves(feature, jogs) is Array and _lane_moves(feature, jogs).is_empty()):
+		# A lane closed by an island up to the junction, or one lane fewer
+		# straight on past it.
+		var moves = _lane_moves(feature, jogs)
+		if moves == null:
+			return null
+		feature = StreetDetail.repaint_arrow(feature, moves[0], moves[1], moves[2])
 	elif not jogs.is_empty() and String(feature.get("identity", "")).begins_with("arrow:"):
 		# A lane arrow moves with its lane, whole, where the lane swings
 		# out round an island.
@@ -903,12 +921,129 @@ static func jogged_line(points: PackedVector2Array, jogs: Array) -> PackedVector
 	return result if moved else points
 
 
+## The moves a lane arrow (StreetDetail._junction_arrows, with its moves
+## and lane) allows near islands (StopSites.lane_jog), as cars take them
+## (TrafficLanes): null where its lane is closed by an island behind it up
+## to the junction (the block too short for it to open again), the lanes
+## left taking every move; where an island just past the junction takes a
+## lane of the street straight on, so one lane fewer goes straight on, the
+## inner lane for left turns alone, or with no left turn there the outer
+## lane for right turns alone. [] where nothing changes.
+static func _lane_moves(feature: Dictionary, jogs: Array) -> Variant:
+	var moves: Array = feature.moves
+	var lane: int = int(feature.get("lane", 0))
+	var count: int = int(feature.get("lanes", 1))
+	var forward: Vector2 = feature.forward
+	var closed := false
+	var ahead := false
+	for jog in jogs:
+		if jog.size() < 10 or int(jog[5]) != 1:
+			continue
+		var along: Vector2 = jog[1]
+		if forward.dot(along) < 0.9:
+			continue
+		var offset: Vector2 = Vector2(feature.anchor) - Vector2(jog[0])
+		var station_m: float = offset.dot(along) * 1000.0
+		var lateral_m: float = offset.dot(Vector2(-along.y, along.x)) * 1000.0
+		if lateral_m <= 0.0 or lateral_m >= 15.0:
+			continue
+		if int(jog[9]) == 0 and station_m > 0.0 and station_m < float(jog[8]) + 10.0 and not closed and count >= 2:
+			# Its lane (the inner one beside a tram or bus lane, else the
+			# next out) stays closed to the junction.
+			var shut: int = 0 if int(jog[7]) == 1 else 1
+			if lane == shut:
+				return null
+			closed = true
+			if lane > shut:
+				lane -= 1
+			count -= 1
+		# An island past the junction this arrow leads to.
+		if jog.size() > 10 and jog[10] != null:
+			var to_junction: Vector2 = Vector2(jog[10]) - Vector2(feature.anchor)
+			ahead = ahead or (station_m < 0.0 and to_junction.dot(forward) * 1000.0 > 0.0 and to_junction.dot(forward) * 1000.0 < 40.0 and absf(to_junction.cross(forward)) * 1000.0 < 20.0)
+	if not closed and not ahead:
+		return []
+	if ahead and count >= 2 and bool(moves[1]):
+		if bool(moves[0]):
+			return [true, false, false] if lane == 0 else [false, true, bool(moves[2]) and lane == count - 1]
+		if lane == count - 1 and bool(moves[2]):
+			return [false, false, true]
+		return [false, true, false]
+	var left: bool = bool(moves[0]) and lane == 0
+	var right: bool = bool(moves[2]) and lane == count - 1
+	var straight: bool = bool(moves[1])
+	if not (left or straight or right):
+		left = bool(moves[0])
+		right = bool(moves[2]) and not left
+	return [left, straight, right]
+
+
+## A lane line without the stretch where an island closes the lane inside
+## it (a jog that drops its lane, StopSites.lane_jog): the line on the
+## closed lane's outer side starts just past the island's nose, dashed
+## (`[points, dashed]`) where the lane opens as a turning lane, else past
+## where it has opened again. Mid-block, the longer part is kept.
+## Unchanged (the same array) where no such island is near.
+static func opened_line(points: PackedVector2Array, jogs: Array) -> Array:
+	var near: Array = []
+	for jog in jogs:
+		if jog.size() < 6 or int(jog[5]) != 1:
+			continue
+		var reach_km: float = (float(jog[2]) + float(jog[4])) * 0.001
+		for index in range(1, points.size()):
+			if Vector2(jog[0]).distance_to(Geometry2D.get_closest_point_to_segment(jog[0], points[index - 1], points[index])) < reach_km + 0.01:
+				near.append(jog)
+				break
+	if near.is_empty():
+		return [points, false]
+	var dense := PackedVector2Array([points[0]])
+	for index in range(1, points.size()):
+		var steps: int = maxi(1, ceili(points[index - 1].distance_to(points[index]) / 0.001))
+		for step in range(1, steps + 1):
+			dense.append(points[index - 1].lerp(points[index], float(step) / float(steps)))
+	var runs: Array = [PackedVector2Array()]
+	var cut := false
+	var dashed := false
+	for point in dense:
+		var hidden := false
+		for jog in near:
+			var along: Vector2 = jog[1]
+			var offset: Vector2 = point - Vector2(jog[0])
+			var lateral_m: float = offset.dot(Vector2(-along.y, along.x)) * 1000.0
+			var station_m: float = offset.dot(along) * 1000.0
+			var edge: float = float(jog[6]) if jog.size() > 6 else StopSites.INNER_EDGE_M
+			var pocket: bool = jog.size() > 8 and int(jog[7]) == 1
+			# Where the lane never opens again (a short block): to the junction.
+			var shut: bool = jog.size() > 9 and int(jog[9]) == 0
+			if shut:
+				pocket = false
+			var past: float = float(jog[8]) + 10.0 - float(jog[2]) if shut else (1.0 if pocket else TrafficLanes.OPEN_PAST_M + TrafficLanes.LANE_CHANGE_M)
+			if lateral_m > edge + 1.0 and lateral_m < edge + Section.LANE_M + 1.0 and station_m > -float(jog[2]) and station_m < float(jog[2]) + past:
+				hidden = true
+				dashed = dashed or pocket
+		if hidden:
+			cut = true
+			if not runs[-1].is_empty():
+				runs.append(PackedVector2Array())
+		else:
+			runs[-1].append(point)
+	if not cut:
+		return [points, false]
+	var longest := PackedVector2Array()
+	for run in runs:
+		if run.size() > longest.size():
+			longest = run
+	return [longest, dashed]
+
+
 ## Where a lane arrow centred at `centre` goes round the islands of `jogs`
 ## (km): one where its lane is still swinging slides back along it to lie
 ## beside the island, where the lane runs straight, and moves out with it.
 static func arrow_shift(centre: Vector2, jogs: Array) -> Vector2:
 	var slide := Vector2.ZERO
 	for jog in jogs:
+		if float(jog[3]) <= 0.0:
+			continue # the island closes its lane: nothing swings
 		var along: Vector2 = jog[1]
 		var right := Vector2(-along.y, along.x)
 		var offset: Vector2 = centre - Vector2(jog[0])
@@ -1020,7 +1155,43 @@ func _street_feature(street_batch: Batch, feature: Dictionary) -> void:
 				var slot: int = feature.get("slot", -7)
 				if slot == -9:
 					return # parcel outlines stay a map-only detail
-				_ribbon(street_batch, points, maxf(0.2, float(feature.get("meters", 0.12))), 0.14, CENTER_LINE_COLOR if slot == -6 else LANE_LINE_COLOR, PackedFloat32Array(), false)
+				var width: float = maxf(0.2, float(feature.get("meters", 0.12)))
+				var color: Color = CENTER_LINE_COLOR if slot == -6 else LANE_LINE_COLOR
+				if feature.get("dashed", false):
+					# A turning lane's line: 3 m dashes, 3 m apart.
+					for dash in _dash_pieces(points, 3.0, 3.0):
+						_ribbon(street_batch, dash, width, 0.14, color, PackedFloat32Array(), false)
+				else:
+					_ribbon(street_batch, points, width, 0.14, color, PackedFloat32Array(), false)
+
+
+## A line (km) cut into dashes `dash_m` long, `gap_m` apart.
+static func _dash_pieces(points: PackedVector2Array, dash_m: float, gap_m: float) -> Array:
+	var result: Array = []
+	var piece := PackedVector2Array()
+	var phase := 0.0 # metres into the current dash and gap
+	for index in range(1, points.size()):
+		var a: Vector2 = points[index - 1]
+		var b: Vector2 = points[index]
+		var length_m: float = a.distance_to(b) * 1000.0
+		var at := 0.0
+		while at < length_m:
+			var on: bool = phase < dash_m
+			var step: float = minf(length_m - at, (dash_m - phase) if on else (dash_m + gap_m - phase))
+			if on:
+				if piece.is_empty():
+					piece.append(a.lerp(b, at / length_m))
+				piece.append(a.lerp(b, (at + step) / length_m))
+			at += step
+			phase += step
+			if phase >= dash_m and not piece.is_empty():
+				result.append(piece)
+				piece = PackedVector2Array()
+			if phase >= dash_m + gap_m:
+				phase = 0.0
+	if piece.size() >= 2:
+		result.append(piece)
+	return result
 
 
 ## Street names lying on the road, upright for the current heading, when the
@@ -1302,7 +1473,7 @@ func _add_rails(node: Node3D, line: Dictionary) -> void:
 				for track in [-1.75, 1.75]:
 					_ribbon(batch, _spread_path(piece, track, piece_spread, 0.0), 3.5, 0.125, TRACK_BED, PackedFloat32Array(), false)
 					for rail in [-0.72, 0.72]:
-						_ribbon(batch, _spread_path(piece, track, piece_spread, rail), 0.16, 0.135, RAIL_COLOR, PackedFloat32Array(), false)
+						_ribbon(batch, _spread_path(piece, track, piece_spread, rail), 0.16, TRACK_RAIL_LIFT, RAIL_COLOR, PackedFloat32Array(), false)
 				continue
 			# The bed follows the track, through the crossover too: from either
 			# way the two make the parallel tracks and the S between them.
@@ -1314,7 +1485,7 @@ func _add_rails(node: Node3D, line: Dictionary) -> void:
 					# apart through the crossover.
 					var along: Vector2 = (centres[mini(index, k + 1)] - centres[maxi(first, k - 1)]).normalized()
 					rails.append(centres[k] + Vector2(-along.y, along.x) * rail / 1000.0)
-				_ribbon(batch, rails, 0.16, 0.135, RAIL_COLOR, PackedFloat32Array(), false)
+				_ribbon(batch, rails, 0.16, TRACK_RAIL_LIFT, RAIL_COLOR, PackedFloat32Array(), false)
 		start = end
 	# Through a junction between two stretches of its own lane, the lane's
 	# red carries on over the track bed (on the stretches the lane's strip
@@ -1468,12 +1639,15 @@ func _add_site(batch: Batch, site: Dictionary, color: Color) -> void:
 			var outer: float = inner + StopSites.ISLAND_M
 			_prism(batch, StopSites.platform(site), 0.3, PLATFORM_COLOR, 0.08)
 			_ribbon(batch, PackedVector2Array([StopSites.at(site, -half, inner + 0.35), StopSites.at(site, half, inner + 0.35)]), 0.5, 0.31, TACTILE_COLOR, PackedFloat32Array(), false)
-			# A railing along the cars' side, open at the crossing end.
-			_box(batch, StopSites.at(site, 2.0, outer - 0.15), along, half * 2.0 - 4.0, 0.08, 0.3, 1.2, Color("6d7478"))
+			# A railing along the cars' side, open at the end riders come from:
+			# the junction's, or the tail with the zebra.
+			var open_end: float = float(site.get("square_end", -1))
+			_box(batch, StopSites.at(site, -open_end * 2.0, outer - 0.15), along, half * 2.0 - 4.0, 0.08, 0.3, 1.2, Color("6d7478"))
 			_shelter(batch, StopSites.at(site, 0.0, (inner + outer) * 0.5 - 0.2), along, right, color, 0.3)
-			# A zebra from the island's tail across the outer lanes to the kerb.
+			# Riders reach an island at a junction over its crosswalk; one with
+			# no junction near has a zebra from its tail to the kerb.
 			var kerb: float = site.kerb_m
-			var stripe: float = outer + 0.4
+			var stripe: float = outer + 0.4 if not site.has("junction") else kerb
 			while stripe < kerb - 0.3:
 				_ribbon(batch, PackedVector2Array([StopSites.at(site, -half + 0.5, stripe), StopSites.at(site, -half + 3.5, stripe)]), 0.5, 0.145, StreetDetail.PAINT_COLOR, PackedFloat32Array(), false)
 				stripe += 1.0
