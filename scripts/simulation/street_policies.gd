@@ -622,7 +622,8 @@ static func pick_candidates(region, area_id: int) -> Array:
 	return result
 
 
-## A road as a pick: {ref, key, points, km, bounds}, or {} where it is gone.
+## A road as a pick: {ref, key, points, km, bounds, half_km}, or {} where
+## it is gone. half_km: half its right of way, kerbs and sidewalks taken in.
 static func pick_entry(region, ref: Dictionary) -> Dictionary:
 	var facts: Dictionary = road(region, ref)
 	var points: PackedVector2Array = facts.get("points", PackedVector2Array())
@@ -631,7 +632,7 @@ static func pick_entry(region, ref: Dictionary) -> Dictionary:
 	var bounds := Rect2(points[0], Vector2.ZERO)
 	for point in points:
 		bounds = bounds.expand(point)
-	return {"ref": ref, "key": key_of(ref), "points": points, "km": float(facts.km), "bounds": bounds}
+	return {"ref": ref, "key": key_of(ref), "points": points, "km": float(facts.km), "bounds": bounds, "half_km": float(facts.get("row_m", 0.0)) * 0.0005}
 
 
 ## Gives a policy on picked streets other streets: those dropped lose its
@@ -654,16 +655,23 @@ static func set_streets(region, policy_id: int, refs: Array) -> Dictionary:
 
 ## The candidate (pick_candidates) nearest `point`, within `reach_km`, or {}
 ## where none is that near.
+## Anywhere on a street counts, its sidewalks too (half_km); where two
+## overlap (at a junction) the one whose middle is nearer.
 static func road_at(candidates: Array, point: Vector2, reach_km: float) -> Dictionary:
 	var best: Dictionary = {}
-	var nearest: float = reach_km
+	var best_score := INF
 	for candidate in candidates:
-		if not (candidate.bounds as Rect2).grow(nearest).has_point(point):
+		var within: float = maxf(reach_km, float(candidate.get("half_km", 0.0)))
+		if not (candidate.bounds as Rect2).grow(within).has_point(point):
 			continue
 		var points: PackedVector2Array = candidate.points
 		for index in range(1, points.size()):
 			var distance: float = point.distance_to(Geometry2D.get_closest_point_to_segment(point, points[index - 1], points[index]))
-			if distance < nearest:
-				nearest = distance
+			if distance > within:
+				continue
+			# On a street beats only near one; then the nearer middle.
+			var score: float = distance + (0.0 if distance <= float(candidate.get("half_km", 0.0)) else 1.0)
+			if score < best_score:
+				best_score = score
 				best = candidate
 	return best

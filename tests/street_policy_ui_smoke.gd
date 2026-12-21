@@ -106,6 +106,19 @@ func _run() -> void:
 		main.map_view.street_pick_clicked.emit(points[2])
 		main._on_street_pick_hover(points[0])
 		_check(main.map_view.street_pick_hover.size() >= 2, "the street under the pointer is highlighted")
+		# Anywhere on a street picks it, not just near its middle line.
+		var tried_side := false
+		for candidate in main._street_pick_candidates():
+			var path: PackedVector2Array = candidate.points
+			if float(candidate.half_km) < 0.008 or path[0].distance_to(path[1]) < 0.06:
+				continue
+			var middle: Vector2 = path[0].lerp(path[1], 0.5)
+			var across: Vector2 = (path[1] - path[0]).normalized().orthogonal()
+			var on_sidewalk: Dictionary = Policies.road_at(main._street_pick_candidates(), middle + across * float(candidate.half_km) * 0.9, 0.001)
+			_check(on_sidewalk.get("key", "") == candidate.key, "a click on a street's side picks it, zoomed in")
+			tried_side = true
+			break
+		_check(tried_side, "some street is wide enough to click beside its middle")
 		_check(_text_in(main.street_policy_box).contains("fits"), "each lane policy says what it would cost and how much fits")
 		var protect: Button = _button(main.street_policy_box, "Protected bike lanes")
 		_check(protect != null and not protect.disabled, "the picked streets can be given protected bike lanes")
@@ -114,7 +127,20 @@ func _run() -> void:
 			await _frames(2)
 		var picked: Array = Policies.picked_policies(region, city_area)
 		_check(picked.size() == 1 and picked[0].kind == Section.BIKE_PROTECTED and picked[0].scope[Policies.CORRIDOR].size() == 2, "they get a protected bike lane policy")
-		_check(main.street_pick_refs.is_empty() and main.street_pick_area == city_area, "the pick starts afresh, still picking")
+		_check(main.street_pick_refs.size() == 2 and main.street_pick_area == city_area, "the streets stay picked for another policy")
+		var bus: Button = _button(main.street_policy_box, "Bus lanes")
+		if bus != null:
+			bus.pressed.emit()
+			await _frames(2)
+			_check(Policies.picked_policies(region, city_area).size() == 2, "a second policy goes on the same streets")
+			main._undo()
+			await _frames(2)
+		var clear: Button = _button(main.street_policy_box, "Clear picks")
+		_check(clear != null, "the picks can be cleared")
+		if clear != null:
+			clear.pressed.emit()
+			await _frames(2)
+		_check(main.street_pick_refs.is_empty() and main.street_pick_area == city_area, "cleared, the pick starts afresh, still picking")
 		var treated: bool = region.road_links.any(func(link) -> bool: return Section.count(Section.link_section(link), Section.SEPARATOR) > 0) or region.neighborhoods.any(func(n) -> bool: return n.street_layout != null and n.street_layout.treatments.keys().any(func(edge_id) -> bool: return Section.count(Section.edge_section(n.street_layout, edge_id), Section.SEPARATOR) > 0))
 		_check(treated, "the streets get a bike lane behind a separator")
 		if not picked.is_empty():

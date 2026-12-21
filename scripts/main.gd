@@ -4047,7 +4047,17 @@ func _add_street_picking(area_id: int) -> void:
 		elif street_pick_refs.is_empty():
 			street_policy_box.add_child(_street_note("Click streets to pick them; click again to drop one. Escape stops."))
 		else:
-			street_policy_box.add_child(_street_note("%s picked. Give them:" % count))
+			var picked_row := HBoxContainer.new()
+			var picked_note := _street_note("%s picked. Give them:" % count)
+			picked_note.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			picked_row.add_child(picked_note)
+			var clear := Button.new()
+			clear.text = "Clear picks"
+			clear.focus_mode = Control.FOCUS_NONE
+			clear.tooltip_text = "Drop the picked streets and pick others."
+			clear.pressed.connect(clear_street_picks)
+			picked_row.add_child(clear)
+			street_policy_box.add_child(picked_row)
 			var grid := GridContainer.new()
 			grid.columns = 2
 			grid.add_theme_constant_override("h_separation", 8)
@@ -4209,9 +4219,15 @@ func enact_picked_streets(kind: String) -> void:
 		return
 	var refs: Array = street_pick_refs.map(func(picked: Dictionary) -> Dictionary: return picked.ref)
 	var area_id: int = street_pick_area
+	# The streets stay picked, for a second policy on the same stretch.
+	enact_street_policy(kind, StreetPolicies.pick_scope(area_id, refs))
+	_refresh_street_policy_box()
+
+
+## Drops every picked street, still picking.
+func clear_street_picks() -> void:
 	street_pick_refs.clear()
 	_sync_street_picks()
-	enact_street_policy(kind, StreetPolicies.pick_scope(area_id, refs))
 	_refresh_street_policy_box()
 
 
