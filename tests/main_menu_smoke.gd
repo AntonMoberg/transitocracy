@@ -31,7 +31,7 @@ func _run() -> void:
 	main._set_speed(3)
 	_check(is_equal_approx(main.speed_multiplier * 3600.0, 1200.0) and is_equal_approx(main.street_pace(), 20.0), "the fastest runs twenty minutes a second, its streets twenty times as fast")
 	main._set_speed(4)
-	_check(is_equal_approx(main.speed_multiplier * 3600.0, 6000.0) and is_equal_approx(main.street_pace(), 20.0), "100× runs a hundred minutes a second, its streets at 20×'s pace")
+	_check(is_equal_approx(main.speed_multiplier * 3600.0, 6000.0) and is_equal_approx(main.street_pace(), 100.0), "100× runs a hundred minutes a second, its streets a hundred times as fast")
 	main._set_speed(2)
 	_check(main.speed_level == 2 and main.simulation_mode == main.SPEED_PRESETS[2][0], "a speed picks its simulation mode")
 	main._on_jurisdiction_selected(main.region.city_jurisdiction_ids[0])

@@ -70,13 +70,13 @@ const LEVEL_TOOLS = {
 ## Clock multipliers (pace_index): game seconds per real second are the
 ## simulation mode's unit (a minute in Minute steps) times one of these.
 const PACES := [1.0, 5.0, 10.0, 20.0, 100.0]
-## The animated streets run at most this many times faster than at 1×: past
-## it they could not be drawn smoothly (at 100× the clock runs on, the
-## streets keep 20×'s pace and follow the simulation's counts).
-const MAX_STREET_PACE := 20.0
+## The animated streets run at most this many times faster than at 1× (at
+## every speed now: past 20× they step coarser, and the motion blur draws the
+## way each car went between frames).
+const MAX_STREET_PACE := 100.0
 ## Game speeds as (simulation mode, pace index): a game minute a second, then
 ## five, ten, twenty and a hundred times that (a day in about 14 seconds),
-## the animated streets sped up alike up to MAX_STREET_PACE. Hour
+## the animated streets sped up alike. Hour
 ## and day steps are for the region level later (the developer's mode
 ## selector reaches them now).
 const SPEED_PRESETS = [[MultiScaleTraffic.MINUTE, 0], [MultiScaleTraffic.MINUTE, 1], [MultiScaleTraffic.MINUTE, 2], [MultiScaleTraffic.MINUTE, 3], [MultiScaleTraffic.MINUTE, 4]]
