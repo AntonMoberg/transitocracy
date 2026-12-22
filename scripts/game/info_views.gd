@@ -19,8 +19,8 @@ const COMMUTE = "Commute"
 const LAND_USE = "Land use"
 const GROWTH = "Growth"
 const VIEWS = [TRAFFIC, TRANSIT, COMMUTE, LAND_USE, GROWTH]
-## Keys 5-9 (1-4 are game speeds).
-const KEYS = [KEY_5, KEY_6, KEY_7, KEY_8, KEY_9]
+## Keys 6-9 and 0 (1-5 are game speeds).
+const KEYS = [KEY_6, KEY_7, KEY_8, KEY_9, KEY_0]
 const TIPS = {
 	TRAFFIC: "Traffic: how full the roads get at rush hour",
 	TRANSIT: "Transit: share of trips by transit, and where stops are in walking reach",

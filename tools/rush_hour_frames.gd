@@ -1,7 +1,7 @@
 extends SceneTree
 ## Frame times at rush hour down among the streets at one game speed, at a
 ## steady 60 fps: played to 16:30 at the fastest speed first, then 8 s at
-## the speed given (its index, 0-3). The window lets the pointer through so
+## the speed given (its index, 0-4). The window lets the pointer through so
 ## it changes nothing; --mouse moves a simulated pointer over it each frame
 ## (hovering costs too), --close looks from nearer, --shot saves
 ## user://blur_<speed>.png at the end.
@@ -33,6 +33,7 @@ func _run() -> void:
 	while fposmod(main.calendar_clock.unix_seconds / 3600.0, 24.0) < 16.5:
 		await process_frame
 	main._set_speed(speed)
+	var game_started: int = main.calendar_clock.unix_seconds
 	var frames: Array = []
 	var steps: Array = []
 	var last := Time.get_ticks_usec()
@@ -48,11 +49,14 @@ func _run() -> void:
 		await process_frame
 		var now := Time.get_ticks_usec()
 		frames.append((now - last) / 1000.0)
+		if OS.get_cmdline_user_args().has("--spikes") and (now - last) > 20000:
+			print("  long frame %.1f ms at %05.2f h (advance %.1f ms, car step %.1f ms, demand pending %s)" % [(now - last) / 1000.0, fposmod(main.calendar_clock.unix_seconds / 3600.0, 24.0), main.last_advance_us / 1000.0, view.cars_node.last_step_usec / 1000.0, not main.demand_refresh.is_empty()])
 		steps.append(view.cars_node.last_step_usec / 1000.0)
 		last = now
 	if OS.get_cmdline_user_args().has("--shot"):
 		root.get_texture().get_image().save_png("user://blur_%d.png" % speed)
+	var game_rate: float = (main.calendar_clock.unix_seconds - game_started) / 8.0
 	frames.sort(); steps.sort()
 	var long := frames.filter(func(f): return f > 20.0).size()
-	print("%s speed %d at %05.2f h: frames %d, p50 %.1f p95 %.1f max %.1f ms, over 20 ms %d; car step p50 %.1f p95 %.1f max %.1f ms" % ["mouse" if wiggle else "still", speed, fposmod(main.calendar_clock.unix_seconds / 3600.0, 24.0), frames.size(), frames[frames.size()/2], frames[int(frames.size()*0.95)], frames[-1], long, steps[steps.size()/2], steps[int(steps.size()*0.95)], steps[-1]])
+	print("%s speed %d at %05.2f h: frames %d, p50 %.1f p95 %.1f max %.1f ms, over 20 ms %d; car step p50 %.1f p95 %.1f max %.1f ms; game %.0f s a second" % ["mouse" if wiggle else "still", speed, fposmod(main.calendar_clock.unix_seconds / 3600.0, 24.0), frames.size(), frames[frames.size()/2], frames[int(frames.size()*0.95)], frames[-1], long, steps[steps.size()/2], steps[int(steps.size()*0.95)], steps[-1], game_rate])
 	quit(0)

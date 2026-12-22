@@ -69,12 +69,17 @@ const LEVEL_TOOLS = {
 }
 ## Clock multipliers (pace_index): game seconds per real second are the
 ## simulation mode's unit (a minute in Minute steps) times one of these.
-const PACES := [1.0, 5.0, 10.0, 20.0]
+const PACES := [1.0, 5.0, 10.0, 20.0, 100.0]
+## The animated streets run at most this many times faster than at 1×: past
+## it they could not be drawn smoothly (at 100× the clock runs on, the
+## streets keep 20×'s pace and follow the simulation's counts).
+const MAX_STREET_PACE := 20.0
 ## Game speeds as (simulation mode, pace index): a game minute a second, then
-## five, ten and twenty times that, the animated streets sped up alike. Hour
+## five, ten, twenty and a hundred times that (a day in about 14 seconds),
+## the animated streets sped up alike up to MAX_STREET_PACE. Hour
 ## and day steps are for the region level later (the developer's mode
 ## selector reaches them now).
-const SPEED_PRESETS = [[MultiScaleTraffic.MINUTE, 0], [MultiScaleTraffic.MINUTE, 1], [MultiScaleTraffic.MINUTE, 2], [MultiScaleTraffic.MINUTE, 3]]
+const SPEED_PRESETS = [[MultiScaleTraffic.MINUTE, 0], [MultiScaleTraffic.MINUTE, 1], [MultiScaleTraffic.MINUTE, 2], [MultiScaleTraffic.MINUTE, 3], [MultiScaleTraffic.MINUTE, 4]]
 const ANIMATED_MAP_REDRAW_INTERVAL_MS = 150
 ## The road tools that draw: a collector or arterial of the chosen lanes
 ## (ROAD_TOOL), or a highway.
@@ -490,10 +495,12 @@ func _input(event: InputEvent) -> void:
 			_set_speed(2)
 		KEY_4, KEY_KP_4:
 			_set_speed(3)
-		KEY_5, KEY_6, KEY_7, KEY_8, KEY_9, KEY_KP_5, KEY_KP_6, KEY_KP_7, KEY_KP_8, KEY_KP_9:
+		KEY_5, KEY_KP_5:
+			_set_speed(4)
+		KEY_6, KEY_7, KEY_8, KEY_9, KEY_0, KEY_KP_6, KEY_KP_7, KEY_KP_8, KEY_KP_9, KEY_KP_0:
 			var index: int = InfoViews.KEYS.find(key_event.keycode)
 			if index < 0:
-				index = [KEY_KP_5, KEY_KP_6, KEY_KP_7, KEY_KP_8, KEY_KP_9].find(key_event.keycode)
+				index = [KEY_KP_6, KEY_KP_7, KEY_KP_8, KEY_KP_9, KEY_KP_0].find(key_event.keycode)
 			var view: String = InfoViews.VIEWS[index]
 			set_info_view("" if view == info_view else view)
 		KEY_R:
@@ -1148,7 +1155,7 @@ func _on_speed_selected(index: int) -> void:
 ## How many times faster than at 1× the animated streets run: the clock
 ## multiplier in Minute steps; in coarser steps the streets keep 1×.
 func street_pace() -> float:
-	return float(PACES[pace_index]) if simulation_mode == MultiScaleTraffic.MINUTE else 1.0
+	return minf(float(PACES[pace_index]), MAX_STREET_PACE) if simulation_mode == MultiScaleTraffic.MINUTE else 1.0
 
 
 func _on_mode_selected(index: int) -> void:

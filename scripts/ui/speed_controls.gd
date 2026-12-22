@@ -1,5 +1,5 @@
 extends HBoxContainer
-## Pause plus four game speeds (1×, 5×, 10×, 20×: Main.PACES), drawn as
+## Pause plus five game speeds (1×, 5×, 10×, 20×, 100×: Main.PACES), drawn as
 ## glyphs so they don't depend on font coverage: one arrow more for each.
 
 signal pause_toggled
@@ -8,9 +8,9 @@ signal speed_chosen(level: int)
 const ACCENT = Color("287b88")
 const INK = Color("344957")
 const DISABLED = Color("b3c0c0")
-const SPEED_NAMES = ["Normal", "Fast", "Faster", "Fastest"]
+const SPEED_NAMES = ["Normal", "Fast", "Faster", "Very fast", "Fastest"]
 ## What each speed runs at, for its tooltip.
-const SPEED_RATES = ["1 min a second", "5 min a second", "10 min a second", "20 min a second"]
+const SPEED_RATES = ["1 min a second", "5 min a second", "10 min a second", "20 min a second", "100 min a second: a day in 14 s"]
 
 var pause_button: Button
 var speed_buttons: Array[Button] = []
@@ -26,7 +26,7 @@ class Glyph extends Control:
 			draw_rect(Rect2(size.x * 0.5 - 6, h * 0.2, 4, h * 0.6), color)
 			draw_rect(Rect2(size.x * 0.5 + 2, h * 0.2, 4, h * 0.6), color)
 			return
-		var width := 7.0 if triangles < 4 else 6.0
+		var width := 7.0 if triangles < 4 else (6.0 if triangles == 4 else 5.0)
 		var start := size.x * 0.5 - width * triangles * 0.5
 		for i in range(triangles):
 			var x := start + i * width
