@@ -41,7 +41,7 @@ func _run() -> void:
 		await process_frame
 	await UiFixture.settle_map(self, main.map_view, 30000)
 	_instrument()
-	for speed in range(3):
+	for speed in range(4):
 		main._set_speed(speed)
 		await _profile("2D map, speed %d" % (speed + 1), seconds)
 	main.playing = false
@@ -51,7 +51,7 @@ func _run() -> void:
 	while not view.is_ready() and Time.get_ticks_msec() < deadline:
 		await process_frame
 	_instrument()
-	for speed in range(3):
+	for speed in range(4):
 		main._set_speed(speed)
 		await _profile("3D overview, speed %d" % (speed + 1), seconds)
 	main.playing = false
@@ -64,7 +64,7 @@ func _run() -> void:
 	for i in range(60):
 		await process_frame
 	_instrument()
-	for speed in range(3):
+	for speed in range(4):
 		main._set_speed(speed)
 		await _profile("3D street level, speed %d" % (speed + 1), seconds)
 	main.playing = false

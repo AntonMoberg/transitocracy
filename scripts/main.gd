@@ -67,8 +67,14 @@ const LEVEL_TOOLS = {
 	"Region": [["Roads", "Map", "Statistics"], [1, 2, 3, 4]],
 	"City": [["Roads", "Transit", "Zoning", "Map", "Statistics"], [1, 4, 5]],
 }
-## Game speeds as (simulation mode, pace index). The mode is chosen for the player.
-const SPEED_PRESETS = [[MultiScaleTraffic.MINUTE, 1], [MultiScaleTraffic.HOUR, 0], [MultiScaleTraffic.DAY, 0]]
+## Clock multipliers (pace_index): game seconds per real second are the
+## simulation mode's unit (a minute in Minute steps) times one of these.
+const PACES := [1.0, 5.0, 10.0, 20.0]
+## Game speeds as (simulation mode, pace index): a game minute a second, then
+## five, ten and twenty times that, the animated streets sped up alike. Hour
+## and day steps are for the region level later (the developer's mode
+## selector reaches them now).
+const SPEED_PRESETS = [[MultiScaleTraffic.MINUTE, 0], [MultiScaleTraffic.MINUTE, 1], [MultiScaleTraffic.MINUTE, 2], [MultiScaleTraffic.MINUTE, 3]]
 const ANIMATED_MAP_REDRAW_INTERVAL_MS = 150
 ## The road tools that draw: a collector or arterial of the chosen lanes
 ## (ROAD_TOOL), or a highway.
@@ -113,7 +119,7 @@ var calendar_clock
 var playing: bool = true
 var speed_multiplier: float = 60.0 / 3600.0
 var simulation_mode: int = MultiScaleTraffic.MINUTE
-var pace_index: int = 1
+var pace_index: int = 0
 var speed_level: int = 0
 var preferred_speed_level: int = 0
 var simulation_credit: float = 0.0
@@ -366,7 +372,7 @@ func _process(delta: float) -> void:
 	_sync_traffic_focus()
 	if not playing or calendar_clock == null or traffic_state == null:
 		return
-	var target_rate: float = [1.0, 60.0, 3600.0, 86400.0][simulation_mode] * [1.0, 2.0, 4.0][pace_index]
+	var target_rate: float = [1.0, 60.0, 3600.0, 86400.0][simulation_mode] * float(PACES[pace_index])
 	var effective_rate: float = _effective_day_rate(target_rate) if simulation_mode == MultiScaleTraffic.DAY else target_rate
 	speed_multiplier = target_rate / 3600.0
 	simulation_credit = minf(simulation_credit + delta * effective_rate, maxf(float(maxi(1, _whole_step_seconds())), effective_rate * 0.25))
@@ -482,10 +488,12 @@ func _input(event: InputEvent) -> void:
 			_set_speed(1)
 		KEY_3, KEY_KP_3:
 			_set_speed(2)
-		KEY_4, KEY_5, KEY_6, KEY_7, KEY_KP_4, KEY_KP_5, KEY_KP_6, KEY_KP_7:
+		KEY_4, KEY_KP_4:
+			_set_speed(3)
+		KEY_5, KEY_6, KEY_7, KEY_8, KEY_9, KEY_KP_5, KEY_KP_6, KEY_KP_7, KEY_KP_8, KEY_KP_9:
 			var index: int = InfoViews.KEYS.find(key_event.keycode)
 			if index < 0:
-				index = [KEY_KP_4, KEY_KP_5, KEY_KP_6, KEY_KP_7].find(key_event.keycode)
+				index = [KEY_KP_5, KEY_KP_6, KEY_KP_7, KEY_KP_8, KEY_KP_9].find(key_event.keycode)
 			var view: String = InfoViews.VIEWS[index]
 			set_info_view("" if view == info_view else view)
 		KEY_R:
@@ -640,8 +648,8 @@ func _build_interface() -> void:
 	mode_selector.item_selected.connect(func(item: int) -> void: _on_mode_selected(item + MultiScaleTraffic.MINUTE))
 	header.add_child(mode_selector)
 	speed_selector = OptionButton.new()
-	for label in ["1×", "2×", "4×"]:
-		speed_selector.add_item(label)
+	for pace in PACES:
+		speed_selector.add_item("%s×" % str(pace).trim_suffix(".0"))
 	speed_selector.selected = pace_index
 	speed_selector.tooltip_text = "Clock multiplier within the simulation detail"
 	speed_selector.item_selected.connect(_on_speed_selected)
@@ -1088,7 +1096,7 @@ func _show_speed_state() -> void:
 	# A developer mode choice can bypass the presets; reflect it unless a preset change is still deferred.
 	if deferred_mode_index < 0:
 		for level in range(SPEED_PRESETS.size()):
-			if SPEED_PRESETS[level][0] == simulation_mode:
+			if SPEED_PRESETS[level][0] == simulation_mode and SPEED_PRESETS[level][1] == pace_index:
 				speed_level = level
 	speed_controls.show_state(playing, speed_level, _speed_limit())
 
@@ -1131,10 +1139,16 @@ func _apply_dev_mode() -> void:
 
 
 func _on_speed_selected(index: int) -> void:
-	pace_index = clampi(index, 0, 2)
+	pace_index = clampi(index, 0, PACES.size() - 1)
 	if speed_selector.selected != pace_index:
 		speed_selector.select(pace_index)
-	speed_multiplier = [1.0, 60.0, 3600.0, 86400.0][simulation_mode] * [1.0, 2.0, 4.0][pace_index] / 3600.0
+	speed_multiplier = [1.0, 60.0, 3600.0, 86400.0][simulation_mode] * float(PACES[pace_index]) / 3600.0
+
+
+## How many times faster than at 1× the animated streets run: the clock
+## multiplier in Minute steps; in coarser steps the streets keep 1×.
+func street_pace() -> float:
+	return float(PACES[pace_index]) if simulation_mode == MultiScaleTraffic.MINUTE else 1.0
 
 
 func _on_mode_selected(index: int) -> void:

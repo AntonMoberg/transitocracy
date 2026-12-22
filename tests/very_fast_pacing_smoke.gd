@@ -1,6 +1,7 @@
 extends SceneTree
-## Very fast speed keeps the clock moving: it follows the day worker's pace
-## instead of racing to midnight and waiting there.
+## Day steps (the developer's mode selector; the region level's speeds
+## later) keep the clock moving: they follow the day worker's pace instead of
+## racing to midnight and waiting there.
 const UiFixture = preload("res://tests/ui_fixture.gd")
 
 func _initialize() -> void:
@@ -9,7 +10,8 @@ func _initialize() -> void:
 func _run() -> void:
 	var main = await UiFixture.attach(self)
 	main.hud.hide_inspector()
-	main._set_speed(2)
+	main._on_mode_selected(main.MultiScaleTraffic.DAY)
+	main._on_speed_selected(0)
 	main.playing = true
 	var started: int = Time.get_ticks_msec()
 	var last_display: float = -1.0

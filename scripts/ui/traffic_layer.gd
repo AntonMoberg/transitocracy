@@ -32,7 +32,7 @@ const PeopleLayer = preload("res://scripts/ui/people_layer.gd")
 const BikeLayer = preload("res://scripts/ui/bike_layer.gd")
 const ParkedCarsSpots = preload("res://scripts/ui/parked_car_spots.gd")
 
-const PACE := 2.0 # seconds on the streets (cars, lights, stops) in one of the player's
+const PACE := 2.0 # seconds on the streets (cars, lights, stops) in one of the player's seconds at 1×; the City view multiplies `pace` by the game speed's
 const STEP_SECONDS := 0.1 # at most, of the streets' time
 const MAX_CARS := 2000
 const SHOW_WITHIN_M := 3000.0 # camera distance; cars are specks beyond

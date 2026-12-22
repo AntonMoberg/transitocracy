@@ -1849,6 +1849,8 @@ func _sync_cars(delta: float) -> void:
 	if parked_node != null:
 		parked_node.view_camera = camera
 		parked_node.traffic_on = cars_node.parking != null and cars_node.fresh
+	# The streets run faster at the faster game speeds.
+	cars_node.pace = cars_node.PACE * (host.street_pace() if host.has_method("street_pace") else 1.0)
 	cars_node.advance(delta if host.playing else 0.0)
 
 

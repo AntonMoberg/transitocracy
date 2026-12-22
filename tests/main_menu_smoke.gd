@@ -1,5 +1,5 @@
 extends SceneTree
-## Startup opens the main menu; the in-game HUD carries only pause and three speeds.
+## Startup opens the main menu; the in-game HUD carries only pause and four speeds.
 ## Run with a graphical renderer to save screenshots.
 
 const UiFixture = preload("res://tests/ui_fixture.gd")
@@ -25,8 +25,13 @@ func _run() -> void:
 	_check(main.region != null and main.region.generation_seed == 1729, "Create state uses the chosen seed")
 	_check(main.speed_controls.is_visible_in_tree() and not main.mode_selector.is_visible_in_tree(), "the HUD shows speeds, not simulation modes")
 	_check(not main.seed_input.is_visible_in_tree(), "world setup stays out of the HUD")
+	_check(main.speed_controls.speed_buttons.size() == 4, "four speeds: 1×, 5×, 10×, 20×")
+	main._set_speed(0)
+	_check(is_equal_approx(main.speed_multiplier * 3600.0, 60.0), "the normal speed runs a game minute a second (%.0f s)" % (main.speed_multiplier * 3600.0))
+	main._set_speed(3)
+	_check(is_equal_approx(main.speed_multiplier * 3600.0, 1200.0) and is_equal_approx(main.street_pace(), 20.0), "the fastest runs twenty minutes a second, its streets twenty times as fast")
 	main._set_speed(2)
-	_check(main.speed_level == 2 and main.simulation_mode == main.SPEED_PRESETS[2][0], "very fast speed picks its simulation mode")
+	_check(main.speed_level == 2 and main.simulation_mode == main.SPEED_PRESETS[2][0], "a speed picks its simulation mode")
 	main._on_jurisdiction_selected(main.region.city_jurisdiction_ids[0])
 	_check(main.speed_level == 2 and not main.speed_controls.speed_buttons[2].disabled, "every speed stays available in a city")
 	main._dismiss_hud()
