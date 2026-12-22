@@ -47,6 +47,8 @@ func _run() -> void:
 	main._set_speed(speed)
 	var started: int = Time.get_ticks_msec()
 	var next_print := 0.0
+	var last_out := 0
+	var last_in := 0
 	while Time.get_ticks_msec() - started < seconds * 1000.0:
 		await process_frame
 		var elapsed: float = (Time.get_ticks_msec() - started) / 1000.0
@@ -58,7 +60,11 @@ func _run() -> void:
 			continue
 		var expected: float = cars.expected_total()
 		var halted: int = cars.core.StandingInQueues()
-		var slow := 0
 		var hour: float = fposmod(main.calendar_clock.unix_seconds / 3600.0, 24.0)
-		print("t %5.0f s  game %05.2f h  cars %4d  expected %6.1f  standing in queues %4d  slow %4d  pace %.0f" % [elapsed, hour, cars.count, expected, halted, slow, cars.pace])
+		var ends: Dictionary = cars.trip_ends
+		var pulled: int = ends["out"][0] + ends["out"][1] + ends["out"][2]
+		var parked: int = ends["in"][0] + ends["in"][1] + ends["in"][2]
+		print("t %5.0f s  game %05.2f h  cars %4d  expected %6.1f  standing in queues %4d  pace %.0f  out/s %5.1f  in/s %5.1f" % [elapsed, hour, cars.count, expected, halted, cars.pace, (pulled - last_out) / 5.0, (parked - last_in) / 5.0])
+		last_out = pulled
+		last_in = parked
 	quit(0)
