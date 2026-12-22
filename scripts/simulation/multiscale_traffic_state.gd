@@ -44,6 +44,10 @@ var local_clock: int = 0
 ## revenue is kept in revenue_sink (area id -> [sales, fees]) for the game to
 ## credit, so the worker never writes the region's areas.
 var threaded: bool = false
+## An hour's edge in pieces (MultiScaleTraffic.prepare_step): the last hour's
+## summary and the new hour's link demand, part done.
+var finish_job: Dictionary = {}
+var build_job: Dictionary = {}
 var revenue_sink: Dictionary = {}
 
 

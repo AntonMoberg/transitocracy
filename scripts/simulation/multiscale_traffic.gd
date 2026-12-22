@@ -202,6 +202,7 @@ static func fork_for_week(state):
 
 static func invalidate(state) -> void:
 	state.cached_hour = -1
+	state.build_job = {}
 	state.paths_by_mode.clear()
 
 
@@ -213,6 +214,7 @@ static func set_focus(state, city_id: int) -> void:
 	state.layers = {}
 	state.layer_demand = {}
 	state.cached_hour = -1
+	state.build_job = {}
 
 
 static func layers_for(region, state) -> Dictionary:
@@ -225,6 +227,7 @@ static func layers_for(region, state) -> Dictionary:
 ## A new time step keeps every queue where it is; only the cached hour is rebuilt.
 static func change_mode(_region, _flow_profile, state, _old_step: int, new_step: int) -> void:
 	state.cached_hour = -1
+	state.build_job = {}
 	state.cached_mode = -1
 	state.estimated = new_step >= HOUR
 ## defer_finish leaves an hour's summary to finish_pending_hour (except at the
@@ -248,7 +251,7 @@ static func advance(region, flow_profile, state, target_seconds: int, mode: int,
 		state.unix_seconds = step_end
 		state.next_bin = mini(96, (state.unix_seconds - state.day_key * SECONDS_PER_DAY) / 900 + 1)
 		state.profile.recorded_bin = state.next_bin
-		if state.unix_seconds == hour_end and defer_finish and hour_end < day_end:
+		if state.unix_seconds == hour_end and defer_finish:
 			state.pending_finish_hour = hour
 		elif state.unix_seconds == hour_end:
 			_finish_hour(region, state, hour)
@@ -260,11 +263,14 @@ static func advance(region, flow_profile, state, target_seconds: int, mode: int,
 ## new hour's link demand, then the local streets' new hour (within a budget).
 ## True if it did something.
 static func prepare_step(region, flow_profile, state, mode: int, budget_usec: int = 3000) -> bool:
-	if _finish_pending_hour(region, state):
+	var deadline: int = Time.get_ticks_usec() + budget_usec
+	if state.pending_finish_hour >= 0:
+		if _step_finish(region, state, state.pending_finish_hour, deadline):
+			state.pending_finish_hour = -1
 		return true
 	var hour: int = (state.unix_seconds % SECONDS_PER_DAY) / 3600
 	if state.cached_hour != hour or state.cached_mode != mode:
-		_build_hour(region, flow_profile, state, mode, hour)
+		_step_build(region, flow_profile, state, mode, hour, deadline)
 		return true
 	return LocalStreetTraffic.prepare_hour(region, flow_profile, state, budget_usec)
 
@@ -378,6 +384,62 @@ static func credit_revenue(region, state) -> void:
 
 
 static func _finish_hour(region, state, hour: int) -> void:
+	_step_finish(region, state, hour, 1 << 62)
+
+
+## The hour's summary in pieces until `deadline` (µs ticks): its link times,
+## then the congestion factor between groups, a row at a time, then the pair
+## times, a row at a time. True once done (the job is kept in the state).
+static func _step_finish(region, state, hour: int, deadline: int) -> bool:
+	var job: Dictionary = state.finish_job
+	if job.is_empty() or int(job.hour) != hour:
+		job = _begin_finish(region, state, hour)
+		state.finish_job = job
+	var layers: Dictionary = job.layers
+	var group_count: int = layers.gateways.size()
+	var representatives: PackedInt32Array = layers.gateways
+	var paths: Array = state.paths_by_mode.get(0, [])
+	var time_sum: PackedVector2Array = job.time_sum
+	var factors: Array = job.factors
+	while factors.size() < group_count:
+		var source_group: int = factors.size()
+		var factor_row := PackedFloat32Array()
+		factor_row.resize(group_count)
+		for target_group in range(group_count):
+			if source_group == target_group and job.internal_length[source_group] > 0.0:
+				factor_row[target_group] = clampf(job.internal_ratio[source_group] / job.internal_length[source_group], 1.0, 4.0)
+				continue
+			var source_id: int = representatives[source_group]
+			var target_id: int = representatives[target_group]
+			var free_minutes: float = state.free_pair_times[source_id][target_id]
+			# The free time plus what queues and busy junctions add on the way.
+			var actual_minutes: float = free_minutes
+			if not paths.is_empty():
+				for edge in paths[source_id][target_id]:
+					actual_minutes += time_sum[edge.x][edge.y] - state.free_link_costs[edge.x][edge.y]
+			factor_row[target_group] = clampf(actual_minutes / maxf(0.01, free_minutes), 1.0, 4.0)
+		factors.append(factor_row)
+		if Time.get_ticks_usec() > deadline:
+			return false
+	var pair_times: Array = job.pair_times
+	var count: int = region.neighborhoods.size()
+	while pair_times.size() < count:
+		var origin: int = pair_times.size()
+		var origin_factors: PackedFloat32Array = factors[layers.group_of[origin]]
+		var free_row: PackedFloat32Array = state.free_pair_times[origin]
+		var adjusted := PackedFloat32Array()
+		adjusted.resize(count)
+		for destination in range(count):
+			adjusted[destination] = free_row[destination] * origin_factors[layers.group_of[destination]]
+		pair_times.append(adjusted)
+		if pair_times.size() % 16 == 0 and Time.get_ticks_usec() > deadline:
+			return false
+	state.profile.hourly_pair_times[hour] = pair_times
+	state.finish_job = {}
+	return true
+
+
+static func _begin_finish(region, state, hour: int) -> Dictionary:
 	var time_sum := PackedVector2Array()
 	time_sum.resize(state.queues.size())
 	for quarter in range(4):
@@ -387,8 +449,6 @@ static func _finish_hour(region, state, hour: int) -> void:
 	state.profile.hourly_link_times[hour] = time_sum
 	var layers: Dictionary = layers_for(region, state)
 	var group_count: int = layers.gateways.size()
-	var representatives: PackedInt32Array = layers.gateways
-	var paths: Array = state.paths_by_mode.get(0, [])
 	var internal_ratio := PackedFloat32Array()
 	var internal_length := PackedFloat32Array()
 	internal_ratio.resize(group_count)
@@ -401,34 +461,7 @@ static func _finish_hour(region, state, hour: int) -> void:
 		var free_minutes: float = 0.5 * (state.free_link_costs[index].x + state.free_link_costs[index].y)
 		internal_ratio[group] += link.length_km * 0.5 * (time_sum[index].x + time_sum[index].y) / maxf(0.01, free_minutes)
 		internal_length[group] += link.length_km
-	var factors: Array[PackedFloat32Array] = []
-	for source_group in range(group_count):
-		var factor_row := PackedFloat32Array()
-		factor_row.resize(group_count)
-		for target_group in range(group_count):
-			if source_group == target_group and internal_length[source_group] > 0.0:
-				factor_row[target_group] = clampf(internal_ratio[source_group] / internal_length[source_group], 1.0, 4.0)
-				continue
-			var source_id: int = representatives[source_group]
-			var target_id: int = representatives[target_group]
-			var free_minutes: float = state.free_pair_times[source_id][target_id]
-			# The free time plus what queues and busy junctions add on the way.
-			var actual_minutes: float = free_minutes
-			if not paths.is_empty():
-				for edge in paths[source_id][target_id]:
-					actual_minutes += time_sum[edge.x][edge.y] - state.free_link_costs[edge.x][edge.y]
-			factor_row[target_group] = clampf(actual_minutes / maxf(0.01, free_minutes), 1.0, 4.0)
-		factors.append(factor_row)
-	var pair_times: Array = []
-	for origin in range(region.neighborhoods.size()):
-		var origin_group: int = layers.group_of[origin]
-		var adjusted := PackedFloat32Array()
-		adjusted.resize(region.neighborhoods.size())
-		for destination in range(region.neighborhoods.size()):
-			var destination_group: int = layers.group_of[destination]
-			adjusted[destination] = state.free_pair_times[origin][destination] * factors[origin_group][destination_group]
-		pair_times.append(adjusted)
-	state.profile.hourly_pair_times[hour] = pair_times
+	return {"hour": hour, "layers": layers, "time_sum": time_sum, "internal_ratio": internal_ratio, "internal_length": internal_length, "factors": [], "pair_times": []}
 
 
 ## Rebuild today's car demand after transit lines change, keeping queues and time.
@@ -490,6 +523,7 @@ static func step_demand_refresh(job: Dictionary, state, hours: int) -> bool:
 		state.hourly_fiscal_base.append(result["fiscal"])
 	state.layer_demand = {}
 	state.cached_hour = -1
+	state.build_job = {}
 	return true
 
 
@@ -538,14 +572,55 @@ static func _build_hour_demand(region, flow_profile, hour: int, service) -> Dict
 
 
 static func _build_hour(region, flow_profile, state, mode: int, hour: int) -> void:
+	_step_build(region, flow_profile, state, mode, hour, 1 << 62)
+
+
+## The hour's link demand in pieces until `deadline` (µs ticks): its revenue
+## and routes, then each origin group's routes loaded, a row at a time, then
+## the groups' own streets. True once done and the hour is cached.
+static func _step_build(region, flow_profile, state, mode: int, hour: int, deadline: int) -> bool:
+	var job: Dictionary = state.build_job
+	if job.is_empty() or int(job.hour) != hour or int(job.mode) != mode:
+		job = _begin_build(region, state, mode, hour)
+		state.build_job = job
+	var grouped: Array = job.grouped
+	var group_count: int = grouped.size()
+	var representatives: PackedInt32Array = job.layers.gateways
+	var routes: Array = job.routes
+	var volume: PackedVector2Array = job.volume
+	while int(job.row) < group_count:
+		var origin_group: int = job.row
+		var origin_routes: Array = routes[representatives[origin_group]]
+		var row: Array = grouped[origin_group]
+		for destination_group in range(group_count):
+			var cars: float = row[destination_group]
+			if origin_group == destination_group or cars < 0.00001:
+				continue
+			for edge in origin_routes[representatives[destination_group]]:
+				var value: Vector2 = volume[edge.x]
+				if edge.y == 0:
+					value.x += cars
+				else:
+					value.y += cars
+				volume[edge.x] = value
+		job.row = origin_group + 1
+		if Time.get_ticks_usec() > deadline:
+			job.volume = volume
+			return false
+	_add_internal_group_load(region, job.layers, grouped, volume)
+	state.cached_revenue = job.revenue
+	state.cached_links = volume
+	state.profile.hourly_volumes[hour] = volume.duplicate()
 	state.cached_hour = hour
 	state.cached_mode = mode
+	state.build_job = {}
+	return true
+
+
+static func _begin_build(region, state, mode: int, hour: int) -> Dictionary:
 	var layers: Dictionary = layers_for(region, state)
 	if not state.layer_demand.has(hour):
 		state.layer_demand[hour] = SimLayers.aggregate(layers, state.hourly_demand[hour])
-	var grouped: Array = state.layer_demand[hour]
-	var group_count: int = grouped.size()
-	var representatives: PackedInt32Array = layers.gateways
 	var fiscal_base: Dictionary = state.hourly_fiscal_base[hour]
 	var fiscal: Dictionary = {}
 	for area_id in fiscal_base["shopping"]:
@@ -554,7 +629,6 @@ static func _build_hour(region, flow_profile, state, mode: int, hour: int) -> vo
 		_credit(fiscal, area_id, "fee", float(fiscal_base["city_parking"][area_id]) * region.jurisdictions[area_id].parking_fee)
 	for area_id in fiscal_base["neighborhood_parking"]:
 		_credit(fiscal, area_id, "fee", float(fiscal_base["neighborhood_parking"][area_id]) * region.jurisdictions[area_id].parking_fee)
-	state.cached_revenue = fiscal
 	var volume := PackedVector2Array()
 	volume.resize(region.road_links.size())
 	var routes: Array = state.paths_by_mode.get(0, [])
@@ -566,21 +640,7 @@ static func _build_hour(region, flow_profile, state, mode: int, hour: int) -> vo
 			costs[index] += Vector2(link.toll_forward, link.toll_reverse) * 0.3 + state.queues[index] * (60.0 / maxf(1.0, capacity))
 		routes = RoadGraph.route_pairs(region, costs, [], true)["paths"]
 		state.paths_by_mode[0] = routes
-	for origin_group in range(group_count):
-		for destination_group in range(group_count):
-			var cars: float = grouped[origin_group][destination_group]
-			if origin_group == destination_group or cars < 0.00001:
-				continue
-			for edge in routes[representatives[origin_group]][representatives[destination_group]]:
-				var value: Vector2 = volume[edge.x]
-				if edge.y == 0:
-					value.x += cars
-				else:
-					value.y += cars
-				volume[edge.x] = value
-	_add_internal_group_load(region, layers, grouped, volume)
-	state.cached_links = volume
-	state.profile.hourly_volumes[hour] = volume.duplicate()
+	return {"hour": hour, "mode": mode, "layers": layers, "grouped": state.layer_demand[hour], "revenue": fiscal, "routes": routes, "volume": volume, "row": 0}
 
 
 static func _add_internal_group_load(region, layers: Dictionary, grouped: Array, volume: PackedVector2Array) -> void:

@@ -32,6 +32,11 @@ var started_seconds := 0
 var advanced := 0
 var run_usec := 0
 var wait_usec := 0
+## The longest single piece of work so far (µs) and what it was.
+var longest_usec := 0
+var longest_kind := ""
+var measure := false # keep every piece's time in `pieces` (benchmarks)
+var pieces: Dictionary = {} # kind -> durations (µs)
 
 var _region
 var _flow
@@ -67,15 +72,35 @@ func _run() -> void:
 	var begun: int = Time.get_ticks_usec()
 	var deadline: int = begun + BUDGET_USEC
 	while true:
+		var piece: int = Time.get_ticks_usec()
+		var kind: String = "finish" if state.pending_finish_hour >= 0 else ("build" if state.cached_hour != (state.unix_seconds % 86400) / 3600 or state.cached_mode != _mode else "local")
+		# At midnight only the day's last hour is finished: the next day's state
+		# takes over from there.
+		if state.unix_seconds >= (state.day_key + 1) * 86400 and state.pending_finish_hour < 0:
+			break
 		if MultiScaleTraffic.prepare_step(_region, _flow, state, _mode, 2000):
+			_note(piece, kind)
 			if Time.get_ticks_usec() > deadline:
 				break
 			continue
 		if state.unix_seconds >= _target or Time.get_ticks_usec() > deadline:
 			break
 		# To the next whole quantum (game time is aligned to days).
+		piece = Time.get_ticks_usec()
 		MultiScaleTraffic.advance(_region, _flow, state, mini(_target, (state.unix_seconds / _quantum + 1) * _quantum), _mode, _defer)
+		_note(piece, "advance")
 	run_usec = Time.get_ticks_usec() - begun
+
+
+func _note(from: int, kind: String) -> void:
+	var took: int = Time.get_ticks_usec() - from
+	if measure:
+		if not pieces.has(kind):
+			pieces[kind] = PackedInt32Array()
+		pieces[kind].append(took)
+	if took > longest_usec:
+		longest_usec = took
+		longest_kind = kind
 
 
 ## Waits for the run, if one is going. True if one finished. The caller
@@ -120,5 +145,7 @@ func publish(traffic) -> bool:
 	else:
 		view.profile = null
 	view.threaded = false
+	view.finish_job = {}
+	view.build_job = {}
 	view.revenue_sink = {}
 	return replaced

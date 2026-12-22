@@ -310,6 +310,7 @@ var last_sim_wait_us: int = 0 # how long the frame waited for it
 var sim_runner = SimRunner.new()
 var sim_plan: Array = []
 var sim_publish_frames := 0
+var last_publish_us := 0
 var last_sync_us: int = 0
 var last_handoff_breakdown: Dictionary = {}
 var pending_inspector_refresh: bool = false
@@ -400,10 +401,10 @@ func _process(delta: float) -> void:
 	speed_multiplier = target_rate / 3600.0
 	simulation_credit = minf(simulation_credit + delta * effective_rate, maxf(float(maxi(1, _whole_step_seconds())), effective_rate * 0.25))
 	var day_end: int = (traffic_state.day_key + 1) * 86400
-	if traffic_state.unix_seconds >= day_end:
+	if traffic_state.unix_seconds >= day_end and traffic_state.pending_finish_hour < 0:
 		_queue_next_day(traffic_state.day_key)
 	else:
-		_plan_sim(day_end)
+		_plan_sim(day_end) # (at midnight, the day's last hour is finished first)
 	calendar_clock.fractional_second = 0.0
 	_show_credit()
 	real_rate_seconds += delta
@@ -479,9 +480,11 @@ func _finish_sim() -> void:
 
 
 func _publish_view() -> void:
+	var publish_started: int = Time.get_ticks_usec()
 	sim_publish_frames = 0
 	if sim_runner.publish(traffic_state) and map_view != null and map_view.live_traffic_state == sim_runner.view:
 		map_view.live_state_replaced()
+	last_publish_us = Time.get_ticks_usec() - publish_started
 
 
 ## What other nodes read of the simulation (they may run alongside it).
@@ -1839,7 +1842,7 @@ func _effective_day_rate(target_rate: float) -> float:
 
 
 func _queue_next_day(current_day_key: int) -> void:
-	if traffic_state == null or traffic_state.unix_seconds < (current_day_key + 1) * 86400:
+	if traffic_state == null or traffic_state.unix_seconds < (current_day_key + 1) * 86400 or traffic_state.pending_finish_hour >= 0:
 		return
 	if simulation_mode == MultiScaleTraffic.DAY:
 		_ensure_week_worker()

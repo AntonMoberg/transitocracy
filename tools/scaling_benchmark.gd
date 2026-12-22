@@ -270,6 +270,10 @@ func _frames(path: String) -> Dictionary:
 		var started := Time.get_ticks_msec()
 		var game_from: int = main.traffic_state.unix_seconds
 		var sim: Array = []
+		var publish: Array = []
+		main.sim_runner.longest_usec = 0
+		main.sim_runner.pieces = {}
+		main.sim_runner.measure = true
 		while Time.get_ticks_msec() - started < 6000:
 			await process_frame
 			var now := Time.get_ticks_usec()
@@ -277,6 +281,7 @@ func _frames(path: String) -> Dictionary:
 			cars.append(view.cars_node.last_step_usec / 1000.0)
 			counted = maxi(counted, view.cars_node.count)
 			sim.append(main.last_sim_wait_us / 1000.0)
+			publish.append(main.last_publish_us / 1000.0)
 			last = now
 		times.sort()
 		cars.sort()
@@ -290,6 +295,16 @@ func _frames(path: String) -> Dictionary:
 		result[name + " sim wait"] = sim[sim.size() / 2]
 		result[name + " sim wait p95"] = sim[sim.size() * 19 / 20]
 		result[name + " sim wait max"] = sim[-1]
+		publish.sort()
+		result[name + " publish"] = publish[publish.size() / 2]
+		for kind in main.sim_runner.pieces:
+			var d: Array = Array(main.sim_runner.pieces[kind])
+			d.sort()
+			var over := 0
+			for v in d:
+				if v > 5000: over += 1
+			print("PIECE %s %s n %d p50 %.1f p95 %.1f max %.1f over5ms %d" % [name, kind, d.size(), d[d.size()/2]/1000.0, d[d.size()*19/20]/1000.0, d[-1]/1000.0, over])
+		result[name + " longest piece"] = "%.1f %s" % [main.sim_runner.longest_usec / 1000.0, main.sim_runner.longest_kind]
 		# Game seconds a real second, against the speed's (1200 at 20×, 6000 at 100×).
 		result[name + " rate"] = float(main.traffic_state.unix_seconds - game_from) / ((Time.get_ticks_msec() - started) / 1000.0)
 	main.queue_free()
