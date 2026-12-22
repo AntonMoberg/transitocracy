@@ -20,7 +20,7 @@ func _run() -> void:
 	main.playing = false
 	main._on_mode_selected(MultiScaleTraffic.MINUTE)
 	main.playing = true
-	main._process(1.0) # a whole minute step at 1×
+	_play_a_minute(main) # a whole minute step at 1×
 	main.playing = false
 	var link = main.region.road_links[0]
 	var live: Vector4 = main.map_view._road_sample(0, link)
@@ -33,7 +33,7 @@ func _run() -> void:
 		return
 	main._on_mode_selected(MultiScaleTraffic.MINUTE)
 	main.playing = true
-	main._process(1.0)
+	_play_a_minute(main)
 	main.playing = false
 	live = main.map_view._road_sample(0, link)
 	if main.map_view.road_traffic_mode != RegionMap.ROAD_LIVE or Vector2(live.x, live.y).distance_to(main.traffic_state.last_served[0]) > 0.001:
@@ -41,8 +41,7 @@ func _run() -> void:
 		return
 	main._on_mode_selected(MultiScaleTraffic.HOUR)
 	main.playing = true
-	for step in range(4):
-		main._process(0.25)
+	_play(main, 3600, 0.25) # an hour at the hour step
 	main.playing = false
 	var completed_hour: int = (main.traffic_state.unix_seconds % 86400) / 3600 - 1
 	main.inspected_hour = completed_hour
@@ -119,7 +118,7 @@ func _run() -> void:
 		_fail("Minute mode lost the last valid road colors during the switch")
 		return
 	main.playing = true
-	main._process(0.5)
+	_play(main, 30, 0.5)
 	main.playing = false
 	if not main.traffic_state.has_live_sample:
 		_fail("Minute mode did not replace the daily estimate with live traffic")
@@ -134,8 +133,7 @@ func _run() -> void:
 	main.playing = false
 	main._on_mode_selected(MultiScaleTraffic.HOUR)
 	main.playing = true
-	for step in range(4):
-		main._process(0.25)
+	_play(main, 3600, 0.25) # an hour at the hour step
 	main.playing = false
 	var last_hour: int = (main.traffic_state.unix_seconds % 86400) / 3600 - 1
 	var sample: Vector4 = main.map_view._road_sample(0, main.region.road_links[0])
@@ -153,3 +151,19 @@ func _run() -> void:
 func _fail(message: String) -> void:
 	push_error(message)
 	quit(1)
+
+
+## Frames of a second until the clock moves: the first may only prepare the
+## new hour (a piece a frame).
+func _play_a_minute(main) -> void:
+	_play(main, 1, 1.0)
+
+
+## Frames of `delta` until the clock has moved `seconds` (frames at an hour's
+## edge may only prepare it).
+func _play(main, seconds: int, delta: float) -> void:
+	var started: int = main.traffic_state.unix_seconds
+	for frame in range(40):
+		main._process(delta)
+		if main.traffic_state.unix_seconds - started >= seconds:
+			return

@@ -389,6 +389,11 @@ func _process(delta: float) -> void:
 		if traffic_state.unix_seconds >= day_end:
 			_queue_next_day(traffic_state.day_key)
 			break
+		# An hour's edge: the last hour's summary, the new hour's link loads and
+		# its streets are done a piece a frame, each in a frame of its own,
+		# rather than all in the step that crosses it.
+		if MultiScaleTraffic.prepare_step(region, flow_profile, traffic_state, simulation_mode, 2000):
+			break
 		var quantum: int = 60 if simulation_mode == MultiScaleTraffic.MINUTE else 3600
 		var whole_step: int = _whole_step_seconds()
 		if whole_step > 0:
@@ -1790,14 +1795,19 @@ func _queue_next_day(current_day_key: int) -> void:
 		return
 	if pending_day_thread != null:
 		_discard_pending_day()
-	var snapshot = RegionSnapshot.copy_region(region)
+	if _region_snapshot_busy():
+		return
+	# The worker copies the region itself: the game holds its edits until the
+	# copy is made (the simulation waits at midnight for the day anyway).
+	var copied = MultiScaleWeekBuffer.new()
 	var worker := Thread.new()
 	var traffic_snapshot = MultiScaleTraffic.fork_for_day(traffic_state)
-	var task := Callable(MultiScaleDayCalculator, "advance_day").bind(snapshot, target_day_key, flow_profile, traffic_snapshot)
+	var task := Callable(MultiScaleDayCalculator, "advance_day_from_live").bind(region, target_day_key, flow_profile, traffic_snapshot, copied)
 	if worker.start(task, Thread.PRIORITY_LOW) != OK:
 		day_worker_retry_at_msec = Time.get_ticks_msec() + 1000
 		push_warning("Could not start next-day worker; simulation will retry.")
 		return
+	active_snapshot_buffers.append(copied)
 	pending_day_thread = worker
 	pending_day_key = target_day_key
 	pending_day_source_mode = simulation_mode
