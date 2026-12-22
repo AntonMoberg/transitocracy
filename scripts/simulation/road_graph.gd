@@ -2,6 +2,7 @@ extends RefCounted
 
 const RoadLinkData = preload("res://scripts/simulation/road_link_data.gd")
 const CrossSection = preload("res://scripts/simulation/street_cross_section.gd")
+const Routing = preload("res://scripts/cs/sim/Routing.cs")
 const LOCAL_ACCESS_MINUTES = 5.0
 const UNREACHABLE_MINUTES = 1000000.0
 const FREE_SPEEDS_KMH = {RoadLinkData.HIGHWAY: 90.0, RoadLinkData.ARTERIAL: 50.0, RoadLinkData.COLLECTOR: 50.0, RoadLinkData.LOCAL: 20.0}
@@ -178,79 +179,41 @@ static func _nodes_connected_to(region, roots: Array[int]) -> PackedByteArray:
 	return visited
 
 
-static func route_pairs(region, costs: PackedVector2Array, adjacent_links = [], include_paths: bool = true, parallel_sources: bool = true) -> Dictionary:
-	var count: int = region.neighborhoods.size()
-	var view: Dictionary = _view_or_build(region, adjacent_links)
-	var forest: bool = is_forest(region)
+## Times between every pair of neighbourhoods by `costs` (minutes per link and
+## direction), with their own access minutes, and with include_paths the
+## routes (a RouteTable: link << 1 | direction per step). The search runs in
+## C# (Routing.Pairs). `adjacent_links`: a routing_net to reuse, else built.
+static func route_pairs(region, costs: PackedVector2Array, adjacent_links = [], include_paths: bool = true, _parallel_sources: bool = true) -> Dictionary:
+	var net: Dictionary = adjacent_links if typeof(adjacent_links) == TYPE_DICTIONARY and adjacent_links.has("access_start") else routing_net(region)
+	var access := PackedFloat32Array()
+	access.resize(region.neighborhoods.size())
+	for index in range(access.size()):
+		access[index] = region.neighborhoods[index].access_minutes
+	var result: Dictionary = Routing.new().Pairs(net, costs, access, include_paths)
 	var times: Array[PackedFloat32Array] = []
-	var paths: Array = []
-	var results: Array = []
-	results.resize(count)
-	if parallel_sources and count >= 32 and OS.get_processor_count() > 1:
-		var workers: int = mini(8, OS.get_processor_count())
-		var task_id: int = WorkerThreadPool.add_group_task(
-			func(origin_id: int) -> void:
-				results[origin_id] = _route_origin(region, costs, view, forest, origin_id, count, include_paths),
-			count, workers, false, "Road routes")
-		WorkerThreadPool.wait_for_group_task_completion(task_id)
-	else:
-		for origin_id in range(count):
-			results[origin_id] = _route_origin(region, costs, view, forest, origin_id, count, include_paths)
-	for result in results:
-		times.append(result["times"])
-		if include_paths:
-			paths.append(result["paths"])
-	return {"times": times, "paths": paths}
+	times.assign(result["times"])
+	return {"times": times, "paths": result["routes"]}
 
 
-## Trips between two neighborhoods start and end at junctions spread over them
-## (_trip_node), not at the two nearest each other: those would leave out most of
-## the drive, and all of it between neighbors sharing a junction.
-static func _route_origin(region, costs: PackedVector2Array, view: Dictionary, forest: bool, origin_id: int, count: int, include_paths: bool) -> Dictionary:
-	var trees: Dictionary = {} # by source node; -1 starts from every access node
-	var row := PackedFloat32Array()
-	row.resize(count)
-	var path_row: Array = []
-	for destination_id in range(count):
-		var source_node: int = _trip_node(region, origin_id, destination_id)
-		if not trees.has(source_node):
-			trees[source_node] = _shortest_tree(region, costs, view, source_node, include_paths, false, forest)
-		var tree: Dictionary = trees[source_node]
-		var destination_node: int = source_node if origin_id == destination_id else _trip_node(region, destination_id, origin_id)
-		if tree["distances"][destination_node] >= UNREACHABLE_MINUTES:
-			# Those two are not connected; any pair that is will do.
-			if not trees.has(-1):
-				trees[-1] = _shortest_tree(region, costs, view, region.neighborhood_gateway_node_ids[origin_id], include_paths, false, forest, _access_nodes(region, origin_id))
-			tree = trees[-1]
-			destination_node = _destination_node(region, destination_id, tree["distances"])
-		var distances: PackedFloat32Array = tree["distances"]
-		var previous_node: PackedInt32Array = tree["previous_node"]
-		var previous_link: PackedInt32Array = tree["previous_link"]
-		var local_minutes: float = region.neighborhoods[origin_id].access_minutes + region.neighborhoods[destination_id].access_minutes if region.neighborhoods[origin_id].street_layout != null else LOCAL_ACCESS_MINUTES
-		row[destination_id] = local_minutes + distances[destination_node] if distances[destination_node] < UNREACHABLE_MINUTES else UNREACHABLE_MINUTES
-		if include_paths:
-			var path: Array[Vector2i] = []
-			var cursor: int = destination_node
-			while previous_link[cursor] >= 0:
-				var edge_index: int = previous_link[cursor]
-				var prior: int = previous_node[cursor]
-				path.append(_parent_edge(view, edge_index, prior))
-				cursor = prior
-			path.reverse()
-			path_row.append(path)
-	return {"times": row, "paths": path_row}
-
-
-const TRIP_NODES = 4
-
-
-## The junction a neighborhood's trips to or from another one use: one of up to
-## TRIP_NODES spread over its access nodes, the same in both directions.
-static func _trip_node(region, neighborhood_id: int, other_id: int) -> int:
-	var ids: Array = region.neighborhoods[neighborhood_id].access_node_ids
-	if ids.is_empty():
-		return region.neighborhood_gateway_node_ids[neighborhood_id]
-	return ids[(other_id % TRIP_NODES) * ids.size() / TRIP_NODES]
+## The road view Routing.Pairs searches: edge_view, the node count, and each
+## neighbourhood's access junctions, gateway and whether it has streets.
+static func routing_net(region) -> Dictionary:
+	var net: Dictionary = edge_view(region)
+	net.erase("neighbors")
+	net["node_count"] = region.road_nodes.size()
+	var access_start := PackedInt32Array([0])
+	var access := PackedInt32Array()
+	var has_layout := PackedByteArray()
+	for neighborhood in region.neighborhoods:
+		for node_id in neighborhood.access_node_ids:
+			access.append(node_id)
+		access_start.append(access.size())
+		has_layout.append(1 if neighborhood.street_layout != null else 0)
+	net["access_start"] = access_start
+	net["access"] = access
+	net["gateways"] = PackedInt32Array(region.neighborhood_gateway_node_ids)
+	net["has_layout"] = has_layout
+	return net
 
 
 static func _access_nodes(region, neighborhood_id: int) -> PackedInt32Array:

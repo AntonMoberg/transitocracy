@@ -1,5 +1,7 @@
 extends RefCounted
 
+const Routing = preload("res://scripts/cs/sim/Routing.cs")
+
 const RoadGraph = preload("res://scripts/simulation/road_graph.gd")
 const RoadTrafficProfile = preload("res://scripts/simulation/road_traffic_profile.gd")
 const TripFlowCalculator = preload("res://scripts/simulation/trip_flow_calculator.gd")
@@ -39,6 +41,7 @@ static func assign_day(region, flow_profile, hours_to_assign: int = 24, warm_sta
 		profile.link_ids.append(link.id)
 	var free_costs: PackedVector2Array = RoadGraph.free_flow_costs(region)
 	var neighbors: Dictionary = RoadGraph.adjacency(region)
+	var net: Dictionary = RoadGraph.routing_net(region)
 	var count: int = region.neighborhoods.size()
 	# A forest has one path per pair, so congestion cannot change route choice.
 	var forest: bool = RoadGraph.is_forest(region)
@@ -75,16 +78,9 @@ static func assign_day(region, flow_profile, hours_to_assign: int = 24, warm_sta
 	profile.end_queues = loading["end_queues"]
 	var pair_results: Array = []
 	pair_results.resize(hours_to_assign)
-	if parallel_hours and hours_to_assign >= 4 and count >= 32 and OS.get_processor_count() > 1:
-		var workers := mini(8, mini(OS.get_processor_count(), hours_to_assign))
-		var task_id := WorkerThreadPool.add_group_task(
-			func(hour: int) -> void:
-				pair_results[hour] = RoadGraph.route_pairs(region, profile.hourly_link_times[hour], neighbors, false)["times"],
-			hours_to_assign, workers, false, "Hourly queued travel times")
-		WorkerThreadPool.wait_for_group_task_completion(task_id)
-	else:
-		for hour in range(hours_to_assign):
-			pair_results[hour] = RoadGraph.route_pairs(region, profile.hourly_link_times[hour], neighbors, false)["times"]
+	# (each search runs its origins in parallel itself)
+	for hour in range(hours_to_assign):
+		pair_results[hour] = RoadGraph.route_pairs(region, profile.hourly_link_times[hour], net, false)["times"]
 	for hour in range(hours_to_assign):
 		profile.hourly_pair_times.append(pair_results[hour])
 	return profile
@@ -220,24 +216,9 @@ static func _queue_link_minutes(free_minutes: float, previous_queue: float, rema
 
 
 static func generalized_travel_times(region, flow_profile, traffic_profile) -> Array[PackedFloat32Array]:
-	var count: int = region.neighborhoods.size()
 	var free_times: Array = RoadGraph.route_pairs(region, RoadGraph.free_flow_costs(region), [], false)["times"]
 	var result: Array[PackedFloat32Array] = []
-	for origin_id in range(count):
-		var row := PackedFloat32Array()
-		row.resize(count)
-		for destination_id in range(count):
-			if origin_id == destination_id:
-				row[destination_id] = RoadGraph.LOCAL_ACCESS_MINUTES
-				continue
-			var weighted_minutes := 0.0
-			var total_trips := 0.0
-			for hour in range(24):
-				var trips: float = flow_profile.hourly_od[hour][origin_id][destination_id]
-				weighted_minutes += trips * traffic_profile.hourly_pair_times[hour][origin_id][destination_id]
-				total_trips += trips
-			row[destination_id] = weighted_minutes / total_trips if total_trips > 0.01 else free_times[origin_id][destination_id]
-		result.append(row)
+	result.assign(Routing.new().WeightedTimes(flow_profile.hourly_od, traffic_profile.hourly_pair_times, free_times, RoadGraph.LOCAL_ACCESS_MINUTES))
 	return result
 
 

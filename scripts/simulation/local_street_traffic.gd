@@ -15,6 +15,7 @@ static func prepare(region, state, previous_state = null, unix_seconds: int = -1
 	var previous_districts: Dictionary = previous_state.local_districts if previous_state != null else {}
 	state.local_districts = {}
 	state.local_clock = unix_seconds if unix_seconds >= 0 else state.unix_seconds
+	var local_waits: Dictionary = JunctionDelays.survey(region).local # (once: its key reads the whole region)
 	for neighborhood in region.neighborhoods:
 		var layout = neighborhood.street_layout
 		var plan = neighborhood.development_plan
@@ -24,7 +25,7 @@ static func prepare(region, state, previous_state = null, unix_seconds: int = -1
 		var portals := PackedInt32Array()
 		for local_id in plan.core_node_ids:
 			portals.append(local_id)
-		var waits: PackedFloat32Array = JunctionDelays.local(region, neighborhood.id)
+		var waits: PackedFloat32Array = local_waits.get(neighborhood.id, PackedFloat32Array())
 		var signature: int = hash([layout.get_instance_id(), plan.completed_phase, portals, plan.installed_multiplier, neighborhood.zone_shares, neighborhood.zone_density, waits])
 		var count: int = layout.edges.size()
 		var queues := PackedVector2Array()

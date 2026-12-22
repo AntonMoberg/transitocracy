@@ -63,17 +63,17 @@ func _initialize() -> void:
 	var slow: PackedVector2Array = Delays.now(state.junction_waits, state.last_served)
 	_check(slow != quick, "a new control changes the wait at once")
 	# ... and in routes and choices the next day.
-	var routes: Array = state.paths_by_mode[0]
+	var routes = state.paths_by_mode[0]
 	var shares: float = _car_share(region, next.flow)
 	Traffic.advance(region, next.flow, state, (state.day_key + 1) * 86400, Traffic.DAY)
 	var stopped: Dictionary = Day.advance_day(region, state.day_key + 1, next.flow, Traffic.fork_for_day(state))
 	var moved := 0
 	var pairs := 0
-	for origin in range(routes.size()):
-		for destination in range(routes.size()):
-			if origin != destination and not routes[origin][destination].is_empty():
+	for origin in range(routes.Count):
+		for destination in range(routes.Count):
+			if origin != destination and not routes.Path(origin, destination).is_empty():
 				pairs += 1
-				moved += 1 if routes[origin][destination] != stopped.traffic_state.paths_by_mode[0][origin][destination] else 0
+				moved += 1 if routes.Path(origin, destination) != stopped.traffic_state.paths_by_mode[0].Path(origin, destination) else 0
 	print("All-way stops everywhere: %d of %d routes changed, trips take %.2f minutes (were %.2f), car share %.4f (was %.4f)" % [moved, pairs, _trip_minutes(stopped.region, stopped.flow), after, _car_share(stopped.region, stopped.flow), shares])
 	_check(moved > 0, "some drivers go another way")
 
