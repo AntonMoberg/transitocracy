@@ -1,6 +1,6 @@
 extends SceneTree
 ## Level navigation: the one-town start, joining a town, the City level's
-## zoom limits, hover cards and undo.
+## zoom limits, no hover cards over areas, and undo.
 ## Run with a graphical renderer to also save screenshots of each level.
 
 const UiFixture = preload("res://tests/ui_fixture.gd")
@@ -69,9 +69,7 @@ func _run() -> void:
 	await _settle()
 	_check(levels.level() == "City" and levels.area_id == city_id, "the start town is still open after joining")
 	main._on_area_hovered(levels.children(city_id)[0], Vector2(500, 400))
-	_check(main.hover_card.visible and main.hover_card.hint.text.contains("Click for details"), "hovering a neighborhood shows a card")
-	main._on_area_hovered(city_id, Vector2(500, 400))
-	_check(not main.hover_card.visible, "the current area shows no hover card")
+	_check(not main.hover_card.visible, "hovering a neighborhood shows no card")
 
 	# The City is the deepest level: neighborhoods are picked, not entered, and
 	# the wheel zooms from the whole city down to single streets.

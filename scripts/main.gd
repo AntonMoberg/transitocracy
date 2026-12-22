@@ -3648,7 +3648,9 @@ func _on_minimap_point(world_point: Vector2) -> void:
 		_navigate_to(target)
 
 
-func _on_area_hovered(area_id: int, screen_position: Vector2) -> void:
+## The pointer over the map: in the Growth view, "Why here?" for the land
+## under it.
+func _on_area_hovered(_area_id: int, screen_position: Vector2) -> void:
 	var drawing: bool = road_tool_selector.selected > 0 or not map_view.park_mode.is_empty()
 	# Growth view: "Why here?" for the land under the cursor.
 	if info_view == InfoViews.GROWTH and region != null and not drawing:
@@ -3658,29 +3660,9 @@ func _on_area_hovered(area_id: int, screen_position: Vector2) -> void:
 			hover_card_area_id = -1
 			hover_card.show_at(screen_position, lines[0], lines[1], lines[2], lines[3])
 			return
-	if region == null or area_id < 0 or area_id == levels.area_id or drawing:
-		hover_card.hide()
-		hover_card_area_id = -1
-		return
-	var area = region.jurisdictions[area_id]
-	if area_id != hover_card_area_id:
-		hover_card_area_id = area_id
-		var totals: Dictionary = region.get_jurisdiction_totals(area_id)
-		var kind_text: String = area.kind
-		var county: int = levels.ancestor_of_kind(area.parent_id, "County")
-		if area.kind == "City" and county >= 0:
-			kind_text = "City  •  %s" % region.jurisdictions[county].name
-		var relation: String = "Neighboring " if region.jurisdictions[area_id].kind == levels.level() else ""
-		var developed: bool = levels.is_developed(area_id)
-		var figures_text: String = "%s people  •  %s jobs" % [_compact_count(totals["population"]), _compact_count(totals["jobs"])] if developed else "Undeveloped municipality"
-		var figures: Dictionary = summaries.figures_for(area_id)
-		if developed and not figures.is_empty() and float(figures.commute_minutes) > 0.0:
-			figures_text += "\n%d%% car  •  %d%% transit  •  %d%% walk/bike\n%d min average commute" % [roundi(figures.car_share * 100.0), roundi(figures.transit_share * 100.0), roundi(figures.active_share * 100.0), roundi(figures.commute_minutes)]
-		hover_card.set_meta("content", [area.name, relation + kind_text,
-			figures_text,
-			"Double-click to open" if levels.can_enter(area_id) else ("Click for details" if area.kind == "Neighborhood" else "")])
-	var content: Array = hover_card.get_meta("content")
-	hover_card.show_at(screen_position, content[0], content[1], content[2], content[3])
+	# Areas under the pointer show no card: clicking one opens its inspector.
+	hover_card.hide()
+	hover_card_area_id = -1
 
 
 # --- Undo -------------------------------------------------------------------
