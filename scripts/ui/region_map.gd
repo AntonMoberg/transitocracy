@@ -3785,19 +3785,47 @@ func _hit_jurisdiction_label(screen_position: Vector2) -> int:
 	return -1
 
 
+## The region, county or city whose border passes within 4 pixels of the
+## pointer, or -1. Tested on the map in km (the borders projected to the
+## screen on every pointer move cost several ms in the tilted 3D view), with
+## the 4 pixels as km where the pointer is; areas far off skipped by their
+## bounds.
 func _hit_jurisdiction_border(screen_position: Vector2) -> int:
 	if region == null:
 		return -1
+	var world: Vector2 = _screen_to_world(screen_position)
+	var pixels_per_km: float = _world_to_screen(world).distance_to(_world_to_screen(world + Vector2(0.01, 0.0))) * 100.0
+	if not is_finite(pixels_per_km) or pixels_per_km <= 0.0:
+		return -1
+	var reach: float = 4.0 / pixels_per_km
 	for kind in ["Region", "County", "City"]:
 		for area in region.jurisdictions:
 			if area.kind != kind:
 				continue
-			var polygon: PackedVector2Array = _screen_polyline(area.polygon_km)
+			var polygon: PackedVector2Array = area.polygon_km
+			if polygon.size() < 2 or not _border_bounds(area).grow(reach).has_point(world):
+				continue
 			for vertex in range(polygon.size()):
-				var closest: Vector2 = Geometry2D.get_closest_point_to_segment(screen_position, polygon[vertex], polygon[(vertex + 1) % polygon.size()])
-				if closest.distance_to(screen_position) <= 4.0:
+				var closest: Vector2 = Geometry2D.get_closest_point_to_segment(world, polygon[vertex], polygon[(vertex + 1) % polygon.size()])
+				if closest.distance_to(world) <= reach:
 					return area.id
 	return -1
+
+
+var _border_bounds_cache: Dictionary = {} # area id -> [polygon size, first point, Rect2]
+
+
+## An area's border's bounds, kept until its outline changes.
+func _border_bounds(area) -> Rect2:
+	var polygon: PackedVector2Array = area.polygon_km
+	var cached: Array = _border_bounds_cache.get(area.id, [])
+	if not cached.is_empty() and cached[0] == polygon.size() and cached[1] == polygon[0]:
+		return cached[2]
+	var bounds := Rect2(polygon[0], Vector2.ZERO)
+	for point in polygon:
+		bounds = bounds.expand(point)
+	_border_bounds_cache[area.id] = [polygon.size(), polygon[0], bounds]
+	return bounds
 
 
 func _jurisdiction_at(screen_position: Vector2) -> int:
