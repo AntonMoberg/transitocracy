@@ -33,7 +33,31 @@ const BikeLayer = preload("res://scripts/ui/bike_layer.gd")
 const ParkedCarsSpots = preload("res://scripts/ui/parked_car_spots.gd")
 
 const PACE := 2.0 # seconds on the streets (cars, lights, stops) in one of the player's seconds at 1×; the City view multiplies `pace` by the game speed's
-const STEP_SECONDS := 0.1 # at most, of the streets' time
+const STEP_SECONDS := 0.1 # at most, of the streets' time (twice that at the fastest streets)
+## The streets' seconds one frame runs at most (two frames' worth at 20×): a
+## slow frame at speed runs the streets slower for a moment rather than
+## making the next frame longer still.
+const MAX_FRAME_STREET_SECONDS := 4.0 / 3.0
+## Motion blur: a car that moved further than this since the last frame (m)
+## leaves a see-through streak from where it was, fully drawn at TRAIL_FULL_M
+## and beyond (TRAIL_ALPHA). At 20× a car moves about 9 m a frame.
+const TRAIL_FROM_M := 2.0
+const TRAIL_FULL_M := 9.0
+const TRAIL_ALPHA := 0.5
+const TRAIL_SHADER := """
+shader_type spatial;
+render_mode cull_disabled, depth_draw_never;
+varying float along;
+void vertex() {
+	along = clamp(VERTEX.x / 2.2, -1.0, 1.0); // the car mesh's length
+}
+void fragment() {
+	ALBEDO = pow(COLOR.rgb, vec3(2.2));
+	ROUGHNESS = 0.6;
+	// Faint at the tail, where it was; stronger at the car.
+	ALPHA = COLOR.a * (0.1 + 0.9 * smoothstep(-1.0, 1.0, along));
+}
+"""
 const MAX_CARS := 2000
 const SHOW_WITHIN_M := 3000.0 # camera distance; cars are specks beyond
 const SPACING_M := 7.0 # centre to centre in a standing queue
@@ -174,6 +198,12 @@ var count := 0
 var active: Array = [] # Tracks with cars
 var buffer := PackedFloat32Array()
 var last_step_usec := 0
+## Motion blur (TRAIL_*): the streaks, and each car's place when last drawn.
+var trails: MultiMeshInstance3D
+var trail_buffer := PackedFloat32Array()
+var car_was := PackedVector2Array()
+var car_drawn := PackedInt32Array() # the drawing it was last in; -1 none
+var drawing := 0
 
 
 func _init() -> void:
@@ -183,6 +213,19 @@ func _init() -> void:
 	multimesh.use_colors = true
 	multimesh.mesh = car_mesh()
 	custom_aabb = AABB(Vector3(-50000, -10, -50000), Vector3(100000, 100, 100000))
+	trails = MultiMeshInstance3D.new()
+	trails.name = "Trails"
+	trails.multimesh = MultiMesh.new()
+	trails.multimesh.transform_format = MultiMesh.TRANSFORM_3D
+	trails.multimesh.use_colors = true
+	trails.multimesh.mesh = car_mesh()
+	var trail_material := ShaderMaterial.new()
+	trail_material.shader = Shader.new()
+	trail_material.shader.code = TRAIL_SHADER
+	trails.material_override = trail_material
+	trails.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	trails.custom_aabb = custom_aabb
+	add_child(trails)
 	fleet = TransitFleet.new()
 	fleet.layer = self
 	add_child(fleet)
@@ -294,7 +337,7 @@ func clear_cars() -> void:
 	car_track.clear()
 	car_next.clear()
 	free_ids.clear()
-	for field in [car_decided, car_s, car_speed, car_pace, car_size, car_leaving, car_wait, car_go, car_halted, car_color, car_tail, car_ride, car_plan, car_move, car_anchor, car_span, car_offset, car_facing]:
+	for field in [car_decided, car_s, car_speed, car_pace, car_size, car_leaving, car_wait, car_go, car_halted, car_color, car_tail, car_ride, car_plan, car_move, car_anchor, car_span, car_offset, car_facing, car_was, car_drawn]:
 		field.clear()
 	car_spot.clear()
 	car_route.clear()
@@ -317,8 +360,9 @@ func advance(delta: float) -> void:
 	# spans about as much of the streets' time.
 	_refresh(delta, started + int(REFRESH_BUDGET_USEC * clampf(pace / PACE, 1.0, 4.0)))
 	if fresh:
-		var remaining: float = minf(delta, 0.1) * pace
-		var steps: int = maxi(1, ceili(remaining / STEP_SECONDS - 0.001))
+		var remaining: float = minf(minf(delta, 0.1) * pace, MAX_FRAME_STREET_SECONDS)
+		var step_seconds: float = STEP_SECONDS * clampf(pace / (PACE * 10.0), 1.0, 2.0)
+		var steps: int = maxi(1, ceili(remaining / step_seconds - 0.001))
 		since_correction += remaining
 		for _step in range(steps):
 			now += remaining / steps
@@ -636,10 +680,13 @@ func take_id() -> int:
 			field.append(0)
 		car_offset.append(Vector2.ZERO)
 		car_facing.append(Vector2.ZERO)
+		car_was.append(Vector2.ZERO)
+		car_drawn.append(-1)
 		car_spot.append(null)
 		car_route.append(PackedInt32Array())
 	else:
 		id = free_ids.pop_back()
+	car_drawn[id] = -1 # no streak from where the last car of this number was
 	car_next[id] = null
 	car_decided[id] = 0
 	car_s[id] = 0.0
@@ -1833,6 +1880,11 @@ func _draw_cars() -> void:
 	if multimesh.instance_count < count + yards.size():
 		multimesh.instance_count = maxi(256, nearest_po2(count + yards.size()))
 		buffer.resize(multimesh.instance_count * 16)
+	if trails.multimesh.instance_count < count:
+		trails.multimesh.instance_count = maxi(256, nearest_po2(count))
+		trail_buffer.resize(trails.multimesh.instance_count * 16)
+	drawing += 1
+	var t := 0
 	var o := 0
 	for yard in yards:
 		var pose: Array = _yard_pose(yard)
@@ -1901,9 +1953,27 @@ func _draw_cars() -> void:
 			buffer[o + 14] = color.b
 			buffer[o + 15] = 1.0
 			o += 16
+			# Motion blur: a streak from where it was at the last drawing.
+			if car_drawn[id] == drawing - 1 and t < trail_buffer.size():
+				var moved: Vector2 = at - car_was[id]
+				var length: float = moved.length()
+				if length > TRAIL_FROM_M and length < TRAIL_FULL_M * 6.0:
+					var forward: Vector2 = moved / length
+					var middle: Vector2 = at - moved * 0.5
+					var stretch: float = (length + 4.4) / 4.4 * size
+					var alpha: float = TRAIL_ALPHA * clampf((length - TRAIL_FROM_M) / (TRAIL_FULL_M - TRAIL_FROM_M), 0.0, 1.0)
+					var values: Array = [forward.x * stretch, 0.0, -forward.y * size, middle.x, 0.0, size, 0.0, ROAD_HEIGHT, forward.y * stretch, 0.0, forward.x * size, middle.y, color.r, color.g, color.b, alpha]
+					for value in range(16):
+						trail_buffer[t + value] = values[value]
+					t += 16
+			car_was[id] = at
+			car_drawn[id] = drawing
 	if multimesh.instance_count > 0 and o > 0:
 		multimesh.buffer = buffer
 	multimesh.visible_instance_count = o / 16
+	if t > 0:
+		trails.multimesh.buffer = trail_buffer
+	trails.multimesh.visible_instance_count = t / 16
 
 
 ## A low-poly car along +x: body in the car's colour, dark glass, lighter roof.
