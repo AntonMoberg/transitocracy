@@ -50,7 +50,10 @@ const BRAKING := 3.5
 const FADE_SECONDS := 0.5
 const OVERHANG_M := 4.0 # of a bus or tram may be left on a junction in a queue
 const LET_IN_SECONDS := 15.0 # others let a bus or tram in that has waited this long
-const REFRESH_SECONDS := 0.5
+## Seconds of the streets' time between reading the simulation and putting
+## the count of cars right: the same at every game speed (in real seconds it
+## would let cars pile up between corrections when the streets run fast).
+const REFRESH_SECONDS := 1.0
 const REFRESH_BUDGET_USEC := 800
 const ROAD_HEIGHT := 0.16
 ## Parked cars in sight follow the simulation by traffic: this often (s of
@@ -118,7 +121,8 @@ var node_flows: Array = []
 var node_starts := PackedFloat32Array()
 var starts_total := 0.0
 var refresh_cursor := -1 # -1 idle; sources, then nodes
-var refresh_wait := 0.0
+var refresh_wait := 0.0 # of the streets' time
+var since_correction := 0.0 # streets' seconds since the count was last put right
 var fresh := false # a refresh completed since the cars were cleared
 var now := 0.0
 
@@ -309,10 +313,13 @@ func advance(delta: float) -> void:
 	if lanes == null or region == null:
 		return
 	var started: int = Time.get_ticks_usec()
-	_refresh(delta, started + REFRESH_BUDGET_USEC)
+	# Faster streets read the simulation in fewer frames, so a reading still
+	# spans about as much of the streets' time.
+	_refresh(delta, started + int(REFRESH_BUDGET_USEC * clampf(pace / PACE, 1.0, 4.0)))
 	if fresh:
 		var remaining: float = minf(delta, 0.1) * pace
 		var steps: int = maxi(1, ceili(remaining / STEP_SECONDS - 0.001))
+		since_correction += remaining
 		for _step in range(steps):
 			now += remaining / steps
 			_start_trips(remaining / steps)
@@ -334,7 +341,7 @@ func advance(delta: float) -> void:
 # --- Counts from the simulation -------------------------------------------------
 
 func _refresh(delta: float, deadline: int) -> void:
-	refresh_wait -= delta
+	refresh_wait -= minf(delta, 0.1) * pace
 	if refresh_cursor < 0:
 		if refresh_wait > 0.0 or (delta <= 0.0 and fresh):
 			return
@@ -516,24 +523,69 @@ func _correct_counts(everything: bool) -> void:
 		return
 	var slack: float = 2.0 * sqrt(free_total) + 1.0
 	var error: float = free_total - free_count
+	# Half the error each REFRESH_SECONDS of the streets' time; all of it
+	# where longer went by (a busy frame, fast streets).
+	var gain: float = clampf(0.5 * since_correction / REFRESH_SECONDS, 0.5, 1.0)
+	since_correction = 0.0
 	if error > slack and missing_sum > 0.0:
-		for _car in range(ceili((error - slack) * 0.5)):
+		for _car in range(ceili((error - slack) * gain)):
 			var pick: float = rng.randf() * missing_sum
 			var found: int = missing.bsearch_custom(pick, func(entry, value) -> bool: return entry is Array and entry[1] < value)
 			_place(missing[mini(found, missing.size() - 1)][0], false)
 	elif error < -slack:
 		surplus.shuffle()
-		for index in range(mini(surplus.size(), ceili((-error - slack) * 0.5))):
-			for track in lanes.way_tracks[surplus[index]]:
-				if not track.cars.is_empty() and car_ride[track.cars[-1]] < 0 and car_move[track.cars[-1]] == 0 and car_spot[track.cars[-1]] == null:
-					# One car too many: it parks, or fades out.
-					var last_car: int = track.cars[-1]
-					if not _pull_in(last_car, track):
-						_give_up(last_car, track)
-					else:
-						car_next[last_car] = null
-						car_decided[last_car] = 1
+		# Streets out of sight first: a car taken off there just goes.
+		var unseen: Array = []
+		var seen: Array = []
+		for way in surplus:
+			if lanes.way_tracks[way].is_empty() or not _seen(lanes.way_tracks[way][0]):
+				unseen.append(way)
+			else:
+				seen.append(way)
+		surplus = unseen + seen
+		# One car off each street with too many, round them again while
+		# more are to go.
+		var to_go: int = ceili((-error - slack) * gain)
+		# Far too many (the places filling up in the evening): cars with no
+		# place in reach fade even in sight, rather than circle and jam.
+		var far_too_many: bool = -error > 3.0 * slack
+		var taken: Dictionary = {} # car id -> true, sent off this time
+		var off: Dictionary = {} # way -> cars sent off it this time
+		while to_go > 0 and not surplus.is_empty():
+			var kept: Array = []
+			for way in surplus:
+				if to_go <= 0:
 					break
+				if way_count[way] - int(off.get(way, 0)) <= targets[way] * scale + 1.0:
+					continue
+				var sent := false
+				for track in lanes.way_tracks[way]:
+					# The car furthest back that is just driving along.
+					for at in range(track.cars.size() - 1, -1, -1):
+						var last_car: int = track.cars[at]
+						if taken.has(last_car) or car_ride[last_car] >= 0 or car_move[last_car] != 0 or car_spot[last_car] != null or car_leaving[last_car] != 0 or car_decided[last_car] == 1:
+							continue
+						# One car too many: it parks, or with no place in
+						# reach fades out of sight, or drives on to find one;
+						# far too many, it fades in sight too.
+						if not _pull_in(last_car, track):
+							if far_too_many:
+								car_leaving[last_car] = 1
+							else:
+								_give_up(last_car, track)
+						else:
+							car_next[last_car] = null
+							car_decided[last_car] = 1
+						taken[last_car] = true
+						sent = true
+						break
+					if sent:
+						break
+				if sent:
+					to_go -= 1
+					off[way] = int(off.get(way, 0)) + 1
+					kept.append(way)
+			surplus = kept
 
 
 func _poisson(mean: float) -> int:
