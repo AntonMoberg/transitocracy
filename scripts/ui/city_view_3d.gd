@@ -1947,7 +1947,7 @@ func _sync_parked_cars() -> void:
 			var along := Vector2(bay.z, bay.w)
 			_box(batch, Vector2(bay.x, bay.y) + Vector2(-along.y, along.x) * (Section.KERB_M + Section.PARKING_M) * 0.0005, along, StreetDetail.STALL_M + 0.6, Section.KERB_M, 0.1, 0.155, StreetDetail.NO_PARKING_COLOR)
 		_add_mesh(red_kerbs_node, batch, "roads")
-	parked_node.update(host.region, host.traffic_state, distance)
+	parked_node.update(host.region, host.traffic_view() if host.has_method("traffic_view") else host.traffic_state, distance)
 
 
 # --- Live traffic ---------------------------------------------------------------

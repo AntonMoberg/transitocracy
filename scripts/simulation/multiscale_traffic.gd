@@ -233,7 +233,7 @@ static func advance(region, flow_profile, state, target_seconds: int, mode: int,
 	_finish_pending_hour(region, state)
 	var day_end: int = (state.day_key + 1) * SECONDS_PER_DAY
 	while state.unix_seconds < mini(target_seconds, day_end):
-		if FiscalCalculator.apply_due_policies(region, state.unix_seconds):
+		if not state.threaded and FiscalCalculator.apply_due_policies(region, state.unix_seconds):
 			invalidate(state)
 		var hour: int = (state.unix_seconds % SECONDS_PER_DAY) / 3600
 		if state.cached_hour != hour or state.cached_mode != mode:
@@ -328,17 +328,19 @@ static func _advance_links(region, flow_profile, state, hour: int, duration: int
 		state.last_speed_kmh[index] = Vector2(link.length_km * 60.0 / maxf(0.01, minutes.x), link.length_km * 60.0 / maxf(0.01, minutes.y))
 		state.profile.hourly_peak_ratio[hour] = maxf(state.profile.hourly_peak_ratio[hour], maxf(arrivals.x, arrivals.y) / maxf(1.0, capacity * fraction))
 		if link.toll_forward != 0.0 or link.toll_reverse != 0.0:
-			region.jurisdictions[link.owner_jurisdiction_id].daily_fee_revenue += served.x * link.toll_forward + served.y * link.toll_reverse
+			_earn(region, state, link.owner_jurisdiction_id, 0.0, served.x * link.toll_forward + served.y * link.toll_reverse)
 		if congestion_active:
 			var first_city: int = _node_city(region, link.from_node_id)
 			var second_city: int = _node_city(region, link.to_node_id)
 			if first_city != second_city:
-				var forward_city = region.jurisdictions[region.city_jurisdiction_ids[second_city]]
-				var reverse_city = region.jurisdictions[region.city_jurisdiction_ids[first_city]]
+				var forward_id: int = region.city_jurisdiction_ids[second_city]
+				var reverse_id: int = region.city_jurisdiction_ids[first_city]
+				var forward_city = region.jurisdictions[forward_id]
+				var reverse_city = region.jurisdictions[reverse_id]
 				if forward_city.is_congestion_hour(hour):
-					forward_city.daily_fee_revenue += served.x * forward_city.congestion_fee
+					_earn(region, state, forward_id, 0.0, served.x * forward_city.congestion_fee)
 				if reverse_city.is_congestion_hour(hour):
-					reverse_city.daily_fee_revenue += served.y * reverse_city.congestion_fee
+					_earn(region, state, reverse_id, 0.0, served.y * reverse_city.congestion_fee)
 		state.served_cars += served.x + served.y
 	state.queues = queued
 	state.profile.quarter_hour_queues[bin_index] = queued.duplicate()
@@ -350,9 +352,29 @@ static func _advance_links(region, flow_profile, state, hour: int, duration: int
 	state.departed_trips += float(flow_profile.hourly_trips[hour]) * fraction
 	for area_id in state.cached_revenue:
 		var revenue: Dictionary = state.cached_revenue[area_id]
+		_earn(region, state, int(area_id), float(revenue.get("sales", 0.0)) * fraction, float(revenue.get("fee", 0.0)) * fraction)
+
+
+## Revenue to an area: credited at once, or kept for the game when stepped on
+## a worker (credit_revenue).
+static func _earn(region, state, area_id: int, sales: float, fees: float) -> void:
+	if state.threaded:
+		var had: Array = state.revenue_sink.get(area_id, [0.0, 0.0])
+		state.revenue_sink[area_id] = [float(had[0]) + sales, float(had[1]) + fees]
+		return
+	var area = region.jurisdictions[area_id]
+	area.daily_sales_revenue += sales
+	area.daily_fee_revenue += fees
+
+
+## Credits what a worker's steps earned (revenue_sink) to the areas.
+static func credit_revenue(region, state) -> void:
+	for area_id in state.revenue_sink:
+		var earned: Array = state.revenue_sink[area_id]
 		var area = region.jurisdictions[int(area_id)]
-		area.daily_sales_revenue += float(revenue.get("sales", 0.0)) * fraction
-		area.daily_fee_revenue += float(revenue.get("fee", 0.0)) * fraction
+		area.daily_sales_revenue += float(earned[0])
+		area.daily_fee_revenue += float(earned[1])
+	state.revenue_sink = {}
 
 
 static func _finish_hour(region, state, hour: int) -> void:

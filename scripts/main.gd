@@ -20,6 +20,8 @@ const FiscalCalculator = preload("res://scripts/simulation/fiscal_calculator.gd"
 const MultiScaleTraffic = preload("res://scripts/simulation/multiscale_traffic.gd")
 const MultiScaleDayCalculator = preload("res://scripts/simulation/multiscale_day_calculator.gd")
 const MultiScaleWeekBuffer = preload("res://scripts/simulation/multiscale_week_buffer.gd")
+const SimRunner = preload("res://scripts/simulation/sim_runner.gd")
+const SimJoin = preload("res://scripts/simulation/sim_join.gd")
 const RegionSetup = preload("res://scripts/simulation/region_setup.gd")
 const RoadRebuild = preload("res://scripts/simulation/road_rebuild.gd")
 const DevelopmentPlanner = preload("res://scripts/simulation/development_planner.gd")
@@ -301,13 +303,26 @@ var zoning_controls: VBoxContainer
 var zoning_status_label: Label
 var last_process_us: int = 0
 var last_handoff_us: int = 0
-var last_advance_us: int = 0
+var last_advance_us: int = 0 # the last simulation run, on its worker
+var last_sim_wait_us: int = 0 # how long the frame waited for it
+## The simulation steps on a worker during the frame (SimRunner); sim_plan is
+## the run to start once this node's frame work is done.
+var sim_runner = SimRunner.new()
+var sim_plan: Array = []
+var sim_publish_frames := 0
 var last_sync_us: int = 0
 var last_handoff_breakdown: Dictionary = {}
 var pending_inspector_refresh: bool = false
 var last_live_road_redraw_msec: int = -ANIMATED_MAP_REDRAW_INTERVAL_MS
 var last_trip_redraw_msec: int = -ANIMATED_MAP_REDRAW_INTERVAL_MS
 var trip_redraw_pending: bool = false
+
+
+func _init() -> void:
+	# In _init, so scenes that replace _ready (tests, tools) have it too.
+	var join = SimJoin.new()
+	join.host = self
+	add_child(join)
 
 
 func _ready() -> void:
@@ -318,6 +333,7 @@ func _ready() -> void:
 
 
 func _exit_tree() -> void:
+	sim_runner.finish()
 	if development_thread != null: development_thread.wait_to_finish()
 	if generation_thread != null:
 		generation_thread.wait_to_finish()
@@ -334,6 +350,8 @@ func _exit_tree() -> void:
 
 func _process(delta: float) -> void:
 	var process_started: int = Time.get_ticks_usec()
+	_finish_sim() # (normally done at the end of the last frame)
+	sim_plan = []
 	_poll_generation()
 	_map_keys(delta)
 	_poll_road_rebuild()
@@ -381,55 +399,13 @@ func _process(delta: float) -> void:
 	var effective_rate: float = _effective_day_rate(target_rate) if simulation_mode == MultiScaleTraffic.DAY else target_rate
 	speed_multiplier = target_rate / 3600.0
 	simulation_credit = minf(simulation_credit + delta * effective_rate, maxf(float(maxi(1, _whole_step_seconds())), effective_rate * 0.25))
-	var game_start: int = traffic_state.unix_seconds
-	var advance_started: int = Time.get_ticks_usec()
-	var budget_end: int = Time.get_ticks_usec() + 2500
-	while simulation_credit >= 1.0 and Time.get_ticks_usec() < budget_end:
-		var day_end: int = (traffic_state.day_key + 1) * 86400
-		if traffic_state.unix_seconds >= day_end:
-			_queue_next_day(traffic_state.day_key)
-			break
-		# An hour's edge: the last hour's summary, the new hour's link loads and
-		# its streets are done a piece a frame, each in a frame of its own,
-		# rather than all in the step that crosses it.
-		if MultiScaleTraffic.prepare_step(region, flow_profile, traffic_state, simulation_mode, 2000):
-			break
-		var quantum: int = 60 if simulation_mode == MultiScaleTraffic.MINUTE else 3600
-		var whole_step: int = _whole_step_seconds()
-		if whole_step > 0:
-			# A step costs the same however short it is, so wait for a whole one
-			# (aligned, so it isn't split at a bin edge); the clock shows the credit.
-			whole_step = mini(whole_step, day_end - traffic_state.unix_seconds)
-			if simulation_credit < float(whole_step):
-				# Waiting frames build a new hour's demand ahead of its first step.
-				MultiScaleTraffic.prepare_step(region, flow_profile, traffic_state, simulation_mode)
-				break
-			quantum = whole_step
-		var duration: int = mini(floori(simulation_credit), mini(quantum, day_end - traffic_state.unix_seconds))
-		if duration <= 0:
-			break
-		var pending_policies_before: int = region.pending_policy_changes.size()
-		MultiScaleTraffic.advance(region, flow_profile, traffic_state, traffic_state.unix_seconds + duration, simulation_mode, whole_step > 0)
-		if region.pending_policy_changes.size() != pending_policies_before:
-			_refresh_fiscal_controls()
-			_refresh_inspector(false)
-		simulation_credit -= duration
-		calendar_clock.unix_seconds = traffic_state.unix_seconds
-		if traffic_state.unix_seconds >= day_end:
-			_queue_next_day(traffic_state.day_key)
-			break
-	calendar_clock.fractional_second = 0.0
-	if _whole_step_seconds() > 0:
-		calendar_clock.visual_offset_seconds = minf(simulation_credit, maxf(0.0, float(_whole_step_seconds()) - 0.001))
+	var day_end: int = (traffic_state.day_key + 1) * 86400
+	if traffic_state.unix_seconds >= day_end:
+		_queue_next_day(traffic_state.day_key)
 	else:
-		calendar_clock.visual_offset_seconds = 0.0
-	last_advance_us = Time.get_ticks_usec() - advance_started
-	game_rate_seconds += traffic_state.unix_seconds - game_start
-	if traffic_state.unix_seconds != game_start and map_view.show_traffic_overlay and map_view.road_traffic_mode == RegionMap.ROAD_LIVE:
-		var now_msec: int = Time.get_ticks_msec()
-		if now_msec - last_live_road_redraw_msec >= ANIMATED_MAP_REDRAW_INTERVAL_MS:
-			map_view.queue_redraw()
-			last_live_road_redraw_msec = now_msec
+		_plan_sim(day_end)
+	calendar_clock.fractional_second = 0.0
+	_show_credit()
 	real_rate_seconds += delta
 	if real_rate_seconds >= 1.0:
 		measured_rate = game_rate_seconds / real_rate_seconds
@@ -441,6 +417,88 @@ func _process(delta: float) -> void:
 	_sync_clock_view()
 	last_sync_us = Time.get_ticks_usec() - sync_started
 	last_process_us = Time.get_ticks_usec() - process_started
+	# The simulation runs while the other nodes do their frames' work.
+	if not sim_plan.is_empty():
+		sim_runner.start(region, flow_profile, traffic_state, simulation_mode, sim_plan[0], sim_plan[1], sim_plan[2])
+		sim_plan = []
+
+
+## The next run: due policies take effect first (the worker leaves them to
+## the game), then as much of the credit as whole steps allow, up to midnight.
+## With less than a step of credit the run only prepares the next.
+func _plan_sim(day_end: int) -> void:
+	var pending_before: int = region.pending_policy_changes.size()
+	if FiscalCalculator.apply_due_policies(region, traffic_state.unix_seconds):
+		MultiScaleTraffic.invalidate(traffic_state)
+	if region.pending_policy_changes.size() != pending_before:
+		_refresh_fiscal_controls()
+		_refresh_inspector(false)
+	var now: int = traffic_state.unix_seconds
+	var target: int = mini(day_end, now + floori(simulation_credit))
+	var quantum: int = 60 if simulation_mode == MultiScaleTraffic.MINUTE else 3600
+	var whole_step: int = _whole_step_seconds()
+	if whole_step > 0:
+		# A step costs the same however short it is, so only whole ones, aligned
+		# so none is split at a bin edge; the clock shows the credit.
+		quantum = 60 if simulation_mode == MultiScaleTraffic.MINUTE else 900
+		whole_step = mini(whole_step, day_end - now)
+		if simulation_credit < float(whole_step):
+			target = now
+		else:
+			target = mini(day_end, now + whole_step + floori((simulation_credit - whole_step) / quantum) * quantum)
+	sim_plan = [target, quantum, whole_step > 0]
+
+
+## Waits for the frame's simulation run and takes in what it did; publishes
+## the state for the other nodes. From SimJoin, after every other node.
+func _finish_sim() -> void:
+	if sim_runner.finish():
+		MultiScaleTraffic.credit_revenue(region, traffic_state)
+		var advanced: int = sim_runner.advanced
+		simulation_credit = maxf(0.0, simulation_credit - advanced)
+		last_advance_us = sim_runner.run_usec
+		last_sim_wait_us = sim_runner.wait_usec
+		game_rate_seconds += advanced
+		if calendar_clock != null:
+			calendar_clock.unix_seconds = traffic_state.unix_seconds
+			_show_credit()
+		if advanced > 0 and map_view.show_traffic_overlay and map_view.road_traffic_mode == RegionMap.ROAD_LIVE:
+			var now_msec: int = Time.get_ticks_msec()
+			if now_msec - last_live_road_redraw_msec >= ANIMATED_MAP_REDRAW_INTERVAL_MS:
+				map_view.queue_redraw()
+				last_live_road_redraw_msec = now_msec
+		if traffic_state.unix_seconds >= (traffic_state.day_key + 1) * 86400:
+			_queue_next_day(traffic_state.day_key)
+		_publish_view()
+		return
+	last_sim_wait_us = 0
+	# Changes between runs (edits while paused) show within half a second.
+	sim_publish_frames += 1
+	if sim_publish_frames >= 30 or sim_runner.view_source != traffic_state:
+		_publish_view()
+
+
+func _publish_view() -> void:
+	sim_publish_frames = 0
+	if sim_runner.publish(traffic_state) and map_view != null and map_view.live_traffic_state == sim_runner.view:
+		map_view.live_state_replaced()
+
+
+## What other nodes read of the simulation (they may run alongside it).
+func traffic_view():
+	if traffic_state == null:
+		return null
+	if sim_runner.view_source != traffic_state:
+		_publish_view()
+	return sim_runner.view
+
+
+## The clock shows the credit short of a whole step as time passing.
+func _show_credit() -> void:
+	if _whole_step_seconds() > 0:
+		calendar_clock.visual_offset_seconds = minf(simulation_credit, maxf(0.0, float(_whole_step_seconds()) - 0.001))
+	else:
+		calendar_clock.visual_offset_seconds = 0.0
 
 
 ## Seconds to the end of the current simulation step in Minute (60 s) and Hour
@@ -1742,7 +1800,7 @@ func _ensure_week_worker() -> void:
 
 
 func _region_snapshot_busy() -> bool:
-	if road_rebuild_thread != null:
+	if road_rebuild_thread != null or sim_runner.running():
 		return true
 	for index in range(active_snapshot_buffers.size() - 1, -1, -1):
 		if bool(active_snapshot_buffers[index].status()["snapshot_ready"]):
@@ -1908,7 +1966,7 @@ func _sync_clock_view() -> void:
 				previous_completed_hour = candidate_hour - 1
 	map_view.set_hourly_road_history(previous_completed_hour, latest_completed_hour, fraction)
 	var road_display_mode: int = RegionMap.ROAD_DAY if simulation_mode == MultiScaleTraffic.DAY else (RegionMap.ROAD_HISTORY if inspected_hour >= 0 else (RegionMap.ROAD_HOUR if simulation_mode == MultiScaleTraffic.HOUR else RegionMap.ROAD_LIVE))
-	map_view.set_road_traffic_mode(road_display_mode, traffic_state)
+	map_view.set_road_traffic_mode(road_display_mode, traffic_view())
 	map_view.set_day_road_fraction(fposmod(calendar_clock.get_display_unix_seconds(), 86400.0) / 86400.0)
 	if map_view.map_mode == "Trips":
 		var trip_time_changed: bool = map_view.selected_hour != hour or not is_equal_approx(map_view.hour_fraction, fraction)

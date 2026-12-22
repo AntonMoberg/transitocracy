@@ -787,6 +787,14 @@ func set_road_traffic_mode(mode: int, state) -> void:
 	refresh_dynamic()
 
 
+## The simulation's state was replaced (a new day) under the same published
+## view: redraw as for another state.
+func live_state_replaced() -> void:
+	if chunk_renderer != null:
+		chunk_renderer.traffic_revision += 1
+	refresh_dynamic()
+
+
 func set_hour_carry_summary(summary: Dictionary) -> void:
 	hour_carry_summary = summary
 	if chunk_renderer != null:

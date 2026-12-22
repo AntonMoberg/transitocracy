@@ -268,20 +268,30 @@ func _frames(path: String) -> Dictionary:
 		var counted := 0
 		var last := Time.get_ticks_usec()
 		var started := Time.get_ticks_msec()
+		var game_from: int = main.traffic_state.unix_seconds
+		var sim: Array = []
 		while Time.get_ticks_msec() - started < 6000:
 			await process_frame
 			var now := Time.get_ticks_usec()
 			times.append((now - last) / 1000.0)
 			cars.append(view.cars_node.last_step_usec / 1000.0)
 			counted = maxi(counted, view.cars_node.count)
+			sim.append(main.last_sim_wait_us / 1000.0)
 			last = now
 		times.sort()
 		cars.sort()
 		var name: String = ["", "", "", "20×", "100×"][speed]
 		result[name + " p50"] = times[times.size() / 2]
 		result[name + " p95"] = times[times.size() * 19 / 20]
+		result[name + " max"] = times[-1]
 		result[name + " car step"] = cars[cars.size() / 2]
 		result[name + " cars"] = counted
+		sim.sort()
+		result[name + " sim wait"] = sim[sim.size() / 2]
+		result[name + " sim wait p95"] = sim[sim.size() * 19 / 20]
+		result[name + " sim wait max"] = sim[-1]
+		# Game seconds a real second, against the speed's (1200 at 20×, 6000 at 100×).
+		result[name + " rate"] = float(main.traffic_state.unix_seconds - game_from) / ((Time.get_ticks_msec() - started) / 1000.0)
 	main.queue_free()
 	await process_frame
 	return result
