@@ -444,16 +444,20 @@ static func step_demand_refresh(job: Dictionary, state, hours: int) -> bool:
 	var results: Array = job.results
 	var first: int = int(job.next)
 	var count: int = mini(24, first + maxi(1, hours)) - first
+	# Looked up here, not by each hour: on a stale cache (road use or junctions
+	# changed since the last step) service() builds anew and stores it on the
+	# region, which threads doing at once corrupt.
+	var service = TransitNetwork.service(region)
 	if count > 1 and region.neighborhoods.size() >= 32 and OS.get_processor_count() > 1:
 		var workers: int = mini(6, maxi(1, OS.get_processor_count() - 1))
 		var task_id: int = WorkerThreadPool.add_group_task(
 			func(index: int) -> void:
-				results[first + index] = _build_hour_demand(region, flow_profile, first + index),
+				results[first + index] = _build_hour_demand(region, flow_profile, first + index, service),
 			count, workers, false, "Daily trip aggregation")
 		WorkerThreadPool.wait_for_group_task_completion(task_id)
 	else:
 		for index in range(count):
-			results[first + index] = _build_hour_demand(region, flow_profile, first + index)
+			results[first + index] = _build_hour_demand(region, flow_profile, first + index, service)
 	job.next = first + count
 	if int(job.next) < 24:
 		return false
@@ -467,7 +471,10 @@ static func step_demand_refresh(job: Dictionary, state, hours: int) -> bool:
 	return true
 
 
-static func _build_hour_demand(region, flow_profile, hour: int) -> Dictionary:
+## One hour's car demand and fiscal base; reads only (`service`: the transit
+## service, TransitNetwork.service, looked up by the caller), so hours can be
+## built on threads at once.
+static func _build_hour_demand(region, flow_profile, hour: int, service) -> Dictionary:
 	var neighborhood_count: int = region.neighborhoods.size()
 	var detailed: Array[PackedFloat32Array] = []
 	for _index in range(neighborhood_count):
@@ -476,7 +483,6 @@ static func _build_hour_demand(region, flow_profile, hour: int) -> Dictionary:
 		detailed.append(row)
 	var fiscal: Dictionary = {"shopping": {}, "city_parking": {}, "neighborhood_parking": {}}
 	var parking_fees: PackedFloat32Array = ModeChoice.parking_fees_by_neighborhood(region)
-	var service = TransitNetwork.service(region)
 	for origin in range(neighborhood_count):
 		var home = region.neighborhoods[origin]
 		for destination in range(neighborhood_count):

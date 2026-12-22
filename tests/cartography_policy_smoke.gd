@@ -38,7 +38,7 @@ func _initialize() -> void:
 	for gradient in [Vector2(.3,.1),Vector2(-.3,-.1)]:
 		var shaded := Style.land_color(500,gradient)
 		_check(absf(shaded.r / neutral.r - 1.0) <= .0601, "Map relief exceeds six percent")
-	var source := Geometry.index_source({"bounds":Rect2(0,0,4,4),"epoch":1,"features":[{"kind":"line","layer":"roads","points":PackedVector2Array([Vector2(0,2),Vector2(4,2)]),"style":Style.RoadStyle.LOCAL,"fade":Style.road_range(Style.RoadStyle.LOCAL),"min_ppk":110.0,"local":true,"slot":0}]})
+	var source := Geometry.index_source({"bounds":Rect2(0,0,4,4),"epoch":1,"features":[{"identity":"road:0","kind":"line","layer":"roads","points":PackedVector2Array([Vector2(0,2),Vector2(4,2)]),"style":Style.RoadStyle.LOCAL,"fade":Style.road_range(Style.RoadStyle.LOCAL),"min_ppk":110.0,"local":true,"slot":0}]})
 	var packet := Geometry.build(source,Vector3i.ZERO,"roads")
 	_check(not packet.parts.is_empty(), "upcoming streets must exist before their fade threshold")
 	for part in packet.parts:
