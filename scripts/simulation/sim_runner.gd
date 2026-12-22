@@ -37,6 +37,7 @@ var longest_usec := 0
 var longest_kind := ""
 var measure := false # keep every piece's time in `pieces` (benchmarks)
 var pieces: Dictionary = {} # kind -> durations (µs)
+var ends: Dictionary = {} # how runs ended -> count
 
 var _region
 var _flow
@@ -90,6 +91,9 @@ func _run() -> void:
 		MultiScaleTraffic.advance(_region, _flow, state, mini(_target, (state.unix_seconds / _quantum + 1) * _quantum), _mode, _defer)
 		_note(piece, "advance")
 	run_usec = Time.get_ticks_usec() - begun
+	if measure:
+		var why: String = "target" if state.unix_seconds >= _target else "budget"
+		ends[why] = int(ends.get(why, 0)) + 1
 
 
 func _note(from: int, kind: String) -> void:

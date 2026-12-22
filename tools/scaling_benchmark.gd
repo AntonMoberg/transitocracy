@@ -274,6 +274,9 @@ func _frames(path: String) -> Dictionary:
 		main.sim_runner.longest_usec = 0
 		main.sim_runner.pieces = {}
 		main.sim_runner.measure = true
+		main.sim_runner.ends = {}
+		var credits: Array = []
+		var at_midnight := 0
 		while Time.get_ticks_msec() - started < 6000:
 			await process_frame
 			var now := Time.get_ticks_usec()
@@ -282,6 +285,9 @@ func _frames(path: String) -> Dictionary:
 			counted = maxi(counted, view.cars_node.count)
 			sim.append(main.last_sim_wait_us / 1000.0)
 			publish.append(main.last_publish_us / 1000.0)
+			credits.append(main.simulation_credit)
+			if main.traffic_state.unix_seconds >= (main.traffic_state.day_key + 1) * 86400:
+				at_midnight += 1
 			last = now
 		times.sort()
 		cars.sort()
@@ -297,6 +303,8 @@ func _frames(path: String) -> Dictionary:
 		result[name + " sim wait max"] = sim[-1]
 		publish.sort()
 		result[name + " publish"] = publish[publish.size() / 2]
+		credits.sort()
+		print("RUNS %s ends %s frames %d at midnight %d credit p50 %.0f p95 %.0f" % [name, main.sim_runner.ends, times.size(), at_midnight, credits[credits.size()/2], credits[credits.size()*19/20]])
 		for kind in main.sim_runner.pieces:
 			var d: Array = Array(main.sim_runner.pieces[kind])
 			d.sort()

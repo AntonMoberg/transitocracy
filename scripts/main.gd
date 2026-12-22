@@ -310,6 +310,12 @@ var last_sim_wait_us: int = 0 # how long the frame waited for it
 var sim_runner = SimRunner.new()
 var sim_plan: Array = []
 var sim_publish_frames := 0
+## How long before midnight (game seconds, whole hours) the next day is
+## begun: an hour, or as many as the last one took at this speed, up to three.
+var next_day_head_start := 3600
+var day_queued_msec := 0
+var day_took_msec := 1000 # the last next day's working out, real time (a guess till one is made)
+var pending_day_revenue_mark := PackedFloat64Array() # see _queue_next_day
 var last_publish_us := 0
 var last_sync_us: int = 0
 var last_handoff_breakdown: Dictionary = {}
@@ -399,12 +405,16 @@ func _process(delta: float) -> void:
 	var target_rate: float = [1.0, 60.0, 3600.0, 86400.0][simulation_mode] * float(PACES[pace_index])
 	var effective_rate: float = _effective_day_rate(target_rate) if simulation_mode == MultiScaleTraffic.DAY else target_rate
 	speed_multiplier = target_rate / 3600.0
+	next_day_head_start = clampi(ceili(target_rate * day_took_msec * 1.5 / 1000.0 / 3600.0), 1, 3) * 3600
 	simulation_credit = minf(simulation_credit + delta * effective_rate, maxf(float(maxi(1, _whole_step_seconds())), effective_rate * 0.25))
 	var day_end: int = (traffic_state.day_key + 1) * 86400
 	if traffic_state.unix_seconds >= day_end and traffic_state.pending_finish_hour < 0:
 		_queue_next_day(traffic_state.day_key)
 	else:
-		_plan_sim(day_end) # (at midnight, the day's last hour is finished first)
+		if traffic_state.unix_seconds >= day_end - next_day_head_start and simulation_mode != MultiScaleTraffic.DAY:
+			_queue_next_day(traffic_state.day_key) # (once the hour before is summed up)
+		if not _region_snapshot_busy():
+			_plan_sim(day_end) # (at midnight, the day's last hour is finished first)
 	calendar_clock.fractional_second = 0.0
 	_show_credit()
 	real_rate_seconds += delta
@@ -1718,8 +1728,9 @@ func _refresh_region_summary(prepared_stats: Dictionary = {}) -> void:
 func _ensure_day_profiles() -> void:
 	if pending_day_result_key != last_dynamics_day_key + 1 or traffic_state == null:
 		return
-	if traffic_state.unix_seconds < pending_day_result_key * 86400:
+	if traffic_state.unix_seconds < pending_day_result_key * 86400 or traffic_state.pending_finish_hour >= 0:
 		return
+	_carry_last_hour(pending_day_result)
 	if simulation_mode == MultiScaleTraffic.DAY:
 		map_view.promote_day_road_summary()
 	elif simulation_mode == MultiScaleTraffic.HOUR:
@@ -1841,8 +1852,12 @@ func _effective_day_rate(target_rate: float) -> float:
 	return minf(target_rate, maxf(0.05, smoothed_day_rate) * 86400.0)
 
 
+## The next day is worked out from the state at 23:00 (or earlier: next_day_head_start
+## before midnight), so the clock need not stand at midnight while it is; the
+## last hour's queues and revenue are carried in at midnight (_carry_last_hour).
+## An edit in that hour throws it away, and it is worked out again at midnight.
 func _queue_next_day(current_day_key: int) -> void:
-	if traffic_state == null or traffic_state.unix_seconds < (current_day_key + 1) * 86400 or traffic_state.pending_finish_hour >= 0:
+	if traffic_state == null or traffic_state.unix_seconds < (current_day_key + 1) * 86400 - next_day_head_start or traffic_state.pending_finish_hour >= 0:
 		return
 	if simulation_mode == MultiScaleTraffic.DAY:
 		_ensure_week_worker()
@@ -1872,12 +1887,32 @@ func _queue_next_day(current_day_key: int) -> void:
 	pending_day_thread = worker
 	pending_day_key = target_day_key
 	pending_day_source_mode = simulation_mode
+	day_queued_msec = Time.get_ticks_msec()
+	# What the areas have earned so far: the copy has this much of today's.
+	pending_day_revenue_mark = PackedFloat64Array()
+	for area in region.jurisdictions:
+		pending_day_revenue_mark.append(area.daily_sales_revenue + area.daily_fee_revenue)
+
+
+## Into a next day worked out ahead (_queue_next_day): the queues on the
+## streets at midnight, and what the areas earned after it was copied.
+func _carry_last_hour(result: Dictionary) -> void:
+	MultiScaleTraffic.carry_queues(result["traffic_state"], traffic_state)
+	var next_region = result["region"]
+	if pending_day_revenue_mark.size() == region.jurisdictions.size() and next_region.jurisdictions.size() == region.jurisdictions.size():
+		for index in range(region.jurisdictions.size()):
+			var area = region.jurisdictions[index]
+			var late: float = area.daily_sales_revenue + area.daily_fee_revenue - pending_day_revenue_mark[index]
+			next_region.jurisdictions[index].treasury += late
+			next_region.jurisdictions[index].last_fiscal_change += late
+	pending_day_revenue_mark = PackedFloat64Array()
 
 
 func _poll_day_worker() -> void:
 	if pending_day_thread == null or pending_day_thread.is_alive():
 		return
 	pending_day_result = pending_day_thread.wait_to_finish()
+	day_took_msec = Time.get_ticks_msec() - day_queued_msec
 	pending_day_result_key = pending_day_key
 	pending_day_thread = null
 	pending_day_key = -1

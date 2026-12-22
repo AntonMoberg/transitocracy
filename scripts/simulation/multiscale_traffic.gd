@@ -117,6 +117,30 @@ static func _new_profile(region, state):
 	return profile
 
 
+## A new day's state worked out from earlier in the day takes the queues
+## standing at its start from `live`, on its links and its local streets.
+static func carry_queues(state, live) -> void:
+	var by_id: Dictionary = {}
+	for index in range(live.link_ids.size()):
+		by_id[live.link_ids[index]] = live.queues[index]
+	for index in range(state.link_ids.size()):
+		state.queues[index] = by_id.get(state.link_ids[index], Vector2.ZERO)
+	if state.profile != null:
+		state.profile.initial_queues = state.queues.duplicate()
+		state.profile.end_queues = state.queues.duplicate()
+		for bin_index in range(state.profile.quarter_hour_queues.size()):
+			state.profile.quarter_hour_queues[bin_index] = state.queues.duplicate()
+	for key in state.local_districts:
+		var old: Dictionary = live.local_districts.get(key, {})
+		var record: Dictionary = state.local_districts[key]
+		if old.is_empty() or old["queues"].size() != record["queues"].size():
+			continue
+		record["queues"] = old["queues"].duplicate()
+		for field in ["entered", "discharged", "wait_minutes", "queued"]:
+			if old.has(field):
+				record[field] = old[field]
+
+
 static func fork_for_day(state):
 	# The worker reads a detached traffic snapshot while the UI remains free to
 	# change mode or queue a policy at the day boundary.
