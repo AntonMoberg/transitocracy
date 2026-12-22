@@ -22,6 +22,15 @@ WORLDS="${WORLDS:-1729 8752568}" # seeds tests load
 OUT="${OUT:-$(mktemp -d)}"
 mkdir -p "$OUT"
 : > "$OUT/summary.txt"
+# The traffic core is C#: build it first (DOTNET overrides the SDK's path).
+DOTNET="${DOTNET:-/mnt/c/Program Files/dotnet/dotnet.exe}"
+if [ -x "$DOTNET" ]; then
+	CSPROJ="$ROOT/Transitocracy.csproj"
+	if command -v wslpath >/dev/null 2>&1; then CSPROJ="$(wslpath -w "$CSPROJ")"; fi
+	if ! "$DOTNET" build "$CSPROJ" -nologo -v q > "$OUT/dotnet_build.log" 2>&1; then
+		echo "C# build failed: see $OUT/dotnet_build.log"; tail -20 "$OUT/dotnet_build.log"; exit 1
+	fi
+fi
 # Godot on Windows wants a Windows project path.
 if command -v wslpath >/dev/null 2>&1; then PROJECT="$(wslpath -w "$ROOT")"; else PROJECT="$ROOT"; fi
 

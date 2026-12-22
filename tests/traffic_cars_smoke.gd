@@ -39,7 +39,7 @@ func _initialize() -> void:
 		return Vector4(served.x, served.y, state.queues[index].x, state.queues[index].y)
 	layer.set_lanes(lanes)
 	layer.advance(0.0)
-	_check_turns(lanes, layer.flow)
+	_check_turns(lanes, PackedFloat32Array(layer.core.Flows()))
 	_run_counts(layer, "true flow")
 	_check(layer.expected_total() > 35.0, "a town of 17,000 has dozens of cars driving at rush hour (%.0f)" % layer.expected_total())
 	# Enough traffic for the averages to mean something.
@@ -148,52 +148,12 @@ func _check_agreement(lanes, region, city: int) -> void:
 ## In heavy traffic: nobody runs a red light or a stop sign, and paths that
 ## cross are never driven together.
 func _check_driving(layer, lanes, label: String, patience: float) -> void:
-	var entered := 0
-	var ran := 0
-	var rolled := 0
-	var met := 0
-	var gave_up := 0
-	var held := 0.0 # seconds cars going straight on stand at a green light with room beyond
-	var straight := 0
-	var spent: Array = []
-	for _step in range(6000): # ten minutes
-		var before: Dictionary = {}
-		for id in range(layer.car_track.size()):
-			var track = layer.car_track[id]
-			if track != null and track.target == null and track.length - layer.car_s[id] < 25.0:
-				before[id] = [track, layer.car_go[id], layer.car_halted[id], layer.car_s[id]]
-			if track != null and layer.car_wait[id] > 60.0 and layer.car_size[id] >= 1.0:
-				gave_up += 1
-		layer.advance(0.1)
-		spent.append(layer.last_step_usec)
-		for id in before:
-			var from = before[id][0]
-			if lanes.way_control[from.way] == Lanes.LIGHT and layer.car_track[id] == from and layer.car_next[id] != null:
-				var line: float = from.length - lanes.way_stop[from.way] + 0.3
-				var light: int = lanes.light(from.way, layer.now)
-				var on: bool = absf(layer.car_next[id].bend) < 0.6
-				if before[id][3] <= line and layer.car_s[id] > line:
-					if light == 0:
-						ran += 1
-						print("On red: bend %.1f, %.1f m/s, had the go-ahead %s, waited %.1f s" % [layer.car_next[id].bend, layer.car_speed[id], before[id][1], layer.car_wait[id]])
-					straight += 1 if on else 0
-				elif on and light == 2 and lanes.light(from.way, layer.now - 2.5) == 2 and from.cars[0] == id and layer.car_speed[id] < 0.2 and line - layer.car_s[id] < 2.3 and layer._may_enter(id, from, layer.car_next[id], 0.0) != Layer.FULL:
-					held += 0.1
-			if before[id][1] == 0 and layer.car_go[id] == 1 and layer.car_track[id] == from:
-				entered += 1
-				var control: int = lanes.way_control[from.way]
-				if control == Lanes.LIGHT and lanes.light(from.way, layer.now) == 0:
-					ran += 1
-				if control in [Lanes.HALT, Lanes.HALT_ALL] and before[id][2] < 0.0:
-					rolled += 1
-		for node in range(lanes.node_curves.size()):
-			var driven: Array = lanes.node_curves[node].filter(func(curve) -> bool: return not curve.cars.is_empty() and not curve.ramp)
-			for a in range(driven.size()):
-				for b in range(a + 1, driven.size()):
-					if lanes.node_control[node] != Junctions.NONE and driven[a].source != driven[b].source and lanes.conflict(driven[a], driven[b]):
-						met += 1
-	spent.sort()
-	print("Junctions, %s: %d cars went in, %d ran a red light, %d rolled a stop sign, %d tenths of a second with crossing paths in use, %d gave up waiting; frames: median %.2f ms, p95 %.2f ms with %d cars" % [label, entered, ran, rolled, met, gave_up, spent[spent.size() / 2] / 1000.0, spent[spent.size() * 19 / 20] / 1000.0, layer.count])
+	var seen: Dictionary = layer.core.DriveChecked(6000, 0.1) # ten minutes
+	var entered: int = seen.entered
+	var ran: int = seen.ran
+	var straight: int = seen.straight
+	var held: float = seen.held
+	print("Junctions, %s: %d cars went in, %d ran a red light, %d rolled a stop sign, %d tenths of a second with crossing paths in use, %d gave up waiting; frames: median %.2f ms, p95 %.2f ms with %d cars" % [label, entered, ran, seen.rolled, seen.met, seen.gave_up, seen.median_usec / 1000.0, seen.p95_usec / 1000.0, layer.count])
 	_check(entered > 500, "cars get through the junctions")
 	print("Going straight on at lights: %d cars, %.0f s held up on green" % [straight, held])
 	# (One may turn into a very short street too late to stop for its light.)
@@ -201,9 +161,9 @@ func _check_driving(layer, lanes, label: String, patience: float) -> void:
 	# (Most of it is fair: giving way to oncoming turns and to traffic still
 	# clearing the junction, and queues backing up from short streets.)
 	_check(held < straight * 2.0, "green means go (%.1f s a car)" % (held / maxf(1.0, straight)))
-	_check(rolled == 0, "nobody rolls through a stop sign")
-	_check(met == 0, "cars on crossing paths take turns")
-	_check(gave_up < entered * patience, "hardly anyone waits for over a minute")
+	_check(seen.rolled == 0, "nobody rolls through a stop sign")
+	_check(seen.met == 0, "cars on crossing paths take turns")
+	_check(seen.gave_up < entered * patience, "hardly anyone waits for over a minute")
 
 
 func _check_turns(lanes, flow: PackedFloat32Array) -> void:
@@ -225,7 +185,7 @@ func _check_turns(lanes, flow: PackedFloat32Array) -> void:
 
 
 func _run_counts(layer, label: String) -> void:
-	layer.refresh_wait = 0.0
+	layer.sample_wait = 0.0
 	for _step in range(3000): # settle: 5 minutes
 		layer.advance(0.1)
 	var sum := 0.0
@@ -244,20 +204,16 @@ func _run_counts(layer, label: String) -> void:
 
 
 func _check_spacing(layer) -> void:
-	var listed := 0
-	for track in layer.active:
-		listed += track.cars.size()
-		for index in range(1, track.cars.size()):
-			if layer.car_s[track.cars[index]] > layer.car_s[track.cars[index - 1]]:
-				_check(false, "cars in a lane keep their order")
-	_check(listed == layer.count, "every car is in one lane (%d of %d)" % [listed, layer.count])
+	var spacing: Dictionary = layer.core.Spacing()
+	_check(spacing.disorder == 0, "cars in a lane keep their order (%d out of order)" % spacing.disorder)
+	_check(spacing.listed == spacing.count, "every car is in one lane (%d of %d)" % [spacing.listed, spacing.count])
 
 
 ## A queue longer than its road: cars stand at its end and on into the streets behind.
 func _check_queue(layer, lanes, region) -> void:
 	var busiest := -1
 	for way in range(lanes.way_from.size()):
-		if lanes.sources[lanes.way_source[way]][0] == 0 and layer._storage(way) < 60.0 and layer.flow[way] > 0.0 and (busiest < 0 or layer.flow[way] > layer.flow[busiest]):
+		if lanes.sources[lanes.way_source[way]][0] == 0 and layer.core.StorageOf(way) < 60.0 and layer.core.FlowOf(way) > 0.0 and (busiest < 0 or layer.core.FlowOf(way) > layer.core.FlowOf(busiest)):
 			busiest = way
 	var source: Array = lanes.sources[lanes.way_source[busiest]]
 	var before: Callable = layer.road_sample
@@ -268,11 +224,9 @@ func _check_queue(layer, lanes, region) -> void:
 		return sample
 	for _step in range(1200):
 		layer.advance(0.1)
-	var queued := 0.0
-	for way in range(lanes.way_from.size()):
-		queued += layer.queue[way]
+	var queued: float = layer.core.QueuedTotal()
 	var standing: int = _standing(layer)
-	print("Queue of 150: %.0f placed on streets, %d cars standing on them, %d on the road itself (room for %.0f)" % [queued, standing, layer.way_count[busiest], layer._storage(busiest)])
+	print("Queue of 150: %.0f placed on streets, %d cars standing on them, %d on the road itself (room for %.0f)" % [queued, standing, layer.core.WayCount(busiest), layer.core.StorageOf(busiest)])
 	_check(queued > 130.0, "a long queue spills into the streets behind")
 	_check(standing > 110 and standing < 200, "the queue's cars stand in line")
 	_check_spacing(layer)
@@ -283,12 +237,7 @@ func _standing(layer) -> int:
 	var result := 0
 	for _step in range(720):
 		layer.advance(0.1)
-		for track in layer.active:
-			if track.target != null or layer.queue[track.way] < 0.5:
-				continue
-			for id in track.cars:
-				if layer.car_speed[id] < 2.0:
-					result += 1
+		result += layer.core.StandingInQueues()
 	return roundi(result / 720.0)
 
 

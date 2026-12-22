@@ -56,19 +56,9 @@ func _run() -> void:
 		var cars = view.cars_node
 		if cars == null or cars.lanes == null:
 			continue
-		var expected := 0.0
-		for way in range(cars.flow.size()):
-			expected += cars.expected(way)
-		var halted := 0
+		var expected: float = cars.expected_total()
+		var halted: int = cars.core.StandingInQueues()
 		var slow := 0
-		# The cars on the lanes (freed places keep their last values).
-		for way in range(cars.flow.size()):
-			for track in cars.lanes.way_tracks[way]:
-				for id in track.cars:
-					if cars.car_speed[id] < 0.5:
-						halted += 1
-					elif cars.car_speed[id] < 3.0:
-						slow += 1
 		var hour: float = fposmod(main.calendar_clock.unix_seconds / 3600.0, 24.0)
-		print("t %5.0f s  game %05.2f h  cars %4d  expected %6.1f  standing %4d  slow %4d  pace %.0f" % [elapsed, hour, cars.count, expected, halted, slow, cars.pace])
+		print("t %5.0f s  game %05.2f h  cars %4d  expected %6.1f  standing in queues %4d  slow %4d  pace %.0f" % [elapsed, hour, cars.count, expected, halted, slow, cars.pace])
 	quit(0)
