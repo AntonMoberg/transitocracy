@@ -49,6 +49,7 @@ var threaded: bool = false
 var finish_job: Dictionary = {}
 var build_job: Dictionary = {}
 var link_step = null # the C# step of the main roads (MultiScaleTraffic._link_step)
+var link_step_sent: Dictionary = {} # what it returned last, so it keeps it
 var revenue_sink: Dictionary = {}
 
 

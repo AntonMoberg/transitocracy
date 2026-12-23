@@ -48,6 +48,19 @@ C# (scripts/cs/sim):
   work on plain arrays.
 - Typed GDScript arrays (`Array[PackedFloat32Array]`) are filled with
   `assign` from what C# returns.
+- Garbage that survives is what makes a collection pause long, and Godot's
+  wrappers (`Variant` holding a string, array or dictionary, `StringName`,
+  `Godot.Collections.Array`/`Dictionary`) each carry a finalizer. So:
+  parameters and results are typed (`float[]`, `Vector2[]`, `int[]`, which
+  cross without wrappers); a `Variant` made or read is disposed (`using var
+  value = table[i]`, `using var value = Variant.CreateFrom(span)` before
+  `rows.Add(value)`); dictionary keys and method names are cached statically
+  (`TrafficCore.Keys`, `TrafficCore.Calls`); buffers that live across calls
+  are reused. `GcStats` reports collections and pauses; the scaling benchmark
+  prints them per speed.
+- A step whose inputs did not change is not sent them again
+  (`link_step_sent` in MultiScaleTraffic): GDScript packed arrays are shared,
+  not copied on write, so what was sent is kept as a `duplicate()`.
 - A GDScript scene script that fails to compile never calls `quit`: a tool
   run that hangs at start has a parse error.
 

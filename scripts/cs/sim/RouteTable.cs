@@ -16,22 +16,26 @@ public partial class RouteTable : RefCounted
 
 	public int Count => count;
 
-	internal static RouteTable FromPaths(int[][][] paths)
+	/// From each origin's routes in one array (`edges`, destinations in
+	/// order) and their lengths.
+	internal static RouteTable FromRows(int[][] edges, int[][] lengths)
 	{
-		var table = new RouteTable { count = paths.Length };
+		var table = new RouteTable { count = edges.Length };
 		table.start = new int[table.count * table.count + 1];
 		int total = 0;
 		for (int o = 0; o < table.count; o++)
 			for (int d = 0; d < table.count; d++)
 			{
 				table.start[o * table.count + d] = total;
-				total += paths[o][d].Length;
+				total += lengths[o][d];
 			}
 		table.start[^1] = total;
 		table.edges = new int[total];
-		for (int o = 0; o < table.count; o++)
-			for (int d = 0; d < table.count; d++)
-				paths[o][d].CopyTo(table.edges, table.start[o * table.count + d]);
+		for (int o = 0, at = 0; o < table.count; o++)
+		{
+			edges[o].CopyTo(table.edges, at);
+			at += edges[o].Length;
+		}
 		return table;
 	}
 
@@ -84,7 +88,7 @@ public partial class RouteTable : RefCounted
 		int groups = gateways.Length;
 		for (int og = fromRow; og < Math.Min(toRow, groups); og++)
 		{
-			var row = grouped[og].AsFloat32Array();
+			var row = Routing.Row(grouped, og);
 			for (int dg = 0; dg < groups; dg++)
 			{
 				float cars = row[dg];

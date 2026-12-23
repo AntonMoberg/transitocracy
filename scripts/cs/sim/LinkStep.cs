@@ -56,15 +56,70 @@ public partial class LinkStep : RefCounted
 		nodes = junctionCapacity.Length;
 	}
 
-	/// Returns {queues, served_bin, served_hour, time_bin, arrivals, served,
-	/// speed (km/h), peak (the most a link was asked for against its capacity),
-	/// cars (let through in all), revenue: {area id: money}}.
-	public GDict Step(float fraction, Vector2[] queues, Vector2[] arriving, Vector2[] lastServed, Vector2[] servedBin, Vector2[] servedHour, Vector2[] timeBin)
+	// What the steps carry from one to the next, kept here so each step is
+	// sent only what GDScript changed (the Set* calls), and buffers reused.
+	// Typed arguments and results only: a Godot dictionary or Variant made
+	// here would leave a finalizer for the C# collector, and a step runs up to
+	// a hundred times a second.
+	Vector2[] queues, arriving, lastServed, servedBin, servedHour, timeBin;
+	Vector2[] free, provisional, lastArrivals, served, speed;
+	float[] nodeLoad, nodeScale;
+	readonly System.Collections.Generic.Dictionary<int, double> revenue = new();
+	float peak;
+	double cars;
+
+	public void SetQueues(Vector2[] value) => queues = value;
+	public void SetArriving(Vector2[] value) => arriving = value; // cars an hour
+	public void SetLastServed(Vector2[] value) => lastServed = value;
+	public void SetServedBin(Vector2[] value) => servedBin = value;
+	public void SetServedHour(Vector2[] value) => servedHour = value;
+	public void SetTimeBin(Vector2[] value) => timeBin = value;
+
+	public Vector2[] Queues() => queues;
+	public Vector2[] ServedBin() => servedBin;
+	public Vector2[] ServedHour() => servedHour;
+	public Vector2[] TimeBin() => timeBin;
+	public Vector2[] Arrivals() => lastArrivals; // cars an hour arriving
+	public Vector2[] Served() => lastServed; // cars an hour let through
+	public Vector2[] Speed() => speed; // km/h
+	/// The most a link was asked for against its capacity in the last step.
+	public float Peak() => peak;
+	/// Cars let through in all in the last step.
+	public double Cars() => cars;
+	/// The last step's revenue: area ids, and money for each.
+	public int[] RevenueAreas()
 	{
-		var free = Waits(lastServed);
+		var areas = new int[revenue.Count];
+		revenue.Keys.CopyTo(areas, 0);
+		return areas;
+	}
+	public double[] RevenueMoney()
+	{
+		var money = new double[revenue.Count];
+		revenue.Values.CopyTo(money, 0);
+		return money;
+	}
+
+	/// A step of `fraction` of an hour, from what was set (all of it before
+	/// the first step) or the last step left.
+	public void Step(float fraction)
+	{
+		if (free == null || free.Length != links)
+		{
+			free = new Vector2[links];
+			provisional = new Vector2[links];
+			lastArrivals = new Vector2[links];
+			served = new Vector2[links];
+			speed = new Vector2[links];
+		}
+		if (nodeLoad == null || nodeLoad.Length != nodes)
+		{
+			nodeLoad = new float[nodes];
+			nodeScale = new float[nodes];
+		}
+		Waits(lastServed, free);
 		for (int i = 0; i < links; i++) free[i] += driving[i];
-		var provisional = new Vector2[links];
-		var nodeLoad = new float[nodes];
+		Array.Clear(nodeLoad);
 		for (int i = 0; i < links; i++)
 		{
 			Vector2 available = queues[i] + arriving[i] * fraction;
@@ -74,15 +129,11 @@ public partial class LinkStep : RefCounted
 			nodeLoad[to[i]] += candidate.X;
 			nodeLoad[from[i]] += candidate.Y;
 		}
-		var nodeScale = new float[nodes];
 		for (int n = 0; n < nodes; n++)
 			nodeScale[n] = MathF.Min(1f, junctionCapacity[n] * fraction / MathF.Max(0.000001f, nodeLoad[n]));
-		var lastArrivals = new Vector2[links];
-		var served = new Vector2[links];
-		var speed = new Vector2[links];
-		var revenue = new System.Collections.Generic.Dictionary<int, double>();
-		float peak = 0f;
-		double cars = 0;
+		revenue.Clear();
+		peak = 0f;
+		cars = 0;
 		float perStep = MathF.Max(0.000001f, fraction);
 		for (int i = 0; i < links; i++)
 		{
@@ -106,21 +157,10 @@ public partial class LinkStep : RefCounted
 			if (feeAreaReverse[i] >= 0) Add(revenue, feeAreaReverse[i], through.Y * feeReverse[i]);
 			cars += through.X + through.Y;
 		}
-		var money = new GDict();
-		foreach (var (area, value) in revenue) money[area] = value;
-		return new GDict
-		{
-			["queues"] = queues,
-			["served_bin"] = servedBin,
-			["served_hour"] = servedHour,
-			["time_bin"] = timeBin,
-			["arrivals"] = lastArrivals,
-			["served"] = served,
-			["speed"] = speed,
-			["peak"] = peak,
-			["cars"] = cars,
-			["revenue"] = money,
-		};
+		// The served counts become the next step's last_served, which the step
+		// keeps (the arrays returned are copies).
+		(lastServed, served) = (served, lastServed ?? new Vector2[links]);
+		if (served.Length != links) served = new Vector2[links];
 	}
 
 	static void Add(System.Collections.Generic.Dictionary<int, double> revenue, int area, float value)
@@ -131,10 +171,14 @@ public partial class LinkStep : RefCounted
 
 	/// Minutes lost at each link's end in the last step's traffic
 	/// (JunctionDelays.now).
-	Vector2[] Waits(Vector2[] flows)
+	void Waits(Vector2[] flows, Vector2[] result)
 	{
-		if (flows.Length != usual.Length) return (Vector2[])usual.Clone();
-		var result = new Vector2[usual.Length];
+		if (flows == null || flows.Length != usual.Length)
+		{
+			Array.Copy(usual, result, Math.Min(usual.Length, result.Length));
+			return;
+		}
+		Array.Clear(result);
 		for (int index = 0; index < places.Length / 4; index++)
 		{
 			int at = index * 4;
@@ -149,7 +193,6 @@ public partial class LinkStep : RefCounted
 			if ((places[at] & 1) == 0) result[link].X += wait;
 			else result[link].Y += wait;
 		}
-		return result;
 	}
 
 	/// Seconds a car waits at the end of a way (TrafficLanes.wait_seconds).

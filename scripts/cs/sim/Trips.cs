@@ -144,13 +144,27 @@ public partial class Trips : RefCounted
 	public static float CarShare(float distance, float parkingFee, float lineMinutes, float byCar) =>
 		Shares(distance, parkingFee, lineMinutes, byCar).X;
 
+	// The day's inputs to HourDemand, set once a day (SetDay), and its
+	// output buffer, reused hour to hour.
+	float[] dayShares, daySpend, hourCars;
+	readonly object hourLock = new();
+
+	/// The car share of each pair (CarShares, origin-major) and each
+	/// neighbourhood's shopping spend, the same all day.
+	public void SetDay(float[] shares, float[] spend)
+	{
+		dayShares = shares;
+		daySpend = spend;
+	}
+
 	/// An hour's cars between each pair (MultiScaleTraffic._build_hour_demand):
-	/// the hour's trips by purpose in cars, by `shares` (CarShares), with vans
-	/// (`withVans`) on top. Also, per destination, the shopping money spent
-	/// there (outbound shopping visits times the visitor's `spend`) and the cars
-	/// arriving to park (outbound trips driven). Returns {detailed: Array of
-	/// PackedFloat32Array, spent: PackedFloat32Array, parked: PackedFloat32Array}.
-	public Godot.Collections.Dictionary HourDemand(float[] shares, GArray work, GArray shopping, GArray social, GArray workOut, GArray shoppingOut, GArray socialOut, float[] spend, float withVans, Vector3 perCar)
+	/// the hour's trips by purpose in cars, by the day's shares (SetDay), with
+	/// vans (`withVans`) on top. Also, per destination, the shopping money
+	/// spent there (outbound shopping visits times the visitor's spend) and the
+	/// cars arriving to park (outbound trips driven). Returns {detailed: Array
+	/// of PackedFloat32Array, spent: PackedFloat32Array, parked:
+	/// PackedFloat32Array}.
+	public Godot.Collections.Dictionary HourDemand(GArray work, GArray shopping, GArray social, GArray workOut, GArray shoppingOut, GArray socialOut, float withVans, Vector3 perCar)
 	{
 		var w = Routing.Rows(work);
 		var sh = Routing.Rows(shopping);
@@ -158,44 +172,50 @@ public partial class Trips : RefCounted
 		var wo = Routing.Rows(workOut);
 		var sho = Routing.Rows(shoppingOut);
 		var soo = Routing.Rows(socialOut);
+		var shares = dayShares;
+		var spend = daySpend;
 		int count = w.Length;
-		var detailed = new float[count][];
-		var spentRows = new double[count][];
-		var parkedRows = new double[count][];
-		Parallel.For(0, count, o =>
+		lock (hourLock)
 		{
-			var row = new float[count];
-			var spent = new double[count];
-			var parked = new double[count];
-			for (int d = 0; d < count; d++)
+			if (hourCars == null || hourCars.Length != count * count) hourCars = new float[count * count];
+			var cars = hourCars;
+			Parallel.For(0, count, o =>
 			{
-				if (o == d)
+				var row = new Span<float>(cars, o * count, count);
+				row.Clear();
+				for (int d = 0; d < count; d++)
 				{
-					spent[d] += sho[o][d] * spend[o];
-					continue;
+					if (o == d) continue;
+					float workTrips = w[o][d], shopTrips = sh[o][d], socialTrips = so[o][d];
+					if (workTrips + shopTrips + socialTrips < 0.00001f) continue;
+					row[d] = shares[o * count + d] * withVans * (workTrips / perCar.X + shopTrips / perCar.Y + socialTrips / perCar.Z);
 				}
-				float workTrips = w[o][d], shopTrips = sh[o][d], socialTrips = so[o][d];
-				if (workTrips + shopTrips + socialTrips < 0.00001f) continue;
-				float share = shares[o * count + d];
-				row[d] = share * withVans * (workTrips / perCar.X + shopTrips / perCar.Y + socialTrips / perCar.Z);
-				spent[d] += sho[o][d] * spend[o];
-				parked[d] += share * (wo[o][d] / perCar.X + sho[o][d] / perCar.Y + soo[o][d] / perCar.Z);
-			}
-			detailed[o] = row;
-			spentRows[o] = spent;
-			parkedRows[o] = parked;
-		});
-		var spentBy = new float[count];
-		var parkedBy = new float[count];
-		for (int o = 0; o < count; o++)
-			for (int d = 0; d < count; d++)
+			});
+			// Spent and parked per destination, summed over origins in order so
+			// the totals come out the same every run.
+			var spent = new float[count];
+			var parked = new float[count];
+			Parallel.For(0, count, d =>
 			{
-				spentBy[d] += (float)spentRows[o][d];
-				parkedBy[d] += (float)parkedRows[o][d];
+				float spentSum = 0f, parkedSum = 0f;
+				for (int o = 0; o < count; o++)
+				{
+					if (o != d && w[o][d] + sh[o][d] + so[o][d] < 0.00001f) continue;
+					spentSum += sho[o][d] * spend[o];
+					if (o != d)
+						parkedSum += shares[o * count + d] * (wo[o][d] / perCar.X + sho[o][d] / perCar.Y + soo[o][d] / perCar.Z);
+				}
+				spent[d] = spentSum;
+				parked[d] = parkedSum;
+			});
+			var rows = new GArray();
+			for (int o = 0; o < count; o++)
+			{
+				using var value = Variant.CreateFrom(new Span<float>(cars, o * count, count));
+				rows.Add(value);
 			}
-		var rows = new GArray();
-		foreach (var row in detailed) rows.Add(row);
-		return new Godot.Collections.Dictionary { ["detailed"] = rows, ["spent"] = spentBy, ["parked"] = parkedBy };
+			return new Godot.Collections.Dictionary { ["detailed"] = rows, ["spent"] = spent, ["parked"] = parked };
+		}
 	}
 
 	static readonly string[] TableNames = { "work_matrix", "shopping_matrix", "social_matrix", "work_out_matrix", "work_return_matrix", "shopping_out_matrix", "shopping_return_matrix", "social_out_matrix", "social_return_matrix", "all_matrix" };
@@ -213,82 +233,84 @@ public partial class Trips : RefCounted
 		var soc = Routing.Rows(social);
 		var prev = Routing.Rows(previousSocial);
 		int count = work.Length;
-		var hours = new float[24][][][];
-		var totals = new double[24, 3];
-		var peaks = new float[24, 4];
+		var entries = new Godot.Collections.Dictionary[24];
 		Parallel.For(0, 24, hour =>
 		{
-			var tables = new float[10][][];
-			for (int t = 0; t < 10; t++)
-			{
-				tables[t] = new float[count][];
-				for (int o = 0; o < count; o++) tables[t][o] = new float[count];
-			}
-			double workTotal = 0, shopTotal = 0, socialTotal = 0;
 			float wo = workOut[hour] * workScale, wb = workBack[hour] * workScale, so = shoppingOut[hour], sb = shoppingBack[hour], co = socialOut[hour];
 			float today = socialBackToday[hour], yesterday = socialBackYesterday[hour];
+			// Each origin's row of the ten tables, built in one buffer and
+			// handed to Godot (native memory) at once, so the day's tables
+			// leave no C# garbage behind.
+			var cells = new float[10 * count];
+			var tables = new GArray[10];
+			for (int t = 0; t < 10; t++) tables[t] = new GArray();
+			double workTotal = 0, shopTotal = 0, socialTotal = 0;
 			for (int o = 0; o < count; o++)
+			{
 				for (int d = 0; d < count; d++)
 				{
-					float workOutTrips = work[o][d] * wo;
-					float workBackTrips = work[d][o] * wb;
-					float shopOutTrips = shop[o][d] * so;
-					float shopBackTrips = shop[d][o] * sb;
-					float socialOutTrips = soc[o][d] * co;
-					float socialBackTrips = soc[d][o] * today + prev[d][o] * yesterday;
-					float w = workOutTrips + workBackTrips, sh = shopOutTrips + shopBackTrips, sc = socialOutTrips + socialBackTrips;
-					tables[0][o][d] = w;
-					tables[1][o][d] = sh;
-					tables[2][o][d] = sc;
-					tables[3][o][d] = workOutTrips;
-					tables[4][o][d] = workBackTrips;
-					tables[5][o][d] = shopOutTrips;
-					tables[6][o][d] = shopBackTrips;
-					tables[7][o][d] = socialOutTrips;
-					tables[8][o][d] = socialBackTrips;
-					tables[9][o][d] = w + sh + sc;
-					workTotal += w;
-					shopTotal += sh;
-					socialTotal += sc;
+					Cell(work, shop, soc, prev, o, d, wo, wb, so, sb, co, today, yesterday, cells, d, count);
+					workTotal += cells[d];
+					shopTotal += cells[count + d];
+					socialTotal += cells[2 * count + d];
 				}
+				for (int t = 0; t < 10; t++)
+				{
+					// Disposed once copied: no finalizer left for the collector.
+					using var value = Variant.CreateFrom(new Span<float>(cells, t * count, count));
+					tables[t].Add(value);
+				}
+			}
+			// The most trips one way more than the other (social: either way).
+			var pair = new float[20];
 			float peakAll = 1f, peakWork = 1f, peakShop = 1f, peakSocial = 1f;
 			for (int a = 0; a < count; a++)
 				for (int b = a + 1; b < count; b++)
 				{
-					peakAll = MathF.Max(peakAll, MathF.Abs(tables[9][a][b] - tables[9][b][a]));
-					peakWork = MathF.Max(peakWork, MathF.Abs(tables[0][a][b] - tables[0][b][a]));
-					peakShop = MathF.Max(peakShop, MathF.Abs(tables[1][a][b] - tables[1][b][a]));
-					peakSocial = MathF.Max(peakSocial, MathF.Max(tables[2][a][b], tables[2][b][a]));
+					Cell(work, shop, soc, prev, a, b, wo, wb, so, sb, co, today, yesterday, pair, 0, 1);
+					Cell(work, shop, soc, prev, b, a, wo, wb, so, sb, co, today, yesterday, pair, 10, 1);
+					peakAll = MathF.Max(peakAll, MathF.Abs(pair[9] - pair[19]));
+					peakWork = MathF.Max(peakWork, MathF.Abs(pair[0] - pair[10]));
+					peakShop = MathF.Max(peakShop, MathF.Abs(pair[1] - pair[11]));
+					peakSocial = MathF.Max(peakSocial, MathF.Max(pair[2], pair[12]));
 				}
-			hours[hour] = tables;
-			totals[hour, 0] = workTotal;
-			totals[hour, 1] = shopTotal;
-			totals[hour, 2] = socialTotal;
-			peaks[hour, 0] = peakAll;
-			peaks[hour, 1] = peakWork;
-			peaks[hour, 2] = peakShop;
-			peaks[hour, 3] = peakSocial;
+			var entry = new Godot.Collections.Dictionary();
+			for (int t = 0; t < 10; t++) entry[TableNames[t]] = tables[t];
+			entry["work_total"] = workTotal;
+			entry["shopping_total"] = shopTotal;
+			entry["social_total"] = socialTotal;
+			entry["peak_all"] = peakAll;
+			entry["peak_work"] = peakWork;
+			entry["peak_shopping"] = peakShop;
+			entry["peak_social"] = peakSocial;
+			entries[hour] = entry;
 		});
 		var result = new GArray();
-		for (int hour = 0; hour < 24; hour++)
-		{
-			var entry = new Godot.Collections.Dictionary();
-			for (int t = 0; t < 10; t++)
-			{
-				var rows = new GArray();
-				foreach (var row in hours[hour][t]) rows.Add(row);
-				entry[TableNames[t]] = rows;
-			}
-			entry["work_total"] = totals[hour, 0];
-			entry["shopping_total"] = totals[hour, 1];
-			entry["social_total"] = totals[hour, 2];
-			entry["peak_all"] = peaks[hour, 0];
-			entry["peak_work"] = peaks[hour, 1];
-			entry["peak_shopping"] = peaks[hour, 2];
-			entry["peak_social"] = peaks[hour, 3];
-			result.Add(entry);
-		}
+		foreach (var entry in entries) result.Add(entry);
 		return result;
+	}
+
+	/// The ten tables' values for trips from o to d in an hour (TableNames'
+	/// order), into `into` at `at + t * stride`.
+	static void Cell(float[][] work, float[][] shop, float[][] soc, float[][] prev, int o, int d, float wo, float wb, float so, float sb, float co, float today, float yesterday, float[] into, int at, int stride)
+	{
+		float workOutTrips = work[o][d] * wo;
+		float workBackTrips = work[d][o] * wb;
+		float shopOutTrips = shop[o][d] * so;
+		float shopBackTrips = shop[d][o] * sb;
+		float socialOutTrips = soc[o][d] * co;
+		float socialBackTrips = soc[d][o] * today + prev[d][o] * yesterday;
+		float w = workOutTrips + workBackTrips, sh = shopOutTrips + shopBackTrips, sc = socialOutTrips + socialBackTrips;
+		into[at] = w;
+		into[at + stride] = sh;
+		into[at + 2 * stride] = sc;
+		into[at + 3 * stride] = workOutTrips;
+		into[at + 4 * stride] = workBackTrips;
+		into[at + 5 * stride] = shopOutTrips;
+		into[at + 6 * stride] = shopBackTrips;
+		into[at + 7 * stride] = socialOutTrips;
+		into[at + 8 * stride] = socialBackTrips;
+		into[at + 9 * stride] = w + sh + sc;
 	}
 
 	/// A day's trips split by mode for each origin (TripChoices.daily): per
