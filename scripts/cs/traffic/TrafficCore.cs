@@ -81,6 +81,8 @@ public partial class TrafficCore : RefCounted
 	bool samplesNew;
 	float refreshWait;
 	float sinceCorrection;
+	bool overfull; // more cars than the counts want: no new trips start
+
 	public bool Fresh; // the counts were put right since the cars were cleared
 
 	// Per car (and bus, tram and cyclist); freed ids are reused.
@@ -539,7 +541,9 @@ public partial class TrafficCore : RefCounted
 				missingSum += target - wayCount[way];
 				missing.Add((way, missingSum));
 			}
-			else if (wayCount[way] > target + 1f) surplus.Add(way);
+			// Half a car over is surplus: in the evening the extra cars are spread
+			// one to a quiet street (0.3 expected), none of them "one too many".
+			else if (wayCount[way] >= target + 0.5f) surplus.Add(way);
 		}
 		if (everything) return;
 		float slack = 2f * MathF.Sqrt(freeTotal) + 1f;
@@ -548,6 +552,7 @@ public partial class TrafficCore : RefCounted
 		// where longer went by (a busy frame, fast streets).
 		float gain = Math.Clamp(0.5f * sinceCorrection / RefreshSeconds, 0.5f, 1f);
 		sinceCorrection = 0f;
+		overfull = error < -slack;
 		if (error > slack && missingSum > 0f)
 		{
 			int n = (int)MathF.Ceiling((error - slack) * gain);
@@ -586,7 +591,7 @@ public partial class TrafficCore : RefCounted
 				{
 					if (toGo <= 0) break;
 					off.TryGetValue(way, out int gone);
-					if (wayCount[way] - gone <= targets[way] * scale + 1f) continue;
+					if (wayCount[way] - gone < targets[way] * scale + 0.5f) continue;
 					bool sent = false;
 					foreach (var lane in Net.WayTracks[way])
 					{
@@ -800,7 +805,9 @@ public partial class TrafficCore : RefCounted
 	/// New trips where junctions send out more cars than reach them.
 	void StartTrips(float delta)
 	{
-		if (startsTotal <= 0f || delta <= 0f) return;
+		// While cars are being sent off (the evening), new ones would only pull
+		// out to park again.
+		if (startsTotal <= 0f || delta <= 0f || overfull) return;
 		int n = Random.Poisson(startsTotal * delta);
 		for (int car = 0; car < n; car++)
 		{

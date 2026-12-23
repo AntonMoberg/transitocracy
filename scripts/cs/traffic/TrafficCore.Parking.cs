@@ -106,7 +106,9 @@ public partial class TrafficCore
 		serveWait = ServeSeconds;
 		var wanted = host.Call("p_need").AsGodotDictionary();
 		if (wanted.ContainsKey("arrive")) Deliver(wanted["arrive"].AsGodotDictionary());
-		else if (wanted.ContainsKey("leave"))
+		// A car leaves its bay only while the streets want more cars: else it
+		// would pull out only to be sent to park again (CorrectCounts).
+		else if (wanted.ContainsKey("leave") && !overfull)
 		{
 			var spot = wanted["leave"].AsGodotDictionary();
 			var lane = LaneFor(spot);

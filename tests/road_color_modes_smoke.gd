@@ -165,5 +165,6 @@ func _play(main, seconds: int, delta: float) -> void:
 	var started: int = main.traffic_state.unix_seconds
 	for frame in range(40):
 		main._process(delta)
+		main._finish_sim() # as SimJoin does at the frame's end
 		if main.traffic_state.unix_seconds - started >= seconds:
 			return
