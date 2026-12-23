@@ -382,8 +382,7 @@ public partial class TrafficCore : RefCounted
 		if (!samplesNew && !Fresh) return; // nothing read yet
 		samplesNew = false;
 		refreshWait = RefreshSeconds;
-		for (int node = 0; node < nodeDirty.Length; node++)
-			if (nodeDirty[node]) ReadNode(node);
+		ReadNodes();
 		SpillQueues();
 		if (!Fresh) Fleet.SetOff(0f, true);
 		DropOutside();
@@ -391,9 +390,36 @@ public partial class TrafficCore : RefCounted
 		Fresh = true;
 	}
 
-	void ReadNode(int node)
+	readonly List<int> dirtyNodes = new();
+
+	/// The turn tables of the junctions whose streets' flows changed: at speed
+	/// nearly every junction in view, every reading. Each table depends only on
+	/// its own junction, so they are worked out in parallel; the starts add up
+	/// here, in junction order.
+	void ReadNodes()
 	{
-		nodeDirty[node] = false;
+		dirtyNodes.Clear();
+		for (int node = 0; node < nodeDirty.Length; node++)
+			if (nodeDirty[node])
+			{
+				nodeDirty[node] = false;
+				dirtyNodes.Add(node);
+			}
+		if (dirtyNodes.Count < 64)
+			foreach (int node in dirtyNodes) nodeTurns[node] = NodeTurns(node);
+		else
+			System.Threading.Tasks.Parallel.For(0, dirtyNodes.Count, i => nodeTurns[dirtyNodes[i]] = NodeTurns(dirtyNodes[i]));
+		foreach (int node in dirtyNodes)
+		{
+			float starts = 0f;
+			foreach (float value in nodeTurns[node][^1]) starts += value / 3600f;
+			startsTotal += starts - nodeStarts[node];
+			nodeStarts[node] = starts;
+		}
+	}
+
+	float[][] NodeTurns(int node)
+	{
 		var rows = Net.Turns(node, flow, nodeTurns[node]);
 		if (wayLive.Length != 0)
 		{
@@ -409,11 +435,7 @@ public partial class TrafficCore : RefCounted
 				if (!Live(leaving[c])) start[c] = 0f;
 			start[leaving.Length] = 0f;
 		}
-		nodeTurns[node] = rows;
-		float starts = 0f;
-		foreach (float value in rows[^1]) starts += value / 3600f;
-		startsTotal += starts - nodeStarts[node];
-		nodeStarts[node] = starts;
+		return rows;
 	}
 
 	float Storage(int way)
@@ -513,10 +535,16 @@ public partial class TrafficCore : RefCounted
 
 	/// Flows keep the counts right by themselves; this catches up when the clock
 	/// outruns the cars (fast game speeds, a jump in time) and fills queues.
+	// CorrectCounts' buffers, reused: it runs on every reading.
+	float[] countTargets = Array.Empty<float>();
+	readonly List<(int way, float sum)> countMissing = new();
+	readonly List<int> countSurplus = new();
+
 	void CorrectCounts(bool everything)
 	{
 		int ways = Net.Ways;
-		var targets = new float[ways];
+		if (countTargets.Length != ways) countTargets = new float[ways];
+		var targets = countTargets;
 		float total = 0f;
 		for (int way = 0; way < ways; way++)
 		{
@@ -524,9 +552,11 @@ public partial class TrafficCore : RefCounted
 			total += targets[way];
 		}
 		float scale = Math.Min(1f, MaxCars / Math.Max(1f, total));
-		var missing = new List<(int way, float sum)>();
+		var missing = countMissing;
+		missing.Clear();
 		float missingSum = 0f;
-		var surplus = new List<int>();
+		var surplus = countSurplus;
+		surplus.Clear();
 		float freeTotal = 0f;
 		int freeCount = 0;
 		for (int way = 0; way < ways; way++)
