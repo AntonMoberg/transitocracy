@@ -57,6 +57,7 @@ func _run() -> void:
 	var layer = view.cars_node
 	main.process_mode = Node.PROCESS_MODE_DISABLED # on our clock now
 	layer.pace = 1.0
+	layer.view_camera = null # cars on every street, not only in the camera's window
 	layer.region = region
 	layer.local_districts = state.local_districts
 	layer.road_sample = func(index: int, _link) -> Vector4:
@@ -70,10 +71,11 @@ func _run() -> void:
 	# A crowd.
 	for index in range(layer.people.targets.size()):
 		layer.people.targets[index] = layer.people.targets[index] * 4.0
+	layer.people.targets = layer.people.targets # the core takes a copy
 	layer.bikes.target *= 3.0
 	_watch(layer, 6000, "a crowd")
 	layer.show_people(false)
-	_check(layer.people.count == 0 and layer.bikes.riders.is_empty(), "nobody is left once out of sight")
+	_check(layer.people.count == 0 and layer.bikes.count == 0, "nobody is left once out of sight")
 	var without: Dictionary = _watch(layer, 3000, "nobody")
 	_check(with.standing < without.standing + 0.15, "cars still get through")
 	print("People: %s" % ("PASS" if failures == 0 else "%d FAILED" % failures))
@@ -96,81 +98,17 @@ func _check_ways(ways, lanes) -> void:
 
 
 func _watch(layer, steps: int, label: String) -> Dictionary:
-	var lanes = layer.lanes
-	var people = layer.people
 	for _settle in range(600):
 		layer.advance(0.1)
-	var sums := Vector4.ZERO
-	var hit: Dictionary = {}
-	var bumped: Dictionary = {}
-	var against := 0
-	var crossed := 0
-	var on_road: Dictionary = {}
-	var slowest := 0.0
-	var waits := 0.0
-	var spent: Array = []
-	for step in range(steps):
-		layer.advance(0.1)
-		spent.append(layer.last_step_usec)
-		sums += Vector4(people.count, layer.bikes.riders.size(), layer.count, 1.0)
-		var on_now: Dictionary = {}
-		for id in range(people.place.size()):
-			var walk = people.place[id]
-			if walk == null:
-				continue
-			slowest = maxf(slowest, people.waited[id])
-			if walk.node < 0:
-				continue
-			on_now[id] = true
-			if not on_road.has(id):
-				crossed += 1
-				for way in walk.ways_in:
-					if lanes.way_control[way] == Lanes.LIGHT and lanes.light(way, layer.now) != 0:
-						against += 1
-		on_road = on_now
-		for track in layer.active:
-			for car in track.cars:
-				waits += 0.1 if layer.car_speed[car] < 0.3 and layer.car_ride[car] < 0 else 0.0
-		if step % 2 == 1:
-			continue
-		# Anyone on a crosswalk under a car, bus or tram?
-		for walk in people.ways.walks:
-			if walk.node < 0 or walk.people.is_empty():
-				continue
-			var near: Array = []
-			for curve in lanes.node_curves[walk.node]:
-				near.append(curve)
-			for way in walk.ways_in + walk.ways_out:
-				near.append_array(lanes.way_tracks[way])
-			for track in near:
-				for car in track.cars:
-					if layer.car_size[car] < 0.9:
-						continue
-					var at: Dictionary = Routes.sample(track.points, clampf(layer.car_s[car], 0.0, track.length))
-					for id in walk.people:
-						var away: Vector2 = Footways._at(walk.points, people.s[id]) - at.point
-						if absf(away.dot(at.direction)) < 2.3 and absf(away.cross(at.direction)) < 1.0:
-							hit["%d:%d" % [car, id]] = [snappedf(layer.car_speed[car], 0.1), "lane" if track.target == null else "curve", layer.car_go[car], walk.ways_in.has(track.way), snappedf(layer.car_s[car], 0.1), snappedf(track.length, 0.1), lanes.way_control[walk.ways_in[0]], layer.car_ride[car]]
-		for rider in layer.bikes.riders:
-			var on: Dictionary = Routes.sample(rider.track.points, clampf(layer.car_s[rider.id], 0.0, rider.track.length))
-			var side := Vector2(-on.direction.y, on.direction.x)
-			var bike: Vector2 = on.point + side * layer.bikes.EDGE_M
-			if rider.track.target == null:
-				continue
-			for curve in lanes.node_curves[lanes.way_to[rider.track.source.way]]:
-				for car in curve.cars:
-					var at: Dictionary = Routes.sample(curve.points, clampf(layer.car_s[car], 0.0, curve.length))
-					var away: Vector2 = bike - at.point
-					if absf(away.dot(at.direction)) < 2.5 and absf(away.cross(at.direction)) < 1.0:
-						bumped["%d:%d" % [car, rider.id]] = [snappedf(layer.car_speed[car], 0.1), snappedf(layer.car_speed[rider.id], 0.1), snappedf(curve.bend, 0.1), snappedf(rider.track.bend, 0.1), curve.source.way == rider.track.source.way]
-	spent.sort()
-	var result := {"people": sums.x / sums.w, "bikes": sums.y / sums.w, "standing": waits / maxf(1.0, sums.z * 0.1)}
-	print("With %s: %.0f walking, %.1f cycling, %.0f cars (%.0f%% standing); %d crossings, %d against the light, longest wait %.0f s; %d people hit %s, %d cyclists %s; frame median %.2f ms, p95 %.2f ms" % [label, result.people, result.bikes, sums.z / sums.w, result.standing * 100.0, crossed, against, slowest, hit.size(), hit.values().slice(0, 6), bumped.size(), bumped.values().slice(0, 6), spent[spent.size() / 2] / 1000.0, spent[spent.size() * 19 / 20] / 1000.0])
+	var seen: Dictionary = layer.core.PeopleChecked(steps, 0.1)
+	var hit: Dictionary = seen.hit
+	var bumped: Dictionary = seen.bumped
+	print("With %s: %.0f walking, %.1f cycling, %.0f cars (%.0f%% standing); %d crossings, %d against the light, longest wait %.0f s; %d people hit %s, %d cyclists %s; frame median %.2f ms, p95 %.2f ms" % [label, seen.people, seen.bikes, seen.cars, seen.standing * 100.0, seen.crossed, seen.against, seen.slowest, hit.size(), hit.values().slice(0, 6), bumped.size(), bumped.values().slice(0, 6), seen.median_usec / 1000.0, seen.p95_usec / 1000.0])
 	# (One in a few thousand may step off as the light turns.)
-	_check(against <= crossed / 2000, "nobody crosses against the light (%d of %d)" % [against, crossed])
+	_check(seen.against <= seen.crossed / 2000, "nobody crosses against the light (%d of %d)" % [seen.against, seen.crossed])
 	_check(hit.is_empty(), "no car drives into anyone")
 	_check(bumped.is_empty(), "no car drives into a cyclist")
-	return result
+	return seen
 
 
 func _sum(values: PackedFloat32Array) -> float:

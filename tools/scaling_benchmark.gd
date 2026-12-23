@@ -265,6 +265,7 @@ func _frames(path: String) -> Dictionary:
 			await process_frame
 		var times: Array = []
 		var cars: Array = []
+		var counted := 0
 		var last := Time.get_ticks_usec()
 		var started := Time.get_ticks_msec()
 		while Time.get_ticks_msec() - started < 6000:
@@ -272,13 +273,15 @@ func _frames(path: String) -> Dictionary:
 			var now := Time.get_ticks_usec()
 			times.append((now - last) / 1000.0)
 			cars.append(view.cars_node.last_step_usec / 1000.0)
+			counted = maxi(counted, view.cars_node.count)
 			last = now
 		times.sort()
 		cars.sort()
 		var name: String = ["", "", "", "20×", "100×"][speed]
 		result[name + " p50"] = times[times.size() / 2]
 		result[name + " p95"] = times[times.size() * 19 / 20]
-		result[name + " cars"] = cars[cars.size() / 2]
+		result[name + " car step"] = cars[cars.size() / 2]
+		result[name + " cars"] = counted
 	main.queue_free()
 	await process_frame
 	return result
