@@ -3872,7 +3872,7 @@ func _record_area_summaries() -> void:
 		return
 	if traffic_state.day_key != summaries.last_day_key:
 		var finished_profile = last_day_traffic_profile if last_day_traffic_profile != null else traffic_profile
-		summaries.record(region, flow_profile, finished_profile, traffic_state.day_key)
+		summaries.record(region, flow_profile, finished_profile, traffic_state.day_key, traffic_state.link_capacity_hr)
 		if selected_jurisdiction_id >= 0:
 			summary_panel.show_area(selected_jurisdiction_id)
 		hover_card_area_id = -1
