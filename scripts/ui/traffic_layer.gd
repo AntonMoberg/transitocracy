@@ -32,8 +32,54 @@ const PeopleLayer = preload("res://scripts/ui/people_layer.gd")
 const BikeLayer = preload("res://scripts/ui/bike_layer.gd")
 const ParkedCarsSpots = preload("res://scripts/ui/parked_car_spots.gd")
 
-const PACE := 2.0 # seconds on the streets (cars, lights, stops) in one of the player's
-const STEP_SECONDS := 0.1 # at most, of the streets' time
+const PACE := 2.0 # seconds on the streets (cars, lights, stops) in one of the player's seconds at 1×; the City view multiplies `pace` by the game speed's
+const STEP_SECONDS := 0.1 # at most, of the streets' time (twice that at the fastest streets)
+## The streets' seconds one frame runs at most: 4/3, or two frames' worth at
+## 30 fps where the streets run faster still. A slow frame at speed runs the
+## streets slower for a moment rather than making the next frame longer.
+const MAX_FRAME_STREET_SECONDS := 4.0 / 3.0
+## Steps one frame takes at most: where the streets run so fast that their
+## time in a frame needs more, the steps grow instead (at 100× about 0.8 s;
+## the motion blur draws the way each car went in between).
+const MAX_STEPS_A_FRAME := 4
+## Notes each moving car's place after a step, for its streak.
+func _trace_cars() -> void:
+	for track in active:
+		var points: PackedVector2Array = track.points
+		var stations: PackedFloat32Array = track.stations
+		for id in track.cars:
+			if car_ride[id] >= 0 or car_move[id] != 0 or car_speed[id] < 0.5:
+				continue
+			var s: float = clampf(car_s[id], 0.0, track.length)
+			var index: int = clampi(stations.bsearch(s), 1, points.size() - 1)
+			var a: Vector2 = points[index - 1]
+			var at: Vector2 = a + (points[index] - a) * ((s - stations[index - 1]) / maxf(0.001, stations[index] - stations[index - 1]))
+			var way: PackedVector2Array = car_way.get(id, PackedVector2Array())
+			way.append(at)
+			car_way[id] = way
+
+
+## Motion blur: a car that moved further than this since the last frame (m)
+## leaves a see-through streak along the way it went (its place after each
+## step), fading towards where it was, fully drawn at TRAIL_FULL_M and beyond
+## (TRAIL_ALPHA). At 20× a car moves about 9 m a frame, at 100× about 45 m.
+const TRAIL_FROM_M := 2.0
+const TRAIL_FULL_M := 9.0
+const TRAIL_ALPHA := 0.5
+const TRAIL_SHADER := """
+shader_type spatial;
+render_mode cull_disabled, depth_draw_never;
+varying float along;
+void vertex() {
+	along = clamp(VERTEX.x / 2.2, -1.0, 1.0); // the car mesh's length
+}
+void fragment() {
+	ALBEDO = pow(COLOR.rgb, vec3(2.2));
+	ROUGHNESS = 0.6;
+	// Faint at the tail, where it was; stronger at the car.
+	ALPHA = COLOR.a * (0.1 + 0.9 * smoothstep(-1.0, 1.0, along));
+}
+"""
 const MAX_CARS := 2000
 const SHOW_WITHIN_M := 3000.0 # camera distance; cars are specks beyond
 const SPACING_M := 7.0 # centre to centre in a standing queue
@@ -50,7 +96,10 @@ const BRAKING := 3.5
 const FADE_SECONDS := 0.5
 const OVERHANG_M := 4.0 # of a bus or tram may be left on a junction in a queue
 const LET_IN_SECONDS := 15.0 # others let a bus or tram in that has waited this long
-const REFRESH_SECONDS := 0.5
+## Seconds of the streets' time between reading the simulation and putting
+## the count of cars right: the same at every game speed (in real seconds it
+## would let cars pile up between corrections when the streets run fast).
+const REFRESH_SECONDS := 1.0
 const REFRESH_BUDGET_USEC := 800
 const ROAD_HEIGHT := 0.16
 ## Parked cars in sight follow the simulation by traffic: this often (s of
@@ -118,7 +167,8 @@ var node_flows: Array = []
 var node_starts := PackedFloat32Array()
 var starts_total := 0.0
 var refresh_cursor := -1 # -1 idle; sources, then nodes
-var refresh_wait := 0.0
+var refresh_wait := 0.0 # of the streets' time
+var since_correction := 0.0 # streets' seconds since the count was last put right
 var fresh := false # a refresh completed since the cars were cleared
 var now := 0.0
 
@@ -170,6 +220,15 @@ var count := 0
 var active: Array = [] # Tracks with cars
 var buffer := PackedFloat32Array()
 var last_step_usec := 0
+## Motion blur (TRAIL_*): the streaks, and each car's place when last drawn.
+var trails: MultiMeshInstance3D
+var trail_buffer := PackedFloat32Array()
+var car_was := PackedVector2Array()
+var car_drawn := PackedInt32Array() # the drawing it was last in; -1 none
+var drawing := 0
+## Each car's places after the steps of this frame, for its streak: id ->
+## PackedVector2Array (only while the streets run fast enough to streak).
+var car_way: Dictionary = {}
 
 
 func _init() -> void:
@@ -179,6 +238,19 @@ func _init() -> void:
 	multimesh.use_colors = true
 	multimesh.mesh = car_mesh()
 	custom_aabb = AABB(Vector3(-50000, -10, -50000), Vector3(100000, 100, 100000))
+	trails = MultiMeshInstance3D.new()
+	trails.name = "Trails"
+	trails.multimesh = MultiMesh.new()
+	trails.multimesh.transform_format = MultiMesh.TRANSFORM_3D
+	trails.multimesh.use_colors = true
+	trails.multimesh.mesh = car_mesh()
+	var trail_material := ShaderMaterial.new()
+	trail_material.shader = Shader.new()
+	trail_material.shader.code = TRAIL_SHADER
+	trails.material_override = trail_material
+	trails.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	trails.custom_aabb = custom_aabb
+	add_child(trails)
 	fleet = TransitFleet.new()
 	fleet.layer = self
 	add_child(fleet)
@@ -290,7 +362,7 @@ func clear_cars() -> void:
 	car_track.clear()
 	car_next.clear()
 	free_ids.clear()
-	for field in [car_decided, car_s, car_speed, car_pace, car_size, car_leaving, car_wait, car_go, car_halted, car_color, car_tail, car_ride, car_plan, car_move, car_anchor, car_span, car_offset, car_facing]:
+	for field in [car_decided, car_s, car_speed, car_pace, car_size, car_leaving, car_wait, car_go, car_halted, car_color, car_tail, car_ride, car_plan, car_move, car_anchor, car_span, car_offset, car_facing, car_was, car_drawn]:
 		field.clear()
 	car_spot.clear()
 	car_route.clear()
@@ -309,10 +381,15 @@ func advance(delta: float) -> void:
 	if lanes == null or region == null:
 		return
 	var started: int = Time.get_ticks_usec()
-	_refresh(delta, started + REFRESH_BUDGET_USEC)
+	# Faster streets read the simulation in fewer frames, so a reading still
+	# spans about as much of the streets' time.
+	_refresh(delta, started + int(REFRESH_BUDGET_USEC * clampf(pace / PACE, 1.0, 2.0)))
 	if fresh:
-		var remaining: float = minf(delta, 0.1) * pace
-		var steps: int = maxi(1, ceili(remaining / STEP_SECONDS - 0.001))
+		var remaining: float = minf(minf(delta, 0.1) * pace, maxf(MAX_FRAME_STREET_SECONDS, pace / 30.0))
+		var step_seconds: float = maxf(STEP_SECONDS * clampf(pace / (PACE * 10.0), 1.0, 2.0), remaining / MAX_STEPS_A_FRAME)
+		var steps: int = maxi(1, ceili(remaining / step_seconds - 0.001))
+		var tracing: bool = remaining > 0.25 # fast enough to streak (about 10× and up)
+		since_correction += remaining
 		for _step in range(steps):
 			now += remaining / steps
 			_start_trips(remaining / steps)
@@ -320,6 +397,8 @@ func advance(delta: float) -> void:
 			fleet.set_off(remaining / steps)
 			_drive(remaining / steps)
 			_drive_yards(remaining / steps)
+			if tracing and _step < steps - 1:
+				_trace_cars()
 			if people.visible:
 				people.step(remaining / steps)
 				bikes.step(remaining / steps)
@@ -334,7 +413,7 @@ func advance(delta: float) -> void:
 # --- Counts from the simulation -------------------------------------------------
 
 func _refresh(delta: float, deadline: int) -> void:
-	refresh_wait -= delta
+	refresh_wait -= minf(delta, 0.1) * pace
 	if refresh_cursor < 0:
 		if refresh_wait > 0.0 or (delta <= 0.0 and fresh):
 			return
@@ -516,24 +595,69 @@ func _correct_counts(everything: bool) -> void:
 		return
 	var slack: float = 2.0 * sqrt(free_total) + 1.0
 	var error: float = free_total - free_count
+	# Half the error each REFRESH_SECONDS of the streets' time; all of it
+	# where longer went by (a busy frame, fast streets).
+	var gain: float = clampf(0.5 * since_correction / REFRESH_SECONDS, 0.5, 1.0)
+	since_correction = 0.0
 	if error > slack and missing_sum > 0.0:
-		for _car in range(ceili((error - slack) * 0.5)):
+		for _car in range(ceili((error - slack) * gain)):
 			var pick: float = rng.randf() * missing_sum
 			var found: int = missing.bsearch_custom(pick, func(entry, value) -> bool: return entry is Array and entry[1] < value)
 			_place(missing[mini(found, missing.size() - 1)][0], false)
 	elif error < -slack:
 		surplus.shuffle()
-		for index in range(mini(surplus.size(), ceili((-error - slack) * 0.5))):
-			for track in lanes.way_tracks[surplus[index]]:
-				if not track.cars.is_empty() and car_ride[track.cars[-1]] < 0 and car_move[track.cars[-1]] == 0 and car_spot[track.cars[-1]] == null:
-					# One car too many: it parks, or fades out.
-					var last_car: int = track.cars[-1]
-					if not _pull_in(last_car, track):
-						_give_up(last_car, track)
-					else:
-						car_next[last_car] = null
-						car_decided[last_car] = 1
+		# Streets out of sight first: a car taken off there just goes.
+		var unseen: Array = []
+		var seen: Array = []
+		for way in surplus:
+			if lanes.way_tracks[way].is_empty() or not _seen(lanes.way_tracks[way][0]):
+				unseen.append(way)
+			else:
+				seen.append(way)
+		surplus = unseen + seen
+		# One car off each street with too many, round them again while
+		# more are to go.
+		var to_go: int = ceili((-error - slack) * gain)
+		# Far too many (the places filling up in the evening): cars with no
+		# place in reach fade even in sight, rather than circle and jam.
+		var far_too_many: bool = -error > 3.0 * slack
+		var taken: Dictionary = {} # car id -> true, sent off this time
+		var off: Dictionary = {} # way -> cars sent off it this time
+		while to_go > 0 and not surplus.is_empty():
+			var kept: Array = []
+			for way in surplus:
+				if to_go <= 0:
 					break
+				if way_count[way] - int(off.get(way, 0)) <= targets[way] * scale + 1.0:
+					continue
+				var sent := false
+				for track in lanes.way_tracks[way]:
+					# The car furthest back that is just driving along.
+					for at in range(track.cars.size() - 1, -1, -1):
+						var last_car: int = track.cars[at]
+						if taken.has(last_car) or car_ride[last_car] >= 0 or car_move[last_car] != 0 or car_spot[last_car] != null or car_leaving[last_car] != 0 or car_decided[last_car] == 1:
+							continue
+						# One car too many: it parks, or with no place in
+						# reach fades out of sight, or drives on to find one;
+						# far too many, it fades in sight too.
+						if not _pull_in(last_car, track):
+							if far_too_many:
+								car_leaving[last_car] = 1
+							else:
+								_give_up(last_car, track)
+						else:
+							car_next[last_car] = null
+							car_decided[last_car] = 1
+						taken[last_car] = true
+						sent = true
+						break
+					if sent:
+						break
+				if sent:
+					to_go -= 1
+					off[way] = int(off.get(way, 0)) + 1
+					kept.append(way)
+			surplus = kept
 
 
 func _poisson(mean: float) -> int:
@@ -584,10 +708,13 @@ func take_id() -> int:
 			field.append(0)
 		car_offset.append(Vector2.ZERO)
 		car_facing.append(Vector2.ZERO)
+		car_was.append(Vector2.ZERO)
+		car_drawn.append(-1)
 		car_spot.append(null)
 		car_route.append(PackedInt32Array())
 	else:
 		id = free_ids.pop_back()
+	car_drawn[id] = -1 # no streak from where the last car of this number was
 	car_next[id] = null
 	car_decided[id] = 0
 	car_s[id] = 0.0
@@ -1233,10 +1360,14 @@ func _decide(id: int, track) -> void:
 	# good deal fuller.
 	var tracks: Array = lanes.way_tracks[way]
 	var best = tracks[mini(track.lane, tracks.size() - 1)]
+	var turning_left := false
+	var turning_right := false
 	if routed and car_route[id].size() == 1:
 		best = tracks[-1] # into the kerbside lane, beside its place
 	elif routed and tracks.size() > 1:
 		var bend_to: float = tracks[0].heading_at_end().angle_to(lanes.way_tracks[car_route[id][1]][0].heading_at_start())
+		turning_left = bend_to < -0.6
+		turning_right = bend_to > 0.6
 		if absf(bend_to) > 0.6:
 			best = tracks[0] if bend_to < 0.0 else tracks[-1]
 	elif tracks.size() > 1:
@@ -1244,12 +1375,28 @@ func _decide(id: int, track) -> void:
 		var after: int = _pick_way(beyond, lanes.node_in[beyond].find(way))
 		car_plan[id] = after if after >= 0 else -2
 		var bend: float = tracks[0].heading_at_end().angle_to(lanes.way_tracks[after][0].heading_at_start()) if after >= 0 else 0.0
+		turning_left = bend < -0.6
+		turning_right = bend > 0.6
 		if absf(bend) > 0.6:
 			best = tracks[0] if bend < 0.0 else tracks[-1]
 		else:
 			for other in tracks:
 				if other.cars.size() + 2 < best.cars.size():
 					best = other
+	# One lane fewer straight on, past an island (TrafficLanes.way_pocket):
+	# the inner lane for left turns alone, or with no left turn there the
+	# outer lane for right turns alone.
+	var use: int = lanes.way_pocket[way] if tracks.size() > 1 and lanes.way_pocket.size() > way else 0
+	if use == Lanes.LEFT_ONLY:
+		if turning_left:
+			best = tracks[0]
+		elif best == tracks[0]:
+			best = tracks[1]
+	elif use == Lanes.RIGHT_ONLY and not (routed and car_route[id].size() == 1):
+		if turning_right:
+			best = tracks[-1]
+		elif best == tracks[-1]:
+			best = tracks[-2]
 	car_next[id] = lanes.curve(track, best)
 
 
@@ -1761,6 +1908,11 @@ func _draw_cars() -> void:
 	if multimesh.instance_count < count + yards.size():
 		multimesh.instance_count = maxi(256, nearest_po2(count + yards.size()))
 		buffer.resize(multimesh.instance_count * 16)
+	if trails.multimesh.instance_count < count * MAX_STEPS_A_FRAME:
+		trails.multimesh.instance_count = maxi(256, nearest_po2(count * MAX_STEPS_A_FRAME))
+		trail_buffer.resize(trails.multimesh.instance_count * 16)
+	drawing += 1
+	var t := 0
 	var o := 0
 	for yard in yards:
 		var pose: Array = _yard_pose(yard)
@@ -1829,9 +1981,42 @@ func _draw_cars() -> void:
 			buffer[o + 14] = color.b
 			buffer[o + 15] = 1.0
 			o += 16
+			# Motion blur: a streak along the way it went since the last
+			# drawing, fading towards where it was.
+			if car_drawn[id] == drawing - 1:
+				var way: PackedVector2Array = PackedVector2Array([car_was[id]])
+				way.append_array(car_way.get(id, PackedVector2Array()))
+				way.append(at)
+				var total := 0.0
+				for k in range(1, way.size()):
+					total += way[k].distance_to(way[k - 1])
+				if total > TRAIL_FROM_M and total < TRAIL_FULL_M * 30.0:
+					var strength: float = TRAIL_ALPHA * clampf((total - TRAIL_FROM_M) / (TRAIL_FULL_M - TRAIL_FROM_M), 0.0, 1.0)
+					var walked := 0.0
+					for k in range(1, way.size()):
+						var moved: Vector2 = way[k] - way[k - 1]
+						var length: float = moved.length()
+						walked += length
+						if length < 0.2 or t >= trail_buffer.size():
+							continue
+						var forward: Vector2 = moved / length
+						var middle: Vector2 = way[k] - moved * 0.5
+						# The newest stretch takes in the car's own length.
+						var stretch: float = (length + (4.4 if k == way.size() - 1 else 0.6)) / 4.4 * size
+						var alpha: float = strength * (0.25 + 0.75 * walked / total)
+						var values: Array = [forward.x * stretch, 0.0, -forward.y * size, middle.x, 0.0, size, 0.0, ROAD_HEIGHT, forward.y * stretch, 0.0, forward.x * size, middle.y, color.r, color.g, color.b, alpha]
+						for value in range(16):
+							trail_buffer[t + value] = values[value]
+						t += 16
+			car_was[id] = at
+			car_drawn[id] = drawing
 	if multimesh.instance_count > 0 and o > 0:
 		multimesh.buffer = buffer
 	multimesh.visible_instance_count = o / 16
+	if t > 0:
+		trails.multimesh.buffer = trail_buffer
+	trails.multimesh.visible_instance_count = t / 16
+	car_way.clear()
 
 
 ## A low-poly car along +x: body in the car's colour, dark glass, lighter roof.

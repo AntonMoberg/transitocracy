@@ -24,7 +24,7 @@ const CalendarClock = preload("res://scripts/simulation/calendar_clock.gd")
 const FORMAT := 2
 const DEFAULT_PATH := "user://saves/world.save"
 ## Region properties that are caches, rebuilt on demand.
-const SKIPPED := ["street_spatial_cache", "road_corridor_cache", "neighborhood_spatial_cache", "development_area_cache"]
+const SKIPPED := ["street_spatial_cache", "road_corridor_cache", "neighborhood_spatial_cache", "development_area_cache", "street_section_edits"]
 ## Terrain properties rebuilt on load.
 const REBUILT := ["detail_noise", "visual_relief_noise", "visual_detail_noise", "visual_gully_noise", "climate_noise", "vegetation_noise", "ground_noise", "shore_query", "water_exclusions"]
 

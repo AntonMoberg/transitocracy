@@ -30,7 +30,7 @@ func _initialize() -> void:
 	_check(is_equal_approx(lanes.way_tracks[tram_way][0].offset, 0.35 + 3.25 + 1.625), "its car lane lies outside the tram (%.2f m)" % lanes.way_tracks[tram_way][0].offset)
 	var tram = lanes.transit_track(tram_way, "tram")
 	_check(tram != null and is_equal_approx(tram.offset, 0.35 + 1.625), "the tram has its own track beside the middle")
-	_check(lanes.transit_track(tram_way, "bus") == null, "buses share the cars' lane there")
+	_check(lanes.transit_track(tram_way, "bus") == tram, "buses share the tram's lane")
 	var bus_way: int = by_section[kerb_bus]
 	_check(lanes.transit_track(bus_way, "bus") != null and lanes.way_tracks[bus_way].size() == 1, "a kerbside bus lane is a lane of its own")
 	_check(lanes.way_no_cars[bus_way] == 0 and lanes.way_no_cars[by_section[transit_only]] == 1, "a transit-only street carries no cars")
@@ -41,7 +41,8 @@ func _initialize() -> void:
 	# Stops follow the strips.
 	_check(StopSites.kind_for("Tram", "Collector", 1, middle_tram) == StopSites.ISLAND, "a middle tram pair stops at an island")
 	_check(StopSites.kind_for("Bus", "Collector", 1, kerb_bus) == StopSites.KERB, "a kerbside bus lane stops at the kerb")
-	_check(StopSites.kind_for("Bus", "Collector", 1, middle_tram) == StopSites.BULB, "a bus beside parking stops on a bulb")
+	_check(StopSites.kind_for("Bus", "Collector", 1, middle_tram) == StopSites.ISLAND, "a bus in the tram's middle lane stops at its island")
+	_check(StopSites.kind_for("Bus", "Collector", 1, Section.preset_id("Collector", 1)) == StopSites.BULB, "a bus beside parking stops on a bulb")
 	_check(StopSites.kind_for("Tram", "Arterial", 2, Section.preset_id("Arterial", 2)) == StopSites.kind_for("Tram", "Arterial", 2), "presets keep their stops")
 	var site: Dictionary = StopSites.site({"id": 1, "mode": "Tram", "point": Vector2.ZERO, "heading": 0.0, "road_class": "Collector"}, 1, 1, middle_tram)
 	_check(site.kind == StopSites.ISLAND and is_equal_approx(float(site.edge_m), 0.35 + 3.25), "the island stands at the tram track's outer edge")

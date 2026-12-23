@@ -72,6 +72,8 @@ const ENTRANCE_CLEAR_M := Vector2(6.0, 12.0)
 ## Bays and entrances are matched by cells this wide (km): wider than an
 ## entrance's reach.
 const ZONE_CELL_KM := 0.04
+## Pool keys a layout may hand out.
+const KEYS_PER_LAYOUT := 1 << 20
 
 var streets_key := 0
 var no_parking: Array = [] # bays kept clear for turning vehicles (km, as the bays)
@@ -92,14 +94,18 @@ var pair_net: Dictionary = {}
 var moved_key := 0
 var moved_hour := -1 # the next hour to add up; -1 done
 var parked: Dictionary = {} # neighborhood id -> cars there now, garages included
-## Pools by their node's instance id: {node, kind, at (m), dir, transforms,
+## Pools by key (a layout's KEYS_PER_LAYOUT keys each, never used again):
+## {node, key, kind, at (m), dir, transforms,
 ## colors, slot (bay -> its place in the MultiMesh), bay (place -> bay),
 ## want (the simulation's count), pending (cars on their way to it),
 ## reserved (bay -> true: kept for them), seen (in the camera's sight)}.
 var pool_data: Dictionary = {}
 var spots: Dictionary = {} # cell -> [[pool key, bay]]; key -1: a door
 var doors: PackedVector2Array = PackedVector2Array() # m
-var pending_doors: PackedVector2Array = PackedVector2Array()
+## Each district's part of a layout's input, kept while its streets and
+## buildings stay: id -> {key, stalls, doors, cells}.
+var district_inputs: Dictionary = {}
+var layouts := 0 # layouts started; a layout's pool keys follow from its number
 var view_camera: Camera3D # out of its sight, counts keep to the simulation's
 var planes: Array = [] # its frustum, this frame
 var traffic_on := false # moving cars bring and take the cars in sight
@@ -114,6 +120,7 @@ func _exit_tree() -> void:
 	if thread != null:
 		thread.wait_to_finish()
 		thread = null
+	ParkingLots.finish_all()
 
 
 ## Lay out the bays again (on a worker) when streets, buildings, stops or
@@ -135,52 +142,82 @@ func sync(region, city_id: int, source: Dictionary, origin_km: Vector2, ways: Ar
 	if key == streets_key:
 		return
 	streets_key = key
-	pending_doors = _doors(region, city_id, origin_km)
-	thread = Thread.new()
-	thread.start(_lay_out.bind(source.parking_bays, _districts(region, city_id), _buildings(region, city_id), _stops(region, city_id), origin_km, ways, _lot_stalls(region, city_id)), Thread.PRIORITY_LOW)
-
-
-## The stalls of each district's parking lots, and the places on its
-## houses' driveways: {id: {"home": [[centre km, direction]], "work": [...],
-## "drive": [...], "entrances": [...]}}.
-static func _lot_stalls(region, city_id: int) -> Dictionary:
-	var result: Dictionary = {}
+	# What the worker needs of the districts, each made again only when its
+	# streets or buildings changed: a building going up rebuilt every
+	# district's on the main thread, 30-50 ms.
+	var stalls: Dictionary = {}
+	var door_points := PackedVector2Array()
+	var cells: Dictionary = {}
+	var kept: Dictionary = {}
+	var waiting := false
 	for id in region.cities[city_id]["neighborhood_ids"]:
 		var neighborhood = region.neighborhoods[id]
-		if neighborhood.street_layout == null:
-			continue
-		var stalls: Dictionary = {"home": [], "work": [], "drive": [], "entrances": []}
-		for parking in ParkingLots.for_neighborhood(neighborhood):
-			# Each stall with its lot's entrances, the ways in.
-			for stall in parking.stalls:
-				stalls["home" if parking.home else "work"].append(stall + [parking.entrances])
-			stalls.entrances.append_array(parking.entrances)
-		for drive in Driveways.for_neighborhood(neighborhood):
-			# As a lot's stall: in by the drive's mouth, straight up it
-			# (and backed straight out: the last `true`).
-			var ways: Array = [drive.entrance]
-			for spot in drive.spots:
-				stalls.drive.append([spot[0], spot[1], drive.entrance.at, {0: [drive.entrance.at]}, ways, true])
-			stalls.entrances.append(drive.entrance)
-		if not stalls.home.is_empty() or not stalls.work.is_empty() or not stalls.drive.is_empty():
-			result[id] = stalls
-	return result
-
-
-## The middle of each finished building (m from the origin): cars come out
-## of them and go in (a house's garage, a block's car park below ground,
-## a works' loading bay).
-static func _doors(region, city_id: int, origin_km: Vector2) -> PackedVector2Array:
-	var result := PackedVector2Array()
-	for id in region.cities[city_id]["neighborhood_ids"]:
-		for record in region.neighborhoods[id].buildings:
-			if record.state != "Complete":
+		var input_key: int = hash([neighborhood.get_instance_id(), neighborhood.street_layout.get_instance_id() if neighborhood.street_layout != null else 0, neighborhood.building_geometry_revision, neighborhood.buildings.size(), origin_km])
+		var input = district_inputs.get(id)
+		if input == null or input.key != input_key:
+			var district_stalls = _district_stalls(neighborhood)
+			if district_stalls == null:
+				waiting = true
 				continue
-			for footprint in record.footprints:
-				var middle := Vector2.ZERO
-				for point in footprint:
-					middle += point / float(footprint.size())
-				result.append((middle - origin_km) * 1000.0)
+			input = {"key": input_key, "stalls": district_stalls, "doors": _district_doors(neighborhood, origin_km), "cells": _district_cells(neighborhood)}
+		kept[id] = input
+		if not input.stalls.is_empty():
+			stalls[id] = input.stalls
+		door_points.append_array(input.doors)
+		cells.merge(input.cells)
+	if waiting:
+		# A district's lots are still being laid out: once they are.
+		district_inputs.merge(kept, true)
+		streets_key = 0
+		check_at = Time.get_ticks_msec() + 50
+		return
+	district_inputs = kept
+	layouts += 1
+	thread = Thread.new()
+	thread.start(_lay_out.bind(source.parking_bays, _districts(region, city_id), cells, _stops(region, city_id), origin_km, ways, stalls, door_points, layouts * KEYS_PER_LAYOUT), Thread.PRIORITY_LOW)
+
+
+## The stalls of a district's parking lots, and the places on its houses'
+## driveways: {"home": [[centre km, direction]], "work": [...], "drive":
+## [...], "entrances": [...]}, or {} if it has none; null while a worker
+## lays its lots out.
+static func _district_stalls(neighborhood):
+	if neighborhood.street_layout == null:
+		return {}
+	var parking_lots = ParkingLots.ready_for(neighborhood)
+	if parking_lots == null:
+		return null
+	var stalls: Dictionary = {"home": [], "work": [], "drive": [], "entrances": []}
+	for parking in parking_lots:
+		# Each stall with its lot's entrances, the ways in.
+		for stall in parking.stalls:
+			stalls["home" if parking.home else "work"].append(stall + [parking.entrances])
+		stalls.entrances.append_array(parking.entrances)
+	for drive in Driveways.for_neighborhood(neighborhood):
+		# As a lot's stall: in by the drive's mouth, straight up it
+		# (and backed straight out: the last `true`).
+		var ways: Array = [drive.entrance]
+		for spot in drive.spots:
+			stalls.drive.append([spot[0], spot[1], drive.entrance.at, {0: [drive.entrance.at]}, ways, true])
+		stalls.entrances.append(drive.entrance)
+	if stalls.home.is_empty() and stalls.work.is_empty() and stalls.drive.is_empty():
+		return {}
+	return stalls
+
+
+## The middle of each of a district's finished buildings (m from the
+## origin): cars come out of them and go in (a house's garage, a block's
+## car park below ground, a works' loading bay).
+static func _district_doors(neighborhood, origin_km: Vector2) -> PackedVector2Array:
+	var result := PackedVector2Array()
+	for record in neighborhood.buildings:
+		if record.state != "Complete":
+			continue
+		for footprint in record.footprints:
+			var middle := Vector2.ZERO
+			for point in footprint:
+				middle += point / float(footprint.size())
+			result.append((middle - origin_km) * 1000.0)
 	return result
 
 
@@ -193,16 +230,23 @@ static func _districts(region, city_id: int) -> Array:
 	return result
 
 
-## The cells within reach of a finished building.
+## The cells within reach of a finished building of a city's.
 static func _buildings(region, city_id: int) -> Dictionary:
 	var cells: Dictionary = {}
 	for id in region.cities[city_id]["neighborhood_ids"]:
-		for record in region.neighborhoods[id].buildings:
-			if record.state != "Complete":
-				continue
-			for footprint in record.footprints:
-				for point in footprint:
-					cells[Vector2i((point / BUILDING_CELL_KM).floor())] = true
+		cells.merge(_district_cells(region.neighborhoods[id]))
+	return cells
+
+
+## The cells within reach of a district's finished buildings.
+static func _district_cells(neighborhood) -> Dictionary:
+	var cells: Dictionary = {}
+	for record in neighborhood.buildings:
+		if record.state != "Complete":
+			continue
+		for footprint in record.footprints:
+			for point in footprint:
+				cells[Vector2i((point / BUILDING_CELL_KM).floor())] = true
 	return cells
 
 
@@ -217,8 +261,9 @@ static func _stops(region, city_id: int) -> Array:
 	return result
 
 
-## Worker: every usable bay by neighborhood, as MultiMesh buffers.
-static func _lay_out(bays: Array, districts: Array, buildings: Dictionary, stops: Array, origin_km: Vector2, ways: Array, lot_stalls: Dictionary = {}) -> Dictionary:
+## Worker: every usable bay by neighborhood, as MultiMesh buffers, and each
+## pool's places ready for pool_data and spots, its keys from `first_key`.
+static func _lay_out(bays: Array, districts: Array, buildings: Dictionary, stops: Array, origin_km: Vector2, ways: Array, lot_stalls: Dictionary, door_points: PackedVector2Array, first_key: int) -> Dictionary:
 	var cleared: Array = []
 	var sweeps: Dictionary = {} # cell -> pieces
 	for piece in TransitFleet.corners(ways, CORNER_MARGIN_M):
@@ -305,7 +350,51 @@ static func _lay_out(bays: Array, districts: Array, buildings: Dictionary, stops
 			if not lot_stalls[id][kind].is_empty():
 				pools[kind] = _cars(lot_stalls[id][kind], origin_km, LOT_HEIGHT, 0.25)
 		result.off_street[id] = pools
+	_index_places(result, door_points, first_key)
 	return result
+
+
+## Worker: each pool of a layout its key and places, and every place and door
+## by cell (spots), so that showing a layout takes no more than making its
+## nodes: on the main thread, 30-60 ms a layout.
+static func _index_places(result: Dictionary, door_points: PackedVector2Array, first_key: int) -> void:
+	var cells: Dictionary = {}
+	for index in range(door_points.size()):
+		cells.get_or_add(_cell(door_points[index]), []).append([-1, index])
+	var key: int = first_key
+	var pools: Array = []
+	for id in result:
+		if not id is int:
+			continue
+		pools.append([result[id], BAY])
+	for id in result.off_street:
+		for kind in result.off_street[id]:
+			pools.append([result.off_street[id][kind], STALL])
+	for pool in pools:
+		var cars: Dictionary = pool[0]
+		var data: Dictionary = {"key": key, "kind": pool[1], "at": PackedVector2Array(), "dir": PackedVector2Array(), "transforms": [], "colors": PackedColorArray(), "slot": PackedInt32Array(), "bay": PackedInt32Array(), "want": 0, "pending": 0, "reserved": {}, "seen": false, "fresh": true, "routes": cars.get("routes", []), "dead": {}}
+		var values: PackedFloat32Array = cars.buffer
+		var count: int = int(cars.count)
+		data.at.resize(count)
+		data.dir.resize(count)
+		data.transforms.resize(count)
+		data.colors.resize(count)
+		data.slot.resize(count)
+		data.bay.resize(count)
+		for index in range(count):
+			var o: int = index * 16
+			var at := Vector2(values[o + 3], values[o + 11])
+			data.at[index] = at
+			data.dir[index] = Vector2(values[o], values[o + 8]).normalized()
+			data.transforms[index] = Transform3D(Basis(Vector3(values[o], values[o + 4], values[o + 8]), Vector3(values[o + 1], values[o + 5], values[o + 9]), Vector3(values[o + 2], values[o + 6], values[o + 10])), Vector3(values[o + 3], values[o + 7], values[o + 11]))
+			data.colors[index] = Color(values[o + 12], values[o + 13], values[o + 14], values[o + 15])
+			data.slot[index] = index
+			data.bay[index] = index
+			cells.get_or_add(_cell(at), []).append([key, index])
+		cars["places"] = data
+		key += 1
+	result["spots"] = cells
+	result["doors"] = door_points
 
 
 ## A car for each place ([centre km, direction]) as MultiMesh buffers, in an
@@ -368,10 +457,10 @@ func _show(laid_out: Dictionary) -> void:
 			pool.queue_free()
 	off_street.clear()
 	pool_data.clear()
-	spots.clear()
-	doors = pending_doors
-	for index in range(doors.size()):
-		spots.get_or_add(_cell(doors[index]), []).append([-1, index])
+	spots = laid_out.spots
+	laid_out.erase("spots")
+	doors = laid_out.doors
+	laid_out.erase("doors")
 	var mesh: ArrayMesh = TrafficLayer.car_mesh()
 	no_parking = laid_out.cleared
 	laid_out.erase("cleared")
@@ -380,14 +469,14 @@ func _show(laid_out: Dictionary) -> void:
 	var lot_pools: Dictionary = laid_out.get("off_street", {})
 	laid_out.erase("off_street")
 	for id in laid_out:
-		lots[id] = _instance(laid_out[id], mesh, BAY)
+		lots[id] = _instance(laid_out[id], mesh)
 	for id in lot_pools:
 		off_street[id] = {}
 		for kind in lot_pools[id]:
-			off_street[id][kind] = _instance(lot_pools[id][kind], mesh, STALL)
+			off_street[id][kind] = _instance(lot_pools[id][kind], mesh)
 
 
-func _instance(cars: Dictionary, mesh: ArrayMesh, kind: int) -> MultiMeshInstance3D:
+func _instance(cars: Dictionary, mesh: ArrayMesh) -> MultiMeshInstance3D:
 	var lot := MultiMeshInstance3D.new()
 	lot.multimesh = MultiMesh.new()
 	lot.multimesh.transform_format = MultiMesh.TRANSFORM_3D
@@ -398,26 +487,11 @@ func _instance(cars: Dictionary, mesh: ArrayMesh, kind: int) -> MultiMeshInstanc
 	lot.multimesh.visible_instance_count = 0
 	lot.custom_aabb = cars.bounds
 	add_child(lot)
-	_index(lot, cars, kind)
+	var data: Dictionary = cars.places
+	data["node"] = lot
+	lot.set_meta("pool_key", data.key)
+	pool_data[data.key] = data
 	return lot
-
-
-## Keep a pool's places by cell, for traffic to find.
-func _index(node: MultiMeshInstance3D, cars: Dictionary, kind: int) -> void:
-	var key: int = node.get_instance_id()
-	var data: Dictionary = {"node": node, "kind": kind, "at": PackedVector2Array(), "dir": PackedVector2Array(), "transforms": [], "colors": PackedColorArray(), "slot": PackedInt32Array(), "bay": PackedInt32Array(), "want": 0, "pending": 0, "reserved": {}, "seen": false, "fresh": true, "routes": cars.get("routes", []), "dead": {}}
-	var values: PackedFloat32Array = cars.buffer
-	for index in range(int(cars.count)):
-		var o: int = index * 16
-		var at := Vector2(values[o + 3], values[o + 11])
-		data.at.append(at)
-		data.dir.append(Vector2(values[o], values[o + 8]).normalized())
-		data.transforms.append(Transform3D(Basis(Vector3(values[o], values[o + 4], values[o + 8]), Vector3(values[o + 1], values[o + 5], values[o + 9]), Vector3(values[o + 2], values[o + 6], values[o + 10])), Vector3(values[o + 3], values[o + 7], values[o + 11])))
-		data.colors.append(Color(values[o + 12], values[o + 13], values[o + 14], values[o + 15]))
-		data.slot.append(index)
-		data.bay.append(index)
-		spots.get_or_add(_cell(at), []).append([key, index])
-	pool_data[key] = data
 
 
 static func _cell(at: Vector2) -> Vector2i:
@@ -562,7 +636,7 @@ func need(rng: RandomNumberGenerator) -> Dictionary:
 		return {}
 	var multimesh: MultiMesh = best.node.multimesh
 	var shown: int = multimesh.visible_instance_count
-	var key: int = best.node.get_instance_id()
+	var key: int = best.key
 	if best.want > shown + best.pending:
 		# A free bay, not yet kept for anyone, that a car can reach.
 		for _try in range(8):
@@ -691,7 +765,7 @@ func update(region, state, camera_distance: float) -> void:
 ## camera's sight (and with no traffic to bring them), in sight by traffic
 ## (`need`). Returns how many find room.
 func _park(pool: MultiMeshInstance3D, cars: int, shadows: int) -> int:
-	var data = pool_data.get(pool.get_instance_id())
+	var data = pool_data.get(pool.get_meta("pool_key", -1))
 	var shown: int = clampi(cars, 0, pool.multimesh.instance_count)
 	var seen: bool = data != null and traffic_on and not planes.is_empty() and Spots.sees_box(view_camera, pool.custom_aabb, planes)
 	if data != null:

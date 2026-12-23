@@ -67,8 +67,19 @@ const LEVEL_TOOLS = {
 	"Region": [["Roads", "Map", "Statistics"], [1, 2, 3, 4]],
 	"City": [["Roads", "Transit", "Zoning", "Map", "Statistics"], [1, 4, 5]],
 }
-## Game speeds as (simulation mode, pace index). The mode is chosen for the player.
-const SPEED_PRESETS = [[MultiScaleTraffic.MINUTE, 1], [MultiScaleTraffic.HOUR, 0], [MultiScaleTraffic.DAY, 0]]
+## Clock multipliers (pace_index): game seconds per real second are the
+## simulation mode's unit (a minute in Minute steps) times one of these.
+const PACES := [1.0, 5.0, 10.0, 20.0, 100.0]
+## The animated streets run at most this many times faster than at 1× (at
+## every speed now: past 20× they step coarser, and the motion blur draws the
+## way each car went between frames).
+const MAX_STREET_PACE := 100.0
+## Game speeds as (simulation mode, pace index): a game minute a second, then
+## five, ten, twenty and a hundred times that (a day in about 14 seconds),
+## the animated streets sped up alike. Hour
+## and day steps are for the region level later (the developer's mode
+## selector reaches them now).
+const SPEED_PRESETS = [[MultiScaleTraffic.MINUTE, 0], [MultiScaleTraffic.MINUTE, 1], [MultiScaleTraffic.MINUTE, 2], [MultiScaleTraffic.MINUTE, 3], [MultiScaleTraffic.MINUTE, 4]]
 const ANIMATED_MAP_REDRAW_INTERVAL_MS = 150
 ## The road tools that draw: a collector or arterial of the chosen lanes
 ## (ROAD_TOOL), or a highway.
@@ -92,6 +103,10 @@ var week_thread: Thread
 var week_buffer
 var active_snapshot_buffers: Array = []
 var deferred_region_edits: Array[Callable] = []
+## Today's car demand being built again after a transit or street change
+## (MultiScaleTraffic.begin_demand_refresh), some hours each frame so the
+## change shows at once; {} when none is. Day workers wait for it.
+var demand_refresh: Dictionary = {}
 var deferred_mode_index: int = -1
 var pending_day_key: int = -1
 var pending_day_source_mode: int = -1
@@ -109,7 +124,7 @@ var calendar_clock
 var playing: bool = true
 var speed_multiplier: float = 60.0 / 3600.0
 var simulation_mode: int = MultiScaleTraffic.MINUTE
-var pace_index: int = 1
+var pace_index: int = 0
 var speed_level: int = 0
 var preferred_speed_level: int = 0
 var simulation_credit: float = 0.0
@@ -329,6 +344,7 @@ func _process(delta: float) -> void:
 	_poll_day_worker()
 	if generation_start_pending or generation_thread!=null or generation_render_pending:
 		return
+	_pump_demand_refresh()
 	if pending_inspector_refresh:
 		pending_inspector_refresh = false
 		_refresh_inspector(false)
@@ -361,7 +377,7 @@ func _process(delta: float) -> void:
 	_sync_traffic_focus()
 	if not playing or calendar_clock == null or traffic_state == null:
 		return
-	var target_rate: float = [1.0, 60.0, 3600.0, 86400.0][simulation_mode] * [1.0, 2.0, 4.0][pace_index]
+	var target_rate: float = [1.0, 60.0, 3600.0, 86400.0][simulation_mode] * float(PACES[pace_index])
 	var effective_rate: float = _effective_day_rate(target_rate) if simulation_mode == MultiScaleTraffic.DAY else target_rate
 	speed_multiplier = target_rate / 3600.0
 	simulation_credit = minf(simulation_credit + delta * effective_rate, maxf(float(maxi(1, _whole_step_seconds())), effective_rate * 0.25))
@@ -477,10 +493,14 @@ func _input(event: InputEvent) -> void:
 			_set_speed(1)
 		KEY_3, KEY_KP_3:
 			_set_speed(2)
-		KEY_4, KEY_5, KEY_6, KEY_7, KEY_KP_4, KEY_KP_5, KEY_KP_6, KEY_KP_7:
+		KEY_4, KEY_KP_4:
+			_set_speed(3)
+		KEY_5, KEY_KP_5:
+			_set_speed(4)
+		KEY_6, KEY_7, KEY_8, KEY_9, KEY_0, KEY_KP_6, KEY_KP_7, KEY_KP_8, KEY_KP_9, KEY_KP_0:
 			var index: int = InfoViews.KEYS.find(key_event.keycode)
 			if index < 0:
-				index = [KEY_KP_4, KEY_KP_5, KEY_KP_6, KEY_KP_7].find(key_event.keycode)
+				index = [KEY_KP_6, KEY_KP_7, KEY_KP_8, KEY_KP_9, KEY_KP_0].find(key_event.keycode)
 			var view: String = InfoViews.VIEWS[index]
 			set_info_view("" if view == info_view else view)
 		KEY_R:
@@ -635,8 +655,8 @@ func _build_interface() -> void:
 	mode_selector.item_selected.connect(func(item: int) -> void: _on_mode_selected(item + MultiScaleTraffic.MINUTE))
 	header.add_child(mode_selector)
 	speed_selector = OptionButton.new()
-	for label in ["1×", "2×", "4×"]:
-		speed_selector.add_item(label)
+	for pace in PACES:
+		speed_selector.add_item("%s×" % str(pace).trim_suffix(".0"))
 	speed_selector.selected = pace_index
 	speed_selector.tooltip_text = "Clock multiplier within the simulation detail"
 	speed_selector.item_selected.connect(_on_speed_selected)
@@ -1083,7 +1103,7 @@ func _show_speed_state() -> void:
 	# A developer mode choice can bypass the presets; reflect it unless a preset change is still deferred.
 	if deferred_mode_index < 0:
 		for level in range(SPEED_PRESETS.size()):
-			if SPEED_PRESETS[level][0] == simulation_mode:
+			if SPEED_PRESETS[level][0] == simulation_mode and SPEED_PRESETS[level][1] == pace_index:
 				speed_level = level
 	speed_controls.show_state(playing, speed_level, _speed_limit())
 
@@ -1126,10 +1146,16 @@ func _apply_dev_mode() -> void:
 
 
 func _on_speed_selected(index: int) -> void:
-	pace_index = clampi(index, 0, 2)
+	pace_index = clampi(index, 0, PACES.size() - 1)
 	if speed_selector.selected != pace_index:
 		speed_selector.select(pace_index)
-	speed_multiplier = [1.0, 60.0, 3600.0, 86400.0][simulation_mode] * [1.0, 2.0, 4.0][pace_index] / 3600.0
+	speed_multiplier = [1.0, 60.0, 3600.0, 86400.0][simulation_mode] * float(PACES[pace_index]) / 3600.0
+
+
+## How many times faster than at 1× the animated streets run: the clock
+## multiplier in Minute steps; in coarser steps the streets keep 1×.
+func street_pace() -> float:
+	return minf(float(PACES[pace_index]), MAX_STREET_PACE) if simulation_mode == MultiScaleTraffic.MINUTE else 1.0
 
 
 func _on_mode_selected(index: int) -> void:
@@ -1548,6 +1574,7 @@ func _apply_generated_region(result: Dictionary) -> void:
 	city_view.clear()
 	city_view.city_id = -1
 	deferred_region_edits.clear()
+	demand_refresh = {}
 	deferred_mode_index = -1
 	region = result["region"]
 	region.dev_mode = dev_mode_enabled
@@ -1692,7 +1719,7 @@ func _ensure_week_worker() -> void:
 		week_buffer = null
 	if week_thread != null or week_buffer != null or pending_day_thread != null or pending_day_result_key >= 0:
 		return
-	if _region_snapshot_busy():
+	if _region_snapshot_busy() or not demand_refresh.is_empty():
 		return
 	if Time.get_ticks_msec() < day_worker_retry_at_msec:
 		return
@@ -1756,7 +1783,7 @@ func _queue_next_day(current_day_key: int) -> void:
 		_poll_week_worker()
 		if week_buffer != null:
 			return
-	if Time.get_ticks_msec() < day_worker_retry_at_msec:
+	if Time.get_ticks_msec() < day_worker_retry_at_msec or not demand_refresh.is_empty():
 		return
 	var target_day_key: int = current_day_key + 1
 	if pending_day_result_key == target_day_key or pending_day_key == target_day_key:
@@ -3628,7 +3655,9 @@ func _on_minimap_point(world_point: Vector2) -> void:
 		_navigate_to(target)
 
 
-func _on_area_hovered(area_id: int, screen_position: Vector2) -> void:
+## The pointer over the map: in the Growth view, "Why here?" for the land
+## under it.
+func _on_area_hovered(_area_id: int, screen_position: Vector2) -> void:
 	var drawing: bool = road_tool_selector.selected > 0 or not map_view.park_mode.is_empty()
 	# Growth view: "Why here?" for the land under the cursor.
 	if info_view == InfoViews.GROWTH and region != null and not drawing:
@@ -3638,29 +3667,9 @@ func _on_area_hovered(area_id: int, screen_position: Vector2) -> void:
 			hover_card_area_id = -1
 			hover_card.show_at(screen_position, lines[0], lines[1], lines[2], lines[3])
 			return
-	if region == null or area_id < 0 or area_id == levels.area_id or drawing:
-		hover_card.hide()
-		hover_card_area_id = -1
-		return
-	var area = region.jurisdictions[area_id]
-	if area_id != hover_card_area_id:
-		hover_card_area_id = area_id
-		var totals: Dictionary = region.get_jurisdiction_totals(area_id)
-		var kind_text: String = area.kind
-		var county: int = levels.ancestor_of_kind(area.parent_id, "County")
-		if area.kind == "City" and county >= 0:
-			kind_text = "City  •  %s" % region.jurisdictions[county].name
-		var relation: String = "Neighboring " if region.jurisdictions[area_id].kind == levels.level() else ""
-		var developed: bool = levels.is_developed(area_id)
-		var figures_text: String = "%s people  •  %s jobs" % [_compact_count(totals["population"]), _compact_count(totals["jobs"])] if developed else "Undeveloped municipality"
-		var figures: Dictionary = summaries.figures_for(area_id)
-		if developed and not figures.is_empty() and float(figures.commute_minutes) > 0.0:
-			figures_text += "\n%d%% car  •  %d%% transit  •  %d%% walk/bike\n%d min average commute" % [roundi(figures.car_share * 100.0), roundi(figures.transit_share * 100.0), roundi(figures.active_share * 100.0), roundi(figures.commute_minutes)]
-		hover_card.set_meta("content", [area.name, relation + kind_text,
-			figures_text,
-			"Double-click to open" if levels.can_enter(area_id) else ("Click for details" if area.kind == "Neighborhood" else "")])
-	var content: Array = hover_card.get_meta("content")
-	hover_card.show_at(screen_position, content[0], content[1], content[2], content[3])
+	# Areas under the pointer show no card: clicking one opens its inspector.
+	hover_card.hide()
+	hover_card_area_id = -1
 
 
 # --- Undo -------------------------------------------------------------------
@@ -3807,20 +3816,54 @@ func record_transit_undo(label: String, undo: Callable) -> void:
 
 
 ## Lines changed: today's car demand, prepared days and the money all follow.
-## Line policies follow the lines (StreetPolicies.resolve).
-func _on_transit_changed() -> void:
-	if StreetPolicies.resolve(region).changed:
+## Line policies follow the lines (StreetPolicies.resolve), unless the change
+## resolved them already (`resolve_policies` false: a street policy edit).
+## What shows changes now; the demand is built again over the next frames
+## (_pump_demand_refresh).
+func _on_transit_changed(resolve_policies: bool = true) -> void:
+	if resolve_policies and StreetPolicies.resolve(region).changed:
 		map_view.refresh_static()
 	_refresh_street_policy_box()
 	TransitNetwork.settle_day(region, region.transit_riders)
-	if traffic_state != null and flow_profile != null:
-		MultiScaleTraffic.refresh_demand(region, flow_profile, traffic_state)
-	_discard_pending_day()
+	_queue_demand_refresh()
 	transit_tool.refresh_lines()
 	_refresh_fiscal_controls()
 	refresh_info_view()
 	_refresh_line_trace()
 	map_view.queue_redraw()
+
+
+## Starts building today's demand again (begun anew if already under way);
+## prepared days are dropped, and no new one starts until it is done.
+func _queue_demand_refresh() -> void:
+	_discard_pending_day()
+	if traffic_state == null or flow_profile == null:
+		demand_refresh = {}
+		return
+	demand_refresh = MultiScaleTraffic.begin_demand_refresh(region, flow_profile)
+
+
+## One step of the demand being built again; the money and info views
+## follow once it is in.
+func _pump_demand_refresh() -> void:
+	if demand_refresh.is_empty():
+		return
+	if traffic_state == null or flow_profile == null:
+		demand_refresh = {}
+		return
+	if demand_refresh.region != region or demand_refresh.flow != flow_profile:
+		# A new day came in meanwhile: build against it.
+		_queue_demand_refresh()
+	if MultiScaleTraffic.step_demand_refresh(demand_refresh, traffic_state, MultiScaleTraffic.demand_step_hours(region)):
+		demand_refresh = {}
+		_refresh_fiscal_controls()
+		refresh_info_view()
+
+
+## Finishes any demand being built again at once (saving, tests).
+func finish_demand_refresh() -> void:
+	while not demand_refresh.is_empty():
+		_pump_demand_refresh()
 
 
 ## Kilometres per screen pixel in the view showing, for picking stops by click.
@@ -3844,7 +3887,10 @@ func edit_street_policies(label: String, change: Callable) -> void:
 	var treasuries: Dictionary = {}
 	for index in range(region.jurisdictions.size()):
 		treasuries[index] = region.jurisdictions[index].treasury
+	var roads_before: int = region.road_geometry_revision
 	change.call()
+	if region.road_geometry_revision != roads_before:
+		map_view.refresh_static()
 	# What the change charged, by payer, to refund on undo.
 	var spent: Dictionary = {}
 	for index in treasuries:
@@ -3858,7 +3904,8 @@ func edit_street_policies(label: String, change: Callable) -> void:
 			for index in spent:
 				region.jurisdictions[index].treasury += float(spent[index])
 			_on_transit_changed(), _current_day_key())
-	_on_transit_changed()
+	# The change resolved the policies itself (StreetPolicies.enact, repeal…).
+	_on_transit_changed(false)
 
 
 ## The selected city's or neighbourhood's street policies: a row for each
@@ -4003,7 +4050,17 @@ func _add_street_picking(area_id: int) -> void:
 		elif street_pick_refs.is_empty():
 			street_policy_box.add_child(_street_note("Click streets to pick them; click again to drop one. Escape stops."))
 		else:
-			street_policy_box.add_child(_street_note("%s picked. Give them:" % count))
+			var picked_row := HBoxContainer.new()
+			var picked_note := _street_note("%s picked. Give them:" % count)
+			picked_note.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			picked_row.add_child(picked_note)
+			var clear := Button.new()
+			clear.text = "Clear picks"
+			clear.focus_mode = Control.FOCUS_NONE
+			clear.tooltip_text = "Drop the picked streets and pick others."
+			clear.pressed.connect(clear_street_picks)
+			picked_row.add_child(clear)
+			street_policy_box.add_child(picked_row)
 			var grid := GridContainer.new()
 			grid.columns = 2
 			grid.add_theme_constant_override("h_separation", 8)
@@ -4058,21 +4115,23 @@ func _add_street_picking(area_id: int) -> void:
 		street_policy_box.add_child(row)
 
 
-## The streets of a policy on picked streets, as paths.
+## The streets of a policy on picked streets, as picks (pick_entry).
 func _policy_paths(policy_id: int) -> Array:
-	var paths: Array = []
+	var entries: Array = []
 	for ref in StreetPolicies.find(region, policy_id).get("scope", {}).get(StreetPolicies.CORRIDOR, []):
 		var entry: Dictionary = StreetPolicies.pick_entry(region, ref)
 		if not entry.is_empty():
-			paths.append(entry.points)
-	return paths
+			entries.append(entry)
+	return entries
 
 
-## Highlights streets on the map (2D and 3D) apart from any being picked.
-func _focus_streets(paths: Array) -> void:
-	if map_view == null or (paths.is_empty() and map_view.street_focus.is_empty()):
+## Highlights streets (picks, pick_entry) on the map (2D and 3D) apart from
+## any being picked.
+func _focus_streets(entries: Array) -> void:
+	if map_view == null or (entries.is_empty() and map_view.street_focus.is_empty()):
 		return
-	map_view.street_focus = paths
+	map_view.street_focus = entries.map(func(entry: Dictionary) -> PackedVector2Array: return entry.points)
+	map_view.street_focus_halves = entries.map(func(entry: Dictionary) -> float: return float(entry.get("half_km", 0.0)))
 	map_view.queue_redraw()
 
 
@@ -4147,6 +4206,7 @@ func _on_street_pick_hover(world: Vector2) -> void:
 	var points: PackedVector2Array = found.get("points", PackedVector2Array())
 	if points != map_view.street_pick_hover:
 		map_view.street_pick_hover = points
+		map_view.street_pick_hover_half_km = float(found.get("half_km", 0.0))
 		map_view.queue_redraw()
 
 
@@ -4165,9 +4225,15 @@ func enact_picked_streets(kind: String) -> void:
 		return
 	var refs: Array = street_pick_refs.map(func(picked: Dictionary) -> Dictionary: return picked.ref)
 	var area_id: int = street_pick_area
+	# The streets stay picked, for a second policy on the same stretch.
+	enact_street_policy(kind, StreetPolicies.pick_scope(area_id, refs))
+	_refresh_street_policy_box()
+
+
+## Drops every picked street, still picking.
+func clear_street_picks() -> void:
 	street_pick_refs.clear()
 	_sync_street_picks()
-	enact_street_policy(kind, StreetPolicies.pick_scope(area_id, refs))
 	_refresh_street_policy_box()
 
 
@@ -4180,6 +4246,7 @@ func _sync_street_picks() -> void:
 		street_pick_candidates = []
 		street_pick_candidates_key = 0
 	map_view.street_picks = street_pick_refs.map(func(picked: Dictionary) -> PackedVector2Array: return picked.points)
+	map_view.street_pick_halves = street_pick_refs.map(func(picked: Dictionary) -> float: return float(picked.get("half_km", 0.0)))
 	_show_street_policies(street_pick_area >= 0 or (hud != null and hud.section == "Transit"))
 	map_view.queue_redraw()
 

@@ -25,9 +25,9 @@ func _run() -> void:
 	main.summaries.record(region, main.flow_profile, main.traffic_profile, main.traffic_state.day_key)
 
 	# State level: regions are coloured.
-	_press_key(KEY_6)
+	_press_key(KEY_8)
 	await _settle()
-	_check(main.info_view == InfoViews.COMMUTE, "key 6 opens the Commute view")
+	_check(main.info_view == InfoViews.COMMUTE, "key 8 opens the Commute view")
 	_check(not main.map_view.info_overlay.is_empty() and main.map_view.info_overlay.fills.size() > 0, "the State view colours its regions (%d)" % main.map_view.info_overlay.get("fills", []).size())
 	_check(main.hud.info_legend.get_parent().visible and main.hud.info_buttons[InfoViews.COMMUTE].button_pressed, "the legend shows and the Commute button is lit")
 
@@ -43,15 +43,15 @@ func _run() -> void:
 	_check(kinds_ok, "City fills are neighborhoods")
 	await _capture(main, "info_commute_city")
 
-	_press_key(KEY_7)
+	_press_key(KEY_9)
 	await _settle()
-	_check(main.info_view == InfoViews.LAND_USE and main.map_view.info_overlay.fills.size() >= 3, "key 7 colours land use")
+	_check(main.info_view == InfoViews.LAND_USE and main.map_view.info_overlay.fills.size() >= 3, "key 9 colours land use")
 	await _capture(main, "info_land_use")
 
-	_press_key(KEY_4)
+	_press_key(KEY_6)
 	await _settle()
 	_check(main.info_view == InfoViews.TRAFFIC and main.map_view.show_traffic_overlay, "Traffic colours areas and roads")
-	_press_key(KEY_4)
+	_press_key(KEY_6)
 	await _settle()
 	_check(main.info_view == "" and main.map_view.info_overlay.is_empty() and not main.map_view.show_traffic_overlay, "pressing the key again turns the view and road colours off")
 	_check(not main.hud.info_legend.get_parent().visible, "the legend hides with the view")
@@ -82,7 +82,7 @@ func _run() -> void:
 	await _settle()
 	_check(region.transit_lines.size() == 1 and region.transit_lines[0].mode == TransitNetwork.METRO, "the metro line is built")
 
-	_press_key(KEY_5)
+	_press_key(KEY_7)
 	await _settle()
 	_check(main.info_view == InfoViews.TRANSIT and main.map_view.info_overlay.rings.size() == 4, "Transit rings each station's walking reach (%d)" % main.map_view.info_overlay.get("rings", []).size())
 	await _capture(main, "info_transit_metro")

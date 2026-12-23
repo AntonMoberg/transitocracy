@@ -20,7 +20,7 @@ func _run() -> void:
 	main.playing = false
 	main._on_mode_selected(MultiScaleTraffic.MINUTE)
 	main.playing = true
-	main._process(0.5)
+	main._process(1.0) # a whole minute step at 1×
 	main.playing = false
 	var link = main.region.road_links[0]
 	var live: Vector4 = main.map_view._road_sample(0, link)

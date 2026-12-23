@@ -411,33 +411,70 @@ static func _finish_hour(region, state, hour: int) -> void:
 
 ## Rebuild today's car demand after transit lines change, keeping queues and time.
 static func refresh_demand(region, flow_profile, state) -> void:
-	state.hourly_fiscal_base.clear()
 	_precompute_demand(region, flow_profile, state)
-	state.layer_demand = {}
-	state.cached_hour = -1
 
 
 static func _precompute_demand(region, flow_profile, state) -> void:
+	step_demand_refresh(begin_demand_refresh(region, flow_profile), state, 24)
+
+
+## refresh_demand in steps, so the frame of a change stays short: each
+## step_demand_refresh builds some more hours, the old demand serving until
+## all 24 are built and swapped in together. The job holds the region and
+## flow it was begun for; begin again if either is replaced.
+static func begin_demand_refresh(region, flow_profile) -> Dictionary:
 	TransitNetwork.service(region) # build once before the parallel hours read it
 	var results: Array = []
 	results.resize(24)
+	return {"region": region, "flow": flow_profile, "results": results, "next": 0}
+
+
+## Hours built in one step: one each for the worker threads used.
+static func demand_step_hours(region) -> int:
 	if region.neighborhoods.size() >= 32 and OS.get_processor_count() > 1:
+		return mini(6, maxi(1, OS.get_processor_count() - 1))
+	return 1
+
+
+## Builds up to `hours` more hours of the job; true once all 24 are built
+## and the new demand is in `state`.
+static func step_demand_refresh(job: Dictionary, state, hours: int) -> bool:
+	var region = job.region
+	var flow_profile = job.flow
+	var results: Array = job.results
+	var first: int = int(job.next)
+	var count: int = mini(24, first + maxi(1, hours)) - first
+	# Looked up here, not by each hour: on a stale cache (road use or junctions
+	# changed since the last step) service() builds anew and stores it on the
+	# region, which threads doing at once corrupt.
+	var service = TransitNetwork.service(region)
+	if count > 1 and region.neighborhoods.size() >= 32 and OS.get_processor_count() > 1:
 		var workers: int = mini(6, maxi(1, OS.get_processor_count() - 1))
 		var task_id: int = WorkerThreadPool.add_group_task(
-			func(hour_index: int) -> void:
-				results[hour_index] = _build_hour_demand(region, flow_profile, hour_index),
-			24, workers, false, "Daily trip aggregation")
+			func(index: int) -> void:
+				results[first + index] = _build_hour_demand(region, flow_profile, first + index, service),
+			count, workers, false, "Daily trip aggregation")
 		WorkerThreadPool.wait_for_group_task_completion(task_id)
 	else:
-		for hour_index in range(24):
-			results[hour_index] = _build_hour_demand(region, flow_profile, hour_index)
+		for index in range(count):
+			results[first + index] = _build_hour_demand(region, flow_profile, first + index, service)
+	job.next = first + count
+	if int(job.next) < 24:
+		return false
 	state.hourly_demand = []
+	state.hourly_fiscal_base.clear()
 	for result in results:
 		state.hourly_demand.append(result["detailed"])
 		state.hourly_fiscal_base.append(result["fiscal"])
+	state.layer_demand = {}
+	state.cached_hour = -1
+	return true
 
 
-static func _build_hour_demand(region, flow_profile, hour: int) -> Dictionary:
+## One hour's car demand and fiscal base; reads only (`service`: the transit
+## service, TransitNetwork.service, looked up by the caller), so hours can be
+## built on threads at once.
+static func _build_hour_demand(region, flow_profile, hour: int, service) -> Dictionary:
 	var neighborhood_count: int = region.neighborhoods.size()
 	var detailed: Array[PackedFloat32Array] = []
 	for _index in range(neighborhood_count):
@@ -446,7 +483,6 @@ static func _build_hour_demand(region, flow_profile, hour: int) -> Dictionary:
 		detailed.append(row)
 	var fiscal: Dictionary = {"shopping": {}, "city_parking": {}, "neighborhood_parking": {}}
 	var parking_fees: PackedFloat32Array = ModeChoice.parking_fees_by_neighborhood(region)
-	var service = TransitNetwork.service(region)
 	for origin in range(neighborhood_count):
 		var home = region.neighborhoods[origin]
 		for destination in range(neighborhood_count):

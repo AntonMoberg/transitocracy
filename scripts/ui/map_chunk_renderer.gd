@@ -3,11 +3,16 @@ extends Node2D
 const Style = preload("res://scripts/ui/map_style.gd")
 const LocalTraffic = preload("res://scripts/simulation/local_street_traffic.gd")
 const Geometry = preload("res://scripts/ui/map_geometry.gd")
+const CrossSection = preload("res://scripts/simulation/street_cross_section.gd")
 const DistrictTemplates = preload("res://scripts/simulation/district_templates.gd")
 const FILL_SHADER = preload("res://scripts/ui/shaders/map_fill.gdshader")
 const LINE_SHADER = preload("res://scripts/ui/shaders/map_line.gdshader")
 const LAYERS = ["water", "borders", "blocks", "clearance", "sidewalks", "roads", "junctions", "structures", "street_details", "buildings"]
 const BUDGET_US = 1000
+## Capturing the world after the player changed its streets: they wait to
+## see the change, so a frame gives the capture more (0.3 s at BUDGET_US,
+## 0.2 s at this, its frames still well within 60 fps).
+const EDIT_BUDGET_US = 6000
 const CACHE_BYTES = 192 * 1024 * 1024
 const MAX_WORKERS = 2
 # Publish topology and water before expensive decorative detail, at every LOD.
@@ -15,6 +20,8 @@ const JOB_LAYERS = ["water", "roads", "structures", "blocks", "buildings", "junc
 
 var map
 var preparing_world:=false
+var captured_roads := -1 # road_geometry_revision of the last capture
+var edit_capture := false # this capture follows a street edit (EDIT_BUDGET_US)
 var source: Dictionary = {}
 var snapshot: Dictionary = {}
 var snapshot_region
@@ -109,7 +116,7 @@ func _watch_geometry(deadline: int) -> void:
 	if not snapshot.is_empty() or map.region.neighborhoods.is_empty():
 		return
 	for worker in workers:
-		if worker.kind == "index":
+		if worker.kind in ["index", "patch"]:
 			return
 	while Time.get_ticks_usec() < deadline:
 		watch_cursor = watch_cursor % map.region.neighborhoods.size()
@@ -137,14 +144,14 @@ func tick(features_only: bool = false) -> void:
 	visible_world = map.world_bounds_of(Rect2(Vector2.ZERO, map.size))
 	_watch_geometry(started + 200)
 	var next_signature := signature()
-	if next_signature != requested_signature and not _snapshot_running():
+	if next_signature != requested_signature and not _snapshot_running() and not _start_patch(next_signature):
 		_start_snapshot(next_signature)
 	_poll_workers()
 	# Capture and publication share the budget. Once a mesh is ready, capture
 	# must leave room for it instead of starving uploads for the entire city.
 	# Loading has no active simulation/input workload. Spend up to 8 ms on
 	# capture/publication there, then restore the normal 1 ms navigation budget.
-	var budget:int=8000 if preparing_world else BUDGET_US
+	var budget:int=8000 if preparing_world else (EDIT_BUDGET_US if edit_capture and not snapshot.is_empty() else BUDGET_US)
 	_capture_snapshot(started + (budget / 2 if not uploads.is_empty() else budget))
 	_publish(started + budget)
 	if not source.is_empty() and not features_only:
@@ -166,13 +173,101 @@ func tick(features_only: bool = false) -> void:
 ## day passes before a capture finishes, and restarting every day published
 ## nothing, so streets opened while playing never appeared. A new world
 ## (other terrain) restarts at once.
+## A road's section id where its treatments are drawn, "" where its class is.
+static func _link_section(link) -> String:
+	if link.treatments.is_empty():
+		return ""
+	var drawn: String = CrossSection.link_section(link)
+	return drawn if drawn.begins_with("s:") else ""
+
+
+static func _edge_section(layout, edge_id: int) -> String:
+	if not layout.treatments.has(edge_id):
+		return ""
+	var drawn: String = CrossSection.edge_section(layout, edge_id)
+	return drawn if drawn.begins_with("s:") else ""
+
+
+## The sections of the streets changed since roads revision `since`, by the
+## identities the capture gives them ({identity: section, "" for none}), if
+## every road change since only changed streets' sections (policies:
+## RegionData.street_section_edits); null if any did more.
+static func section_changes(region, since: int):
+	var links: Dictionary = {}
+	var edges: Dictionary = {}
+	for revision in range(since + 1, region.road_geometry_revision + 1):
+		var edit = region.street_section_edits.get(revision)
+		if edit == null:
+			return null
+		for id in edit.links:
+			links[int(id)] = true
+		for neighborhood_id in edit.edges:
+			for edge_id in edit.edges[neighborhood_id]:
+				edges[Vector2i(int(neighborhood_id), int(edge_id))] = true
+	var sections: Dictionary = {}
+	if not links.is_empty():
+		for link in region.road_links:
+			if links.has(link.id):
+				sections["road:%d" % link.id] = _link_section(link)
+	for edge in edges:
+		var layout = region.neighborhoods[edge.x].street_layout
+		if layout != null and edge.y < layout.edges.size():
+			sections["street:%d:%d" % [edge.x, edge.y]] = _edge_section(layout, edge.y)
+	return sections
+
+
+## Patches the streets a policy changed into the source (MapGeometry.patch_
+## source, on a worker) instead of capturing the world again, when nothing
+## else about the world changed. False if it cannot.
+func _start_patch(next_signature: String) -> bool:
+	if source.is_empty() or source.get("base_only", false) or not snapshot.is_empty() or source.get("terrain") != map.region.terrain:
+		return false
+	# Many features stood in for: the whole map prepared again drops them.
+	if int(source.get("removed_count", 0)) * 2 > source.features.size():
+		return false
+	if workers.size() + map.terrain_detail_workers.size() >= MAX_WORKERS:
+		return false
+	# The same world but for its roads' revision.
+	var now: PackedStringArray = next_signature.split(":")
+	var then: PackedStringArray = String(source.get("signature", "")).split(":")
+	if now.size() != then.size() or now.size() < 2:
+		return false
+	for index in range(now.size()):
+		if index != 1 and now[index] != then[index]:
+			return false
+	var sections = section_changes(map.region, int(then[1]))
+	if sections == null:
+		return false
+	epoch += 1
+	requested_signature = next_signature
+	captured_roads = map.region.road_geometry_revision
+	# The districts whose layouts the policy copied are as watched.
+	for identity in sections:
+		if String(identity).begins_with("street:"):
+			var neighborhood = map.region.neighborhoods[int(String(identity).get_slice(":", 1))]
+			watched[neighborhood.id] = _neighborhood_signature(neighborhood)
+	var thread := Thread.new()
+	var old: Dictionary = source
+	var job_epoch: int = epoch
+	var job := func() -> Dictionary:
+		var patched: Dictionary = Geometry.patch_source(old, sections)
+		patched.epoch = job_epoch
+		patched.baseline_epoch = old.get("epoch", -1)
+		patched.signature = next_signature
+		return patched
+	if thread.start(job, Thread.PRIORITY_LOW) != OK:
+		return false
+	workers.append({"thread": thread, "kind": "patch", "epoch": epoch})
+	return true
+
+
 func _snapshot_running() -> bool:
 	if snapshot_region == null or map.region.terrain != snapshot_region.terrain:
 		return false
 	if not snapshot.is_empty():
 		return true
 	for worker in workers:
-		if worker.kind in ["index", "base_index"] and int(worker.epoch) == epoch:
+		if worker.kind in ["index", "base_index", "patch"] and int(worker.epoch) == epoch:
 			return true
 	return false
 
@@ -181,6 +276,8 @@ func _start_snapshot(next_signature: String) -> void:
 	epoch += 1
 	requested_signature = next_signature
 	snapshot_region = map.region
+	edit_capture = captured_roads >= 0 and snapshot_region.road_geometry_revision != captured_roads and source.get("terrain") == snapshot_region.terrain
+	captured_roads = snapshot_region.road_geometry_revision
 	var bounds: Rect2 = snapshot_region.jurisdictions[0].bounds_km
 	var width: float = pow(2.0, ceilf(log(maxf(bounds.size.x, bounds.size.y)) / log(2.0)))
 	var same_terrain: bool = source.get("terrain") == snapshot_region.terrain
@@ -218,6 +315,11 @@ func _start_snapshot(next_signature: String) -> void:
 	reservation_part = 0
 	base_snapshot_started = false
 	snapshot["prepared_buildings"]=source.get("prepared_buildings",{}) if same_terrain else {}
+	snapshot["street_marks"]=source.get("street_marks",{}) if same_terrain else {}
+	snapshot["unprinted"]=source.get("unprinted",{}) if same_terrain else {}
+	# The source its changes are found against (fingerprints): views that drew
+	# that one redraw only where things changed.
+	snapshot["baseline_epoch"]=source.get("epoch",-1) if same_terrain else -1
 	_retire_cpu_data(old_data)
 
 func _capture_snapshot(deadline: int) -> void:
@@ -237,9 +339,8 @@ func _capture_snapshot(deadline: int) -> void:
 				snapshot.slots[link.id] = slot
 				snapshot.features.append({"identity": "road:%d" % link.id, "kind": "line", "layer": "roads", "points": link.points.duplicate(), "lanes": link.lanes_per_direction, "highway": link.road_class == "Highway", "road_class": link.road_class, "slot": slot, "min_ppk": limits.x, "fade": limits, "style": style, "junctions": link.junctions.duplicate(true), "crossings": link.crossings.duplicate(true), "terrain_spans": link.terrain_spans.duplicate(true)})
 				var feature:Dictionary=snapshot.features[-1]
-				if not link.treatments.is_empty():
-					var drawn:String=preload("res://scripts/simulation/street_cross_section.gd").link_section(link)
-					if drawn.begins_with("s:"): feature["section"]=drawn # treated: its strips are drawn
+				var drawn:String=_link_section(link)
+				if not drawn.is_empty(): feature["section"]=drawn # treated: its strips are drawn
 				feature["from_node"]=link.from_node_id
 				feature["to_node"]=link.to_node_id
 				var contacts:Array=[link.from_node_id,link.to_node_id]
@@ -311,7 +412,10 @@ func _capture_snapshot(deadline: int) -> void:
 				# worker completion order. Unchanged water/roads reuse meshes.
 				if workers.any(func(worker):return worker.kind == "base_index"): return
 				var thread := Thread.new()
-				if source.get("epoch",-1) == epoch: snapshot.previous = source.get("fingerprints",{})
+				if source.get("epoch",-1) == epoch:
+					snapshot.previous = source.get("fingerprints",{})
+					snapshot.unprinted = source.get("unprinted",{})
+					snapshot.baseline_epoch = source.get("epoch",-1)
 				var owned := snapshot
 				snapshot = {}
 				if thread.start(Callable(Geometry, "index_source").bind(owned), Thread.PRIORITY_LOW) == OK:
@@ -349,10 +453,9 @@ func _capture_neighborhood(neighborhood) -> bool:
 			snapshot.slots[address] = slot
 			snapshot.local_slots.append(address)
 			snapshot.features.append({"slot": slot, "identity": "street:%d:%d" % [neighborhood.id, edge_id], "kind": "line", "layer": "roads", "points": points.duplicate(), "lanes": 1, "local": true, "style": Style.RoadStyle.LOCAL, "fade": Style.road_range(Style.RoadStyle.LOCAL), "min_ppk": 110.0})
-			if layout.treatments.has(edge_id):
-				var drawn: String = preload("res://scripts/simulation/street_cross_section.gd").edge_section(layout, edge_id)
-				if drawn.begins_with("s:"):
-					snapshot.features[-1]["section"] = drawn
+			var drawn: String = _edge_section(layout, edge_id)
+			if not drawn.is_empty():
+				snapshot.features[-1]["section"] = drawn
 			var name_key:=preload("res://scripts/simulation/street_names.gd").local_key(neighborhood.city_id,points)
 			snapshot.features[-1]["street_name"]=layout.street_names.get(name_key,"")
 			snapshot.features[-1]["separated"]=layout.grade_separated_edges.has(edge_id)
@@ -417,7 +520,7 @@ func _poll_workers() -> void:
 			result={}
 			_retire_cpu_data(discarded)
 			continue
-		if job.kind in ["index", "base_index"]:
+		if job.kind in ["index", "base_index", "patch"]:
 			if job.kind == "index" and source.get("base_only",false):
 				# The final source adds local streets/junction context. Reject
 				# still-running coarse-source jobs even though the world itself

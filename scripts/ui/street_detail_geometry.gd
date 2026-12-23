@@ -153,6 +153,9 @@ const SEPARATOR_TOP:=.24
 const SEPARATOR_BASE:=.11
 const SEPARATOR_SIDE_COLOR:=Color(.55,.56,.57)
 const RAIL_COLOR:=Color(.36,.37,.39)
+## Rails stand just above their lane's paint (drawn at the default 0.15),
+## below painted lines and symbols.
+const RAIL_LIFT:=0.155
 ## The narrower side's walk, painted over the paving its wider side needs.
 const FILL_COLOR:=Color(.80,.79,.75)
 const RAIL_GAUGE_M:=1.435
@@ -214,7 +217,7 @@ static func _side_strips(additions:Array,section:String,path:PackedVector2Array,
 				var a:=offset_path(path,(at-.09)*.001)
 				var b:=offset_path(path,(at+.09)*.001)
 				for i in range(1,path.size()):
-					additions.append({"identity":"%s:rail:%s:%s:%d"%[identity,side,rail,i],"kind":"block","layer":"street_details","points":PackedVector2Array([a[i-1],a[i],b[i],b[i-1]]),"color":RAIL_COLOR,"min_ppk":1500.0})
+					additions.append({"identity":"%s:rail:%s:%s:%d"%[identity,side,rail,i],"kind":"block","layer":"street_details","points":PackedVector2Array([a[i-1],a[i],b[i],b[i-1]]),"color":RAIL_COLOR,"lift":RAIL_LIFT,"min_ppk":1500.0})
 	_lane_symbols(additions,section,path,identity,side,own)
 
 
@@ -233,14 +236,17 @@ static func _separator(additions:Array,path:PackedVector2Array,identity:String,s
 
 
 ## Painted symbols along a stretch's bus and bike lanes on one side, read by
-## those coming along them: "BUS", "TAXI" and an arrow in a bus lane, a
-## bicycle and an arrow in a bike lane, every SYMBOL_EVERY_M.
+## those coming along them: "BUS", "TAXI" and an arrow in a bus lane (and a
+## tram lane beside car lanes: buses share it), a bicycle and an arrow in a
+## bike lane, every SYMBOL_EVERY_M.
 static func _lane_symbols(additions:Array,section:String,path:PackedVector2Array,identity:String,side:float,own:int) -> void:
 	var length_m:float=Topology.length(path)*1000.0
 	# Traffic keeps right: the right side (-1) runs along the path.
 	var ahead:float=1.0 if side<0.0 else -1.0
+	var shared:bool=not Section.transit_only(section)
 	for placed in Section.layout(section,1,own):
 		var kind:String=placed[0]
+		if kind==Section.TRAM and shared: kind=Section.BUS
 		if kind!=Section.BUS and kind!=Section.BIKE: continue
 		var pieces:Array=_bus_symbol() if kind==Section.BUS else _bike_symbol()
 		var reach:float=BUS_SYMBOL_M if kind==Section.BUS else BIKE_SYMBOL_M
@@ -725,172 +731,308 @@ static func prepare(source:Dictionary) -> void:
 	# only where it runs through town.
 	# Main roads first; a street lying on one already marked (two districts'
 	# streets on the same line) is not marked again.
-	roads.sort_custom(func(a,b):return not (a.get("local",false) or a.get("urban",false)) and (b.get("local",false) or b.get("urban",false)))
+	# In the order captured otherwise, so a patch marking some of them
+	# (MapGeometry.patch_source) finds the same stretches free.
+	roads=roads.filter(func(f):return not (f.get("local",false) or f.get("urban",false)))+roads.filter(func(f):return f.get("local",false) or f.get("urban",false))
+	# Only the stretches no street marked before lies along: two streets on
+	# one line (a district's street on a main road, or along the seam of two
+	# districts) are marked once, even where they only overlap in part. That
+	# goes road by road; the markings themselves are each road's own, made
+	# in parallel and joined in order.
 	var marked:Dictionary={}
+	var free_runs:Array=[]
 	for f in roads:
-		var town_street:bool=f.get("urban",false) or f.get("local",false)
-		var points:PackedVector2Array=f.points
-		# Only the stretches no street marked before lies along: two
-		# streets on one line (a district's street on a main road, or along
-		# the seam of two districts) are marked once, even where they only
-		# overlap in part.
-		var free:Array=_free_runs(points,marked)
-		_remember(points,marked)
-		if free.is_empty(): continue
-		var length:=Topology.length(points)
-		var start:Dictionary=nodes.get(node_key(points[0]),{})
-		var end:Dictionary=nodes.get(node_key(points[-1]),{})
-		var along:=func(at:float)->Vector2: return Vector2(Topology.sample(points,clampf(at,0.0,length)).direction)
-		var low:float=_clearance(start,along.call(0.0)) if start.get("arms",[]).size()>=3 else 0.0
-		var high:float=length-(_clearance(end,along.call(length)) if end.get("arms",[]).size()>=3 else 0.0)
-		var low_back:Variant=_kerb_backs(start,along.call(0.0))
-		var high_back:Variant=_kerb_backs(end,along.call(length))
-		if high<=low: continue
-		var gaps:Array=[]
-		var gap_nodes:Dictionary={}
-		var station:=0.0
-		for index in range(1,points.size()-1):
-			station+=points[index-1].distance_to(points[index])
-			var node:Dictionary=nodes.get(node_key(points[index]),{})
-			if node.get("arms",[]).size()>=3:
-				var clear:float=_clearance(node,along.call(station))
-				gaps.append(Vector2(station-clear,station+clear))
-				gap_nodes[gaps[-1]]=_kerb_backs(node,along.call(station))
-		for junction in f.get("junctions",[]):
-			var node:Dictionary=nodes.get(node_key(Topology.sample(points,junction.station_km).point),{})
-			if node.get("arms",[]).size()>=3:
-				var clear:float=_clearance(node,along.call(junction.station_km))
-				gaps.append(Vector2(junction.station_km-clear,junction.station_km+clear))
-				gap_nodes[gaps[-1]]=_kerb_backs(node,along.call(junction.station_km))
-		gaps.sort_custom(func(a,b):return a.x<b.x)
-		gaps.append(Vector2(high,high))
-		for index in range(gaps.size()):
-			var gap:Vector2=gaps[index]
-			var stop:float=minf(high,gap.x)
-			var high_kerb:Variant=high_back if index==gaps.size()-1 else gap_nodes.get(gap,-1.0) # (gaps are single-precision)
-			if stop>low:
-				for piece in _clip_runs(free,low,stop):
-					var piece_low:float=piece.x
-					var piece_stop:float=piece.y
-					var piece_back:Variant=low_back if piece_low<=low+.0005 else -1.0
-					var piece_kerb:Variant=high_kerb if piece_stop>=stop-.0005 else -1.0
-					if town_street:
-						_markings(additions,f,Topology.slice(points,piece_low,piece_stop),f.identity+":%s" % piece_low,[piece_back,piece_kerb],true,bays)
-						continue
-					# A main road is marked and has sidewalks all the way, as
-					# in town, so it does not turn bare where it leaves town;
-					# it has parking stalls only in town.
-					var town:Array=_town_runs(points,piece_low,piece_stop,urban_grid)
-					var cursor:=piece_low
-					var runs:Array=[]
-					for run in town:
-						if run.x>cursor+.0005: runs.append([Vector2(cursor,run.x),false])
-						runs.append([run,true])
-						cursor=run.y
-					if piece_stop>cursor+.0005: runs.append([Vector2(cursor,piece_stop),false])
-					for entry in runs:
-						var run:Vector2=entry[0]
-						var path:=Topology.slice(points,run.x,run.y)
-						var identity:String=f.identity+":%s" % run.x
-						_markings(additions,f,path,identity,[piece_back if run.x<=piece_low+.0005 else -1.0,piece_kerb if run.y>=piece_stop-.0005 else -1.0],entry[1],bays)
-						additions.append({"identity":identity+":walk","kind":"line","layer":"sidewalks","points":path,"meters":Section.carriageway(_street(f),f.get("lanes",1))+Section.KERB_M*2.0,"slot":-8,"min_ppk":500.0})
-			low=maxf(low,gap.y)
-			low_back=gap_nodes.get(gap,-1.0)
+		free_runs.append(_free_runs(f.points,marked))
+		_remember(f.points,marked)
+	# A road's or junction's markings are kept (source.street_marks) by what
+	# they are made of: after a street edit only the streets it changed and
+	# those meeting them are marked again.
+	var previous_marks:Dictionary=source.get("street_marks",{})
+	# A patch marks only what it makes again (MapGeometry.patch_source).
+	var only:Dictionary=source.get("only_owners",{})
+	var road_parts:Array=_fan_out(roads.size(),func(index:int,part:Dictionary)->void:
+		if not only.is_empty() and not only.roads.has(roads[index].identity): return
+		var key:int=_road_key(roads[index],free_runs[index],nodes,urban_grid)
+		var made:Variant=previous_marks.get(key)
+		if made==null:
+			made={"additions":[],"bays":[],"stop_lines":[]}
+			_mark_road(made.additions,made.bays,roads[index],free_runs[index],nodes,urban_grid)
+		_take_marks(part,key,made,roads[index].identity))
+	var junction_keys:Array=[]
 	for key in nodes:
-		var node:Dictionary=nodes[key]
-		if not node.urban or node.arms.size()<3: continue
-		additions.append({"identity":"junction:%s" % key,"kind":"block","layer":"junctions","points":_junction_patch(node),"color":Color("aebdcd"),"min_ppk":500.0})
-		var arms:Array=node.arms.duplicate()
-		arms.sort_custom(func(a,b):return a.direction.angle()<b.direction.angle())
-		_junction_arrows(additions,key,node,nodes,junction_grid)
-		# The road round each corner's curve: crosswalks reach its kerb.
-		var fillets:Array=[]
-		for i in range(arms.size()):
-			var a:Dictionary=arms[i]
-			var b:Dictionary=arms[(i+1)%arms.size()]
-			if a.direction.dot(b.direction)<-.98 and arms.size()>2:
-				# The straight side of a T: the through street's kerb edge runs on
-				# across the side street's mouth (over the side street's own,
-				# which ends at the junction's centre), red between the
-				# crosswalks.
-				var across:Vector2=a.direction.orthogonal()
-				if arms.any(func(arm):return Vector2(arm.direction).dot(across)>.5): across=-across
-				if arms.any(func(arm):return Vector2(arm.direction).dot(across)>.5): continue
-				var outer:float=maxf(float(a.get("crosswalk",node.clearance)),float(b.get("crosswalk",node.clearance)))+CROSSWALK_M*.0005
-				var inner:float=minf(float(a.get("crosswalk",node.clearance)),float(b.get("crosswalk",node.clearance)))-CROSSWALK_M*.0005
-				# Each way, no further than where the next junction's mouth
-				# opens (a street meeting this one a few metres on).
-				var reach:Array=[]
-				for toward in [a.direction,-a.direction]:
-					var limit:=INF
-					var neighbour:Variant=_neighbour_along(nodes,junction_grid,key,toward)
-					if neighbour!=null:
-						limit=float(neighbour[2])-(float(neighbour[1].get("crosswalk",0.0))-(CROSSWALK_GAP_M+CROSSWALK_M*.5)*.001)
-					reach.append(limit)
-				var near_kerb:Vector2=node.point+across*a.half
-				var far_kerb:Vector2=node.point+across*(a.half+Section.KERB_M*.001)
-				var ahead:float=minf(outer,reach[0])
-				var back:float=minf(outer,reach[1])
-				additions.append({"identity":"kerb:straight:%s:%d" % [key,i],"kind":"block","layer":"junctions","points":PackedVector2Array([near_kerb+a.direction*ahead,far_kerb+a.direction*ahead,far_kerb-a.direction*back,near_kerb-a.direction*back]),"color":a.get("kerb",MapStyle.kerb_color(MapStyle.RoadStyle.LOCAL)),"lift":0.13,"min_ppk":1000.0})
-				ahead=minf(inner,reach[0])
-				back=minf(inner,reach[1])
-				if ahead>0.0 and back>0.0 and float(a.half)>float(a.get("inner",a.half)):
-					additions.append({"identity":"kerb:red:%s:%d" % [key,i],"kind":"block","layer":"junctions","points":PackedVector2Array([near_kerb+a.direction*ahead,far_kerb+a.direction*ahead,far_kerb-a.direction*back,near_kerb-a.direction*back]),"color":NO_PARKING_COLOR,"lift":0.14,"min_ppk":1000.0})
-				continue
-			if a.direction.dot(b.direction)<-.98 or a.direction.dot(b.direction)>.94 or a.direction.cross(b.direction)<=0: continue
-			# Each kerb on the side facing the other arm: the corner between
-			# them (not its mirror across the junction, out past the far side
-			# of the road where the arms meet at a slant).
-			var curve:Dictionary=corner_curve(node.point,a,b,minf(CORNER_RADIUS_M*.001,minf(a.half,b.half)*.75))
-			if curve.is_empty(): continue
-			fillets.append(curve)
-			additions.append({"identity":"curb:%s:%d" % [key,i],"kind":"block","layer":"junctions","points":curve.road,"color":Color("aebdcd"),"min_ppk":500.0})
-			var wider:Dictionary=a if a.half>=b.half else b
-			additions.append({"identity":"corner:kerb:%s:%d" % [key,i],"kind":"line","layer":"junctions","points":curve.kerb,"meters":Section.KERB_M,"kerb":true,"style":wider.style,"color":wider.kerb,"lift":0.13,"min_ppk":500.0})
-		for arm_id in range(node.arms.size()):
-			var arm:Dictionary=node.arms[arm_id]
-			var direction:Vector2=arm.direction
-			var normal:=direction.orthogonal()
-			if _crowded(nodes,junction_grid,key,arm): continue
-			var center:Vector2=node.point+direction*arm.get("crosswalk",node.clearance-.003)
-			var stop:Vector2=center+direction*.0035
-			var walk_half:float=arm.get("inner",arm.half)
-			if arm.has("band"):
-				_band_crosswalk(additions,key,arm_id,arm,center,node)
-				var across:Vector2=arm.band.across
-				var slant:float=across.dot(direction)
-				stop=center+direction*((CROSSWALK_M*.5+2.0)*.001/slant+walk_half*.9*absf(normal.dot(across))/slant)
-				var crossing:Array=[]
-				for end in [-arm.half,arm.half]:
-					crossing.append(center+normal*end-direction*(normal.dot(across)*end/slant))
-				stop_lines.append({"node":node.point,"point":stop,"direction":direction,"lanes":walk_half,"kerb":arm.half,"crossing":crossing})
-				continue
-			stop_lines.append({"node":node.point,"point":stop,"direction":direction,"lanes":walk_half,"kerb":arm.half})
-			if arm.get("no_crosswalk",false): continue
-			stop_lines[-1]["crossing"]=[center-normal*arm.half,center+normal*arm.half]
-			# Kerb to kerb (parking stops short of it), and where it stands
-			# by a corner's curve, on round to the curved kerb.
-			var stripes:int=floori(arm.half*2.0/.0009)
-			var first:float=.00045-arm.half+(arm.half*2.0-stripes*.0009)*.5
-			var beyond:int=ceili(CORNER_RADIUS_M*.001/.0009) if not fillets.is_empty() else 0
-			for stripe in range(-beyond,stripes+beyond):
-				var p:Vector2=center+normal*(first+stripe*.0009)
-				var polygon:=PackedVector2Array([p-direction*.0015-normal*.000225,p+direction*.0015-normal*.000225,p+direction*.0015+normal*.000225,p-direction*.0015+normal*.000225])
-				if stripe>=0 and stripe<stripes:
-					additions.append({"identity":"crosswalk:%s:%d:%d" % [key,arm_id,stripe],"kind":"block","layer":"street_details","points":polygon,"color":Color("f5f5f2"),"min_ppk":2000.0})
-					continue
-				# Only whole stripes: one past the kerb line is painted where
-				# all of it lies on the road round a corner's curve.
-				if _on_road(polygon,node.point,normal,arm.half,fillets):
-					additions.append({"identity":"crosswalk:%s:%d:%d" % [key,arm_id,stripe],"kind":"block","layer":"street_details","points":polygon,"color":Color("f5f5f2"),"min_ppk":2000.0})
-	# Kerb paint over the junction patches.
-	var kerbs:Array=additions.filter(func(feature):return ":kerb:" in String(feature.identity))
-	additions=additions.filter(func(feature):return not ":kerb:" in String(feature.identity))
-	additions.append_array(kerbs)
+		if nodes[key].urban and nodes[key].arms.size()>=3: junction_keys.append(key)
+	var junction_parts:Array=_fan_out(junction_keys.size(),func(index:int,part:Dictionary)->void:
+		if not only.is_empty() and not only.junctions.has("%s" % junction_keys[index]): return
+		var key:int=_junction_key(junction_keys[index],nodes,junction_grid)
+		var made:Variant=previous_marks.get(key)
+		if made==null:
+			made={"additions":[],"bays":[],"stop_lines":[]}
+			_mark_junction(made.additions,made.stop_lines,junction_keys[index],nodes,junction_grid)
+		_take_marks(part,key,made,"%s" % junction_keys[index]))
+	# Kerb paint over the junction patches: after everything else, each kept
+	# in the order made (_fan_out sets each part's kerbs apart).
+	var first:Dictionary={"additions":additions,"bays":[],"stop_lines":[]}
+	_kerbs_apart(first)
+	var parts:Array=[first]
+	parts.append_array(road_parts)
+	parts.append_array(junction_parts)
+	additions=[]
+	for part in parts:
+		additions.append_array(part.additions)
+		bays.append_array(part.bays)
+		stop_lines.append_array(part.stop_lines)
+	for part in parts:
+		additions.append_array(part.kerbs)
+	var marks:Dictionary={}
+	var by_owner:Dictionary={}
+	for part in parts:
+		marks.merge(part.get("marks",{}),true)
+		for entry in part.get("owners",[]):
+			by_owner[entry[0]]=entry[1]
+	source["street_marks"]=marks
+	source["marks_by_owner"]=by_owner
 	source.features.append_array(additions)
 	source["label_grid"]=label_grid
 	source["parking_bays"]=bays
 	source["stop_lines"]=stop_lines
+
+
+## Calls work(index, part) for each index below `count` on helper threads
+## (LowJobs.run),
+## a run of indices to a part ({additions, bays, stop_lines}, all empty to
+## begin); the parts in order, each with its kerb paint set apart
+## (_kerbs_apart).
+static func _fan_out(count:int,work:Callable) -> Array:
+	var size:=64
+	var parts:Array=[]
+	for start in range(0,count,size):
+		parts.append({"additions":[],"bays":[],"stop_lines":[],"marks":{},"owners":[],"from":start,"to":mini(count,start+size)})
+	var run:=func(part_index:int)->void:
+		var part:Dictionary=parts[part_index]
+		for index in range(part.from,part.to):
+			work.call(index,part)
+		_kerbs_apart(part)
+	preload("res://scripts/ui/low_jobs.gd").run(parts.size(),run)
+	return parts
+
+
+## Adds a road's or junction's markings (`made`: {additions, bays,
+## stop_lines}) to a part, and keeps them by `key` for the next source and
+## by `owner` (the road's identity, the junction's key) for patches. Its
+## features are copies: index_source sets their bounds, and the source they
+## came from may still be drawn.
+static func _take_marks(part:Dictionary,key:int,made:Dictionary,owner:String) -> void:
+	for feature in made.additions:
+		part.additions.append(feature.duplicate())
+	part.bays.append_array(made.bays)
+	part.stop_lines.append_array(made.stop_lines)
+	part.marks[key]=made
+	part.owners.append([owner,made])
+
+
+## What a road's markings are made of (_mark_road): the road, the stretches
+## it marks, the junctions along it and, for a main road, the town round it.
+static func _road_key(f:Dictionary,free:Array,nodes:Dictionary,urban_grid:Dictionary) -> int:
+	var points:PackedVector2Array=f.points
+	var parts:Array=[0,f,free]
+	for point in points:
+		parts.append(nodes.get(node_key(point)))
+	for junction in f.get("junctions",[]):
+		parts.append(nodes.get(node_key(Topology.sample(points,junction.station_km).point)))
+	if not (f.get("urban",false) or f.get("local",false)):
+		# Every cell under each segment's box: the town runs look in those.
+		var cells:Dictionary={}
+		for index in range(1,points.size()):
+			var first:=Vector2i((points[index-1].min(points[index])/.5).floor())
+			var last:=Vector2i((points[index-1].max(points[index])/.5).floor())
+			for y in range(first.y,last.y+1):
+				for x in range(first.x,last.x+1):
+					cells[Vector2i(x,y)]=true
+		for cell in cells:
+			parts.append(urban_grid.get(cell))
+	return hash(parts)
+
+
+## What a junction's markings are made of (_mark_junction): its node and
+## the junctions near enough to be its neighbours (_neighbour_along).
+static func _junction_key(key:Vector2i,nodes:Dictionary,junction_grid:Dictionary) -> int:
+	var node:Dictionary=nodes[key]
+	var parts:Array=[1,key,node]
+	var center:=Vector2i((node.point/.05).floor())
+	for y in range(center.y-1,center.y+2):
+		for x in range(center.x-1,center.x+2):
+			for other_key in junction_grid.get(Vector2i(x,y),[]):
+				parts.append(nodes[other_key])
+	return hash(parts)
+
+
+## Moves a part's kerb paint (":kerb:" features) from its additions to its
+## kerbs, both kept in order.
+static func _kerbs_apart(part:Dictionary) -> void:
+	var others:Array=[]
+	var kerbs:Array=[]
+	for feature in part.additions:
+		if ":kerb:" in String(feature.identity): kerbs.append(feature)
+		else: others.append(feature)
+	part.additions=others
+	part["kerbs"]=kerbs
+
+
+## A road's markings and parking bays: each stretch between its junctions
+## that no street marked before it lies along (`free`, as _free_runs).
+static func _mark_road(additions:Array,bays:Array,f:Dictionary,free:Array,nodes:Dictionary,urban_grid:Dictionary) -> void:
+	var town_street:bool=f.get("urban",false) or f.get("local",false)
+	var points:PackedVector2Array=f.points
+	if free.is_empty(): return
+	var length:=Topology.length(points)
+	var start:Dictionary=nodes.get(node_key(points[0]),{})
+	var end:Dictionary=nodes.get(node_key(points[-1]),{})
+	var along:=func(at:float)->Vector2: return Vector2(Topology.sample(points,clampf(at,0.0,length)).direction)
+	var low:float=_clearance(start,along.call(0.0)) if start.get("arms",[]).size()>=3 else 0.0
+	var high:float=length-(_clearance(end,along.call(length)) if end.get("arms",[]).size()>=3 else 0.0)
+	var low_back:Variant=_kerb_backs(start,along.call(0.0))
+	var high_back:Variant=_kerb_backs(end,along.call(length))
+	if high<=low: return
+	var gaps:Array=[]
+	var gap_nodes:Dictionary={}
+	var station:=0.0
+	for index in range(1,points.size()-1):
+		station+=points[index-1].distance_to(points[index])
+		var node:Dictionary=nodes.get(node_key(points[index]),{})
+		if node.get("arms",[]).size()>=3:
+			var clear:float=_clearance(node,along.call(station))
+			gaps.append(Vector2(station-clear,station+clear))
+			gap_nodes[gaps[-1]]=_kerb_backs(node,along.call(station))
+	for junction in f.get("junctions",[]):
+		var node:Dictionary=nodes.get(node_key(Topology.sample(points,junction.station_km).point),{})
+		if node.get("arms",[]).size()>=3:
+			var clear:float=_clearance(node,along.call(junction.station_km))
+			gaps.append(Vector2(junction.station_km-clear,junction.station_km+clear))
+			gap_nodes[gaps[-1]]=_kerb_backs(node,along.call(junction.station_km))
+	gaps.sort_custom(func(a,b):return a.x<b.x)
+	gaps.append(Vector2(high,high))
+	for index in range(gaps.size()):
+		var gap:Vector2=gaps[index]
+		var stop:float=minf(high,gap.x)
+		var high_kerb:Variant=high_back if index==gaps.size()-1 else gap_nodes.get(gap,-1.0) # (gaps are single-precision)
+		if stop>low:
+			for piece in _clip_runs(free,low,stop):
+				var piece_low:float=piece.x
+				var piece_stop:float=piece.y
+				var piece_back:Variant=low_back if piece_low<=low+.0005 else -1.0
+				var piece_kerb:Variant=high_kerb if piece_stop>=stop-.0005 else -1.0
+				if town_street:
+					_markings(additions,f,Topology.slice(points,piece_low,piece_stop),f.identity+":%s" % piece_low,[piece_back,piece_kerb],true,bays)
+					continue
+				# A main road is marked and has sidewalks all the way, as
+				# in town, so it does not turn bare where it leaves town;
+				# it has parking stalls only in town.
+				var town:Array=_town_runs(points,piece_low,piece_stop,urban_grid)
+				var cursor:=piece_low
+				var runs:Array=[]
+				for run in town:
+					if run.x>cursor+.0005: runs.append([Vector2(cursor,run.x),false])
+					runs.append([run,true])
+					cursor=run.y
+				if piece_stop>cursor+.0005: runs.append([Vector2(cursor,piece_stop),false])
+				for entry in runs:
+					var run:Vector2=entry[0]
+					var path:=Topology.slice(points,run.x,run.y)
+					var identity:String=f.identity+":%s" % run.x
+					_markings(additions,f,path,identity,[piece_back if run.x<=piece_low+.0005 else -1.0,piece_kerb if run.y>=piece_stop-.0005 else -1.0],entry[1],bays)
+					additions.append({"identity":identity+":walk","kind":"line","layer":"sidewalks","points":path,"meters":Section.carriageway(_street(f),f.get("lanes",1))+Section.KERB_M*2.0,"slot":-8,"min_ppk":500.0})
+		low=maxf(low,gap.y)
+		low_back=gap_nodes.get(gap,-1.0)
+
+
+## A junction's patch, arrows, kerbs round its corners, crosswalks and stop
+## lines.
+static func _mark_junction(additions:Array,stop_lines:Array,key:Vector2i,nodes:Dictionary,junction_grid:Dictionary) -> void:
+	var node:Dictionary=nodes[key]
+	additions.append({"identity":"junction:%s" % key,"kind":"block","layer":"junctions","points":_junction_patch(node),"color":Color("aebdcd"),"min_ppk":500.0})
+	var arms:Array=node.arms.duplicate()
+	arms.sort_custom(func(a,b):return a.direction.angle()<b.direction.angle())
+	_junction_arrows(additions,key,node,nodes,junction_grid)
+	# The road round each corner's curve: crosswalks reach its kerb.
+	var fillets:Array=[]
+	for i in range(arms.size()):
+		var a:Dictionary=arms[i]
+		var b:Dictionary=arms[(i+1)%arms.size()]
+		if a.direction.dot(b.direction)<-.98 and arms.size()>2:
+			# The straight side of a T: the through street's kerb edge runs on
+			# across the side street's mouth (over the side street's own,
+			# which ends at the junction's centre), red between the
+			# crosswalks.
+			var across:Vector2=a.direction.orthogonal()
+			if arms.any(func(arm):return Vector2(arm.direction).dot(across)>.5): across=-across
+			if arms.any(func(arm):return Vector2(arm.direction).dot(across)>.5): continue
+			var outer:float=maxf(float(a.get("crosswalk",node.clearance)),float(b.get("crosswalk",node.clearance)))+CROSSWALK_M*.0005
+			var inner:float=minf(float(a.get("crosswalk",node.clearance)),float(b.get("crosswalk",node.clearance)))-CROSSWALK_M*.0005
+			# Each way, no further than where the next junction's mouth
+			# opens (a street meeting this one a few metres on).
+			var reach:Array=[]
+			for toward in [a.direction,-a.direction]:
+				var limit:=INF
+				var neighbour:Variant=_neighbour_along(nodes,junction_grid,key,toward)
+				if neighbour!=null:
+					limit=float(neighbour[2])-(float(neighbour[1].get("crosswalk",0.0))-(CROSSWALK_GAP_M+CROSSWALK_M*.5)*.001)
+				reach.append(limit)
+			var near_kerb:Vector2=node.point+across*a.half
+			var far_kerb:Vector2=node.point+across*(a.half+Section.KERB_M*.001)
+			var ahead:float=minf(outer,reach[0])
+			var back:float=minf(outer,reach[1])
+			additions.append({"identity":"kerb:straight:%s:%d" % [key,i],"kind":"block","layer":"junctions","points":PackedVector2Array([near_kerb+a.direction*ahead,far_kerb+a.direction*ahead,far_kerb-a.direction*back,near_kerb-a.direction*back]),"color":a.get("kerb",MapStyle.kerb_color(MapStyle.RoadStyle.LOCAL)),"lift":0.13,"min_ppk":1000.0})
+			ahead=minf(inner,reach[0])
+			back=minf(inner,reach[1])
+			if ahead>0.0 and back>0.0 and float(a.half)>float(a.get("inner",a.half)):
+				additions.append({"identity":"kerb:red:%s:%d" % [key,i],"kind":"block","layer":"junctions","points":PackedVector2Array([near_kerb+a.direction*ahead,far_kerb+a.direction*ahead,far_kerb-a.direction*back,near_kerb-a.direction*back]),"color":NO_PARKING_COLOR,"lift":0.14,"min_ppk":1000.0})
+			continue
+		if a.direction.dot(b.direction)<-.98 or a.direction.dot(b.direction)>.94 or a.direction.cross(b.direction)<=0: continue
+		# Each kerb on the side facing the other arm: the corner between
+		# them (not its mirror across the junction, out past the far side
+		# of the road where the arms meet at a slant).
+		var curve:Dictionary=corner_curve(node.point,a,b,minf(CORNER_RADIUS_M*.001,minf(a.half,b.half)*.75))
+		if curve.is_empty(): continue
+		fillets.append(curve)
+		additions.append({"identity":"curb:%s:%d" % [key,i],"kind":"block","layer":"junctions","points":curve.road,"color":Color("aebdcd"),"min_ppk":500.0})
+		var wider:Dictionary=a if a.half>=b.half else b
+		additions.append({"identity":"corner:kerb:%s:%d" % [key,i],"kind":"line","layer":"junctions","points":curve.kerb,"meters":Section.KERB_M,"kerb":true,"style":wider.style,"color":wider.kerb,"lift":0.13,"min_ppk":500.0})
+	for arm_id in range(node.arms.size()):
+		var arm:Dictionary=node.arms[arm_id]
+		var direction:Vector2=arm.direction
+		var normal:=direction.orthogonal()
+		if _crowded(nodes,junction_grid,key,arm): continue
+		var center:Vector2=node.point+direction*arm.get("crosswalk",node.clearance-.003)
+		var stop:Vector2=center+direction*.0035
+		var walk_half:float=arm.get("inner",arm.half)
+		if arm.has("band"):
+			_band_crosswalk(additions,key,arm_id,arm,center,node)
+			var across:Vector2=arm.band.across
+			var slant:float=across.dot(direction)
+			stop=center+direction*((CROSSWALK_M*.5+2.0)*.001/slant+walk_half*.9*absf(normal.dot(across))/slant)
+			var crossing:Array=[]
+			for end in [-arm.half,arm.half]:
+				crossing.append(center+normal*end-direction*(normal.dot(across)*end/slant))
+			stop_lines.append({"node":node.point,"point":stop,"direction":direction,"lanes":walk_half,"kerb":arm.half,"crossing":crossing})
+			continue
+		stop_lines.append({"node":node.point,"point":stop,"direction":direction,"lanes":walk_half,"kerb":arm.half})
+		if arm.get("no_crosswalk",false): continue
+		stop_lines[-1]["crossing"]=[center-normal*arm.half,center+normal*arm.half]
+		# Kerb to kerb (parking stops short of it), and where it stands
+		# by a corner's curve, on round to the curved kerb.
+		var stripes:int=floori(arm.half*2.0/.0009)
+		var first:float=.00045-arm.half+(arm.half*2.0-stripes*.0009)*.5
+		var beyond:int=ceili(CORNER_RADIUS_M*.001/.0009) if not fillets.is_empty() else 0
+		for stripe in range(-beyond,stripes+beyond):
+			var p:Vector2=center+normal*(first+stripe*.0009)
+			var polygon:=PackedVector2Array([p-direction*.0015-normal*.000225,p+direction*.0015-normal*.000225,p+direction*.0015+normal*.000225,p-direction*.0015+normal*.000225])
+			if stripe>=0 and stripe<stripes:
+				additions.append({"identity":"crosswalk:%s:%d:%d" % [key,arm_id,stripe],"kind":"block","layer":"street_details","points":polygon,"color":Color("f5f5f2"),"min_ppk":2000.0})
+				continue
+			# Only whole stripes: one past the kerb line is painted where
+			# all of it lies on the road round a corner's curve.
+			if _on_road(polygon,node.point,normal,arm.half,fillets):
+				additions.append({"identity":"crosswalk:%s:%d:%d" % [key,arm_id,stripe],"kind":"block","layer":"street_details","points":polygon,"color":Color("f5f5f2"),"min_ppk":2000.0})
 
 
 # Painted symbols, drawn in their own frame in metres: x to the right of the
@@ -910,25 +1052,34 @@ const ARROW_M:=4.2
 
 
 ## `pieces` (symbol frame, metres) painted with their origin at `origin` (km),
-## y along `forward`.
-## Each piece carries the symbol's middle as its "anchor": what moves it
-## (round an island: CityView3D.arrow_shift) moves all of it alike.
+## y along `forward`: one feature, its convex pieces in "pieces" (km) and
+## "local_pieces" (metres from its "anchor", the symbol's middle). What
+## moves the anchor (round an island: CityView3D.arrow_shift) moves all of
+## it alike. Its points are all its pieces' corners, for its bounds.
+## (A feature a symbol, not a piece: a bike lane's symbols were most of a
+## town's map features.)
 static func _paint(additions:Array,identity:String,pieces:Array,origin:Vector2,forward:Vector2,length_m:float=0.0) -> void:
 	var anchor:Vector2=origin+forward*length_m*.5*.001
 	# The right of `forward`, as offset_path's right side (-1).
 	var right:Vector2=-forward.orthogonal()
-	for index in range(pieces.size()):
+	var corners:=PackedVector2Array()
+	var placed:Array=[]
+	var local:Array=[]
+	for piece in pieces:
 		var points:=PackedVector2Array()
 		# Also in metres from the anchor: map points (km, single precision
 		# far from the origin) hold only about 0.1 m, too coarse for a
 		# symbol's strokes; the 3D view draws these (CityView3D).
 		var metres:=PackedVector2Array()
-		for local in pieces[index]:
-			var offset:Vector2=right*local.x+forward*(local.y-length_m*.5)
+		for at in piece:
+			var offset:Vector2=right*at.x+forward*(at.y-length_m*.5)
 			points.append(anchor+offset*.001)
 			metres.append(offset)
-		# Over the lane's coloured strip (0.15), not level with it.
-		additions.append({"identity":"%s:%d"%[identity,index],"kind":"block","layer":"street_details","points":points,"color":PAINT_COLOR,"lift":0.16,"anchor":anchor,"local_m":metres,"min_ppk":2000.0})
+		placed.append(points)
+		local.append(metres)
+		corners.append_array(points)
+	# Over the lane's coloured strip (0.15), not level with it.
+	additions.append({"identity":identity,"kind":"block","layer":"street_details","points":corners,"pieces":placed,"local_pieces":local,"color":PAINT_COLOR,"lift":0.16,"anchor":anchor,"min_ppk":2000.0})
 
 
 static func _rect(x0:float,y0:float,x1:float,y1:float) -> PackedVector2Array:
@@ -985,6 +1136,30 @@ static func _word(text:String,y0:float) -> Array:
 
 ## A lane arrow from y 0 to ARROW_M: straight on, and branches to the left
 ## and right turns allowed from the lane.
+## An arrow feature (_paint's) painted again with other moves, in place.
+static func repaint_arrow(feature:Dictionary,left:bool,straight:bool,right:bool) -> Dictionary:
+	var forward:Vector2=feature.forward
+	var side:Vector2=-forward.orthogonal()
+	var anchor:Vector2=feature.anchor
+	var corners:=PackedVector2Array()
+	var placed:Array=[]
+	var local:Array=[]
+	for piece in _arrow(left,straight,right):
+		var points:=PackedVector2Array()
+		var metres:=PackedVector2Array()
+		for at in piece:
+			var offset:Vector2=side*at.x+forward*(at.y-ARROW_M*.5)
+			points.append(anchor+offset*.001)
+			metres.append(offset)
+		placed.append(points)
+		local.append(metres)
+		corners.append_array(points)
+	var result:Dictionary=feature.duplicate()
+	result.points=corners
+	result.pieces=placed
+	result.local_pieces=local
+	return result
+
 static func _arrow(left:bool,straight:bool,right:bool) -> Array:
 	var result:Array=[]
 	var stem:float=ARROW_M-1.1 if straight else 2.0
@@ -1078,7 +1253,11 @@ static func _junction_arrows(additions:Array,key:Vector2i,node:Dictionary,nodes:
 		if cars.is_empty(): continue
 		var tip_m:float=float(arm.get("crosswalk",node.clearance))*1000.0+3.5+ARROW_BACK_M
 		var neighbour:Variant=_neighbour_along(nodes,junction_grid,key,arm.direction)
-		if neighbour!=null and float(neighbour[2])*1000.0<(tip_m+ARROW_M)*2.0+2.0: continue
+		# Room before the junction behind: clear of its crosswalk (a short
+		# block's lanes still get theirs).
+		if neighbour!=null:
+			var behind_m:float=float(neighbour[1].get("crosswalk",neighbour[0].clearance))*1000.0+3.5
+			if float(neighbour[2])*1000.0<tip_m+ARROW_M+behind_m+1.0: continue
 		for index in range(cars.size()):
 			var left:bool=moves[0] and index==0
 			var right:bool=moves[2] and index==cars.size()-1
@@ -1089,4 +1268,10 @@ static func _junction_arrows(additions:Array,key:Vector2i,node:Dictionary,nodes:
 			# The right of coming in (against the arm) is the arm's orthogonal().
 			var origin:Vector2=node.point+Vector2(arm.direction)*(tip_m+ARROW_M)*.001+Vector2(arm.direction).orthogonal()*float(cars[index][1])*.001
 			_paint(additions,"arrow:%s:%d:%d"%[key,arm_id,index],_arrow(left,straight,right),origin,travel,ARROW_M)
+			# What the junction allows, for the 3D view to repaint a turning
+			# lane's arrows past an island (CityView3D._street_shape).
+			additions[-1]["moves"]=moves
+			additions[-1]["forward"]=travel
+			additions[-1]["lane"]=index
+			additions[-1]["lanes"]=cars.size()
 

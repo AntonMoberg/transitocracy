@@ -33,7 +33,8 @@ func _run() -> void:
 	var layer = ParkedCars.new()
 	root.add_child(layer)
 	layer.sync(region, city, source, view.origin_km)
-	while layer.thread != null and Time.get_ticks_msec() < deadline:
+	# Until laid out: first the districts' lots (on workers), then the bays.
+	while (layer.thread != null or layer.streets_key == 0) and Time.get_ticks_msec() < deadline:
 		await process_frame
 		layer.sync(region, city, source, view.origin_km)
 	var bays := 0
@@ -127,7 +128,7 @@ func _check_trips(main, view) -> void:
 	_check(ends["in"].reduce(func(a, b): return a + b, 0) > 0, "cars park at the end of their trips")
 	var placed: int = ends.out.reduce(func(a, b): return a + b, 0) + ends["in"].reduce(func(a, b): return a + b, 0)
 	_check(placed > ends.appeared + ends.faded, "most trips start and end in places, not out of nothing")
-	_check(ends.appeared == 0 and ends.faded <= 6, "no car pops in, and next to none fades, in sight")
+	_check(ends.appeared == 0 and ends.faded <= 6, "no car pops in, and next to none fades, in sight (%d)" % ends.faded)
 	_check(ends.sent > 0, "cars in sight come by road from out of it, not out of nothing")
 	main.playing = false
 

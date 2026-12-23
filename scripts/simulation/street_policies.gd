@@ -502,10 +502,13 @@ static func _apply(region, by_road: Dictionary, refs: Dictionary) -> bool:
 			if not for_edges.has(int(ref.neighborhood_id)):
 				for_edges[int(ref.neighborhood_id)] = {}
 			for_edges[int(ref.neighborhood_id)][int(ref.edge_id)] = treatments
+	var edited_links: Array = []
+	var edited_edges: Dictionary = {}
 	for link in region.road_links:
 		var treatments: Dictionary = for_links.get(link.id, {})
 		if treatments != link.treatments:
 			link.treatments = treatments
+			edited_links.append(link.id)
 			changed = true
 	for neighborhood in region.neighborhoods:
 		var layout = neighborhood.street_layout
@@ -513,11 +516,21 @@ static func _apply(region, by_road: Dictionary, refs: Dictionary) -> bool:
 			continue
 		var treatments: Dictionary = for_edges.get(neighborhood.id, {})
 		if treatments != layout.treatments:
+			var edges: Array = []
+			for edge_id in layout.treatments.keys() + treatments.keys():
+				if not edges.has(edge_id) and layout.treatments.get(edge_id) != treatments.get(edge_id):
+					edges.append(edge_id)
+			edited_edges[neighborhood.id] = edges
 			neighborhood.street_layout = layout.copy()
 			neighborhood.street_layout.treatments = treatments
 			changed = true
 	if changed:
 		region.road_geometry_revision += 1
+		# Only cross sections changed: the map patches these streets in.
+		region.street_section_edits[region.road_geometry_revision] = {"links": edited_links, "edges": edited_edges}
+		for revision in region.street_section_edits.keys():
+			if revision < region.road_geometry_revision - 64:
+				region.street_section_edits.erase(revision)
 	return changed
 
 
@@ -609,7 +622,8 @@ static func pick_candidates(region, area_id: int) -> Array:
 	return result
 
 
-## A road as a pick: {ref, key, points, km, bounds}, or {} where it is gone.
+## A road as a pick: {ref, key, points, km, bounds, half_km}, or {} where
+## it is gone. half_km: half its right of way, kerbs and sidewalks taken in.
 static func pick_entry(region, ref: Dictionary) -> Dictionary:
 	var facts: Dictionary = road(region, ref)
 	var points: PackedVector2Array = facts.get("points", PackedVector2Array())
@@ -618,7 +632,18 @@ static func pick_entry(region, ref: Dictionary) -> Dictionary:
 	var bounds := Rect2(points[0], Vector2.ZERO)
 	for point in points:
 		bounds = bounds.expand(point)
-	return {"ref": ref, "key": key_of(ref), "points": points, "km": float(facts.km), "bounds": bounds}
+	return {"ref": ref, "key": key_of(ref), "points": points, "km": float(facts.km), "bounds": bounds, "half_km": _drawn_half_km(region, ref, int(facts.get("lanes", 1)))}
+
+
+## Half a road's width as the map draws it, kerbs and sidewalks taken in
+## (its policies' lanes too), in km.
+static func _drawn_half_km(region, ref: Dictionary, lanes: int) -> float:
+	var section: String = ""
+	if ref.has("link_id"):
+		section = Section.link_section(region.road_links[load("res://scripts/simulation/road_graph.gd").link_index(region, int(ref.link_id))])
+	else:
+		section = Section.edge_section(region.neighborhoods[int(ref.neighborhood_id)].street_layout, int(ref.edge_id))
+	return (Section.carriageway(section, lanes) * 0.5 + Section.roadside(section, lanes)) * 0.001
 
 
 ## Gives a policy on picked streets other streets: those dropped lose its
@@ -641,16 +666,23 @@ static func set_streets(region, policy_id: int, refs: Array) -> Dictionary:
 
 ## The candidate (pick_candidates) nearest `point`, within `reach_km`, or {}
 ## where none is that near.
+## Anywhere on a street counts, its sidewalks too (half_km); where two
+## overlap (at a junction) the one whose middle is nearer.
 static func road_at(candidates: Array, point: Vector2, reach_km: float) -> Dictionary:
 	var best: Dictionary = {}
-	var nearest: float = reach_km
+	var best_score := INF
 	for candidate in candidates:
-		if not (candidate.bounds as Rect2).grow(nearest).has_point(point):
+		var within: float = maxf(reach_km, float(candidate.get("half_km", 0.0)))
+		if not (candidate.bounds as Rect2).grow(within).has_point(point):
 			continue
 		var points: PackedVector2Array = candidate.points
 		for index in range(1, points.size()):
 			var distance: float = point.distance_to(Geometry2D.get_closest_point_to_segment(point, points[index - 1], points[index]))
-			if distance < nearest:
-				nearest = distance
+			if distance > within:
+				continue
+			# On a street beats only near one; then the nearer middle.
+			var score: float = distance + (0.0 if distance <= float(candidate.get("half_km", 0.0)) else 1.0)
+			if score < best_score:
+				best_score = score
 				best = candidate
 	return best

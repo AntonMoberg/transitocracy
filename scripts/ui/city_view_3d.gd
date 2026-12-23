@@ -24,12 +24,14 @@ const Section = preload("res://scripts/simulation/street_cross_section.gd")
 const ParcelGeometry = preload("res://scripts/simulation/parcel_geometry.gd")
 const MapStyle = preload("res://scripts/ui/map_style.gd")
 const MapGeometry = preload("res://scripts/ui/map_geometry.gd")
+const LowJobs = preload("res://scripts/ui/low_jobs.gd")
 const StreetDetail = preload("res://scripts/ui/street_detail_geometry.gd")
 const TransitNetwork = preload("res://scripts/simulation/transit_network.gd")
 const StreetPolicyOverlay = preload("res://scripts/ui/street_policy_overlay.gd")
 const LocalTraffic = preload("res://scripts/simulation/local_street_traffic.gd")
 const TransitStreets = preload("res://scripts/simulation/transit_streets.gd")
 const StopSites = preload("res://scripts/simulation/stop_sites.gd")
+const TrafficLanes = preload("res://scripts/simulation/traffic_lanes.gd")
 const TrafficLayer = preload("res://scripts/ui/traffic_layer.gd")
 const ParkedCars = preload("res://scripts/ui/parked_cars.gd")
 const PeopleLayer = preload("res://scripts/ui/people_layer.gd")
@@ -58,6 +60,13 @@ const FOV = 40.0
 const MIN_DISTANCE = 120.0 # metres from the camera to the point it looks at
 const FLOOR_HEIGHT = 3.3
 const BUILD_BUDGET_MSEC = 8
+## Time a frame may spend turning finished street batches into meshes.
+const STREET_MESH_BUDGET_USEC = 3000
+## The streets' tiles (km): a feature is in the one its middle is in.
+## A tram line's rails: above its lane's red paint (0.15), below painted
+## lines and symbols (0.16).
+const TRACK_RAIL_LIFT = 0.155
+const STREET_TILE_KM = 0.5
 const ROAD_COLORS = {
 	Roads.LOCAL: Color("d0d7de"), Roads.COLLECTOR: Color("bfc9d3"),
 	Roads.ARTERIAL: Color("aab7c5"), Roads.HIGHWAY: Color("93a5b8"),
@@ -117,6 +126,7 @@ var traffic_cursor := 0
 var traffic_next_msec := 0
 var cars_node # TrafficLayer: animated cars
 var footways_key := 0
+var heavy_frame := -1 # the process frame a heavy rebuild took (_take_heavy_turn)
 var foot_traffic := FootTraffic.new()
 var parked_node # ParkedCars: cars in the kerbside bays
 var red_kerbs_node: Node3D # in parked_node: no parking where buses and trams turn
@@ -131,6 +141,17 @@ var street_key := ""
 var street_node: Node3D
 var street_thread: Thread
 var street_thread_key := ""
+## A finished street build being turned into meshes a few batches a frame
+## (STREET_MESH_BUDGET_USEC), its tiles shown once all are made.
+var street_batches: Array = [] # [tile, Batch] still to be made meshes
+## The streets in tiles (STREET_TILE_KM), each a child of street_node:
+## a change to the map's features rebuilds only the tiles it reaches.
+var street_tiles: Dictionary = {} # tile -> Node3D
+var street_built: Dictionary = {} # tile -> Node3D, made for the build being published
+var street_full := false # the build being published replaces every tile
+var street_base := "" # city and lane jogs the tiles were built for
+var street_epoch := -1 # the source they were built from
+var street_publishes := 0 # builds shown
 var labels_node: Node3D
 var labels_key := ""
 var check_timer := 0.0
@@ -307,6 +328,10 @@ func clear() -> void:
 	street_key = ""
 	labels_key = ""
 	_finish_street_thread(true)
+	_drop_street_build()
+	street_tiles.clear()
+	street_base = ""
+	street_epoch = -1
 	static_node = null
 	roads_node = null
 	transit_node = null
@@ -328,7 +353,7 @@ func clear() -> void:
 
 
 func is_ready() -> bool:
-	return pending.is_empty() and pending_details.is_empty() and static_node != null and (roads_node != null or (street_node != null and street_thread == null))
+	return pending.is_empty() and pending_details.is_empty() and static_node != null and (roads_node != null or (street_node != null and street_thread == null and street_built.is_empty() and not street_full))
 
 
 func _aspect() -> float:
@@ -453,6 +478,7 @@ func _keyboard_motion(delta: float) -> void:
 func _process(delta: float) -> void:
 	if not visible or host == null or host.region == null or city_id < 0:
 		return
+	var started: int = Time.get_ticks_msec()
 	if get_global_rect().has_point(get_viewport().get_mouse_position()):
 		_keyboard_motion(delta)
 	check_timer -= delta
@@ -478,8 +504,8 @@ func _process(delta: float) -> void:
 		_replace("flow_node", _build_flows(map.flow_trace))
 	_sync_traffic()
 	_sync_cars(delta)
-	_sync_parked_cars()
-	var started: int = Time.get_ticks_msec()
+	if heavy_frame != Engine.get_process_frames():
+		_sync_parked_cars()
 	while not pending.is_empty() and Time.get_ticks_msec() - started < BUILD_BUDGET_MSEC:
 		_build_neighborhood(pending.pop_front())
 	if pending.is_empty() and not pending_details.is_empty() and Time.get_ticks_msec() - started < BUILD_BUDGET_MSEC:
@@ -639,106 +665,227 @@ func _detail_source_ready() -> bool:
 func _build_streets() -> void:
 	if street_thread != null and not street_thread.is_alive():
 		_finish_street_thread(false)
+	_publish_street_meshes()
 	var source: Dictionary = _detail_source()
 	if source.is_empty():
 		return
 	var jogs_key: int = _lane_jogs_key(host.region) if host != null and host.region != null else 0
 	var key: String = "%d:%d:%d:%d" % [source.epoch, city_id, source.features.size(), jogs_key]
-	if key == street_key or street_thread != null:
+	if key == street_key or street_thread != null or not street_batches.is_empty():
 		return
 	street_key = key
 	labels_key = ""
-	var ids: Array = []
-	var reach: Rect2 = city_bounds.grow(2.0)
-	for layer in ["sidewalks", "roads", "junctions", "street_details"]:
-		ids.append_array(MapGeometry.query(source, reach, layer))
+	# Only the tiles the new features changed, when they were compared with
+	# those the tiles were built from (MapChunkRenderer: baseline_epoch).
+	var base: String = "%d:%d:%d" % [city_id, jogs_key, street_zones_key]
+	var tiles: Dictionary = {}
+	var full: bool = base != street_base or street_node == null or int(source.get("baseline_epoch", -2)) != street_epoch
+	if not full:
+		for layer in ["sidewalks", "roads", "junctions", "street_details"]:
+			for rect in source.get("changed", {}).get(layer, []):
+				_mark_street_tiles(tiles, rect)
+	street_base = base
+	street_epoch = int(source.epoch)
+	if not full and tiles.is_empty():
+		street_publishes += 1
+		return
 	street_thread = Thread.new()
 	street_thread_key = key
-	street_thread.start(_street_batches.bind(source, ids, street_zones, lane_jogs.duplicate(true)), Thread.PRIORITY_LOW)
+	street_thread.start(_street_batches.bind(source, city_bounds.grow(2.0), tiles, street_zones, lane_jogs.duplicate(true)), Thread.PRIORITY_LOW)
+
+
+static func _mark_street_tiles(tiles: Dictionary, rect: Rect2) -> void:
+	for y in range(floori(rect.position.y / STREET_TILE_KM), floori(rect.end.y / STREET_TILE_KM) + 1):
+		for x in range(floori(rect.position.x / STREET_TILE_KM), floori(rect.end.x / STREET_TILE_KM) + 1):
+			tiles[Vector2i(x, y)] = true
+
+
+static func _street_tile(feature: Dictionary) -> Vector2i:
+	return Vector2i((Rect2(feature.bounds).get_center() / STREET_TILE_KM).floor())
 
 
 ## The street worker calls back into this view: let it finish before the
 ## view is freed (e.g. when the game quits mid-build).
 func _exit_tree() -> void:
 	_finish_street_thread(true)
+	_drop_street_build()
+	ParkingLots.finish_all()
+
+
+## Frees the tiles made for a build not shown: never in the tree, they would
+## leak.
+func _drop_street_build() -> void:
+	for node in street_built.values():
+		node.free()
+	street_built.clear()
+	street_batches.clear()
+	street_full = false
 
 
 func _finish_street_thread(discard: bool) -> void:
 	if street_thread == null:
 		return
-	var batches: Array = street_thread.wait_to_finish()
+	var built: Dictionary = street_thread.wait_to_finish()
 	street_thread = null
 	if discard or street_thread_key != street_key:
+		# Tiles of this build stay as they were: build them all next time.
+		street_base = ""
 		return
-	var started: int = Time.get_ticks_msec()
-	var node := Node3D.new()
-	node.name = "Streets"
-	for batch in batches:
-		_add_mesh(node, batch, "roads")
-	_replace("street_node", node)
-	timings["street_meshes"] = Time.get_ticks_msec() - started
+	timings["street_worker"] = built.msec
+	timings["street_features"] = built.features
+	timings["street_tiles"] = built.tiles.size()
+	timings["street_meshes"] = 0
+	_drop_street_build()
+	street_full = built.full
+	for tile in built.tiles:
+		var node := Node3D.new()
+		node.name = "Tile %d %d" % [tile.x, tile.y]
+		street_built[tile] = node
+		street_batches.append([tile, built.tiles[tile]])
 
 
-## Worker: geometry for the given features, in batches of a few thousand.
-func _street_batches(source: Dictionary, ids: Array, zones: Array = [], jogs: Array = []) -> Array:
+## Turns the finished build's batches into meshes, a few a frame, and shows
+## its tiles in place of the old ones once all are made.
+func _publish_street_meshes() -> void:
+	if street_built.is_empty() and not street_full:
+		return
+	var started: int = Time.get_ticks_usec()
+	while not street_batches.is_empty() and Time.get_ticks_usec() - started < STREET_MESH_BUDGET_USEC:
+		var next: Array = street_batches.pop_front()
+		_add_mesh(street_built[next[0]], next[1], "roads")
+	timings["street_meshes"] = int(timings.get("street_meshes", 0)) + (Time.get_ticks_usec() - started) / 1000
+	if not street_batches.is_empty():
+		return
+	if street_full or street_node == null:
+		var parent := Node3D.new()
+		parent.name = "Streets"
+		street_tiles.clear()
+		for tile in street_built:
+			parent.add_child(street_built[tile])
+			street_tiles[tile] = street_built[tile]
+		_replace("street_node", parent)
+	else:
+		for tile in street_built:
+			if street_tiles.has(tile):
+				street_tiles[tile].hide()
+				street_tiles[tile].queue_free()
+			street_node.add_child(street_built[tile])
+			street_tiles[tile] = street_built[tile]
+	street_built.clear()
+	street_full = false
+	street_publishes += 1
+
+
+## Worker: the street geometry of each tile in `tiles` (all within `reach`
+## if empty), a Batch a tile, made on helper threads (LowJobs). Returns
+## {tiles: {tile: Batch}, full, features, msec}; a tile in `tiles` with no
+## features left gets an empty Batch, so it is cleared.
+func _street_batches(source: Dictionary, reach: Rect2, tiles: Dictionary = {}, zones: Array = [], jogs: Array = []) -> Dictionary:
 	var started: int = Time.get_ticks_msec()
-	var batches: Array = []
-	var batch := Batch.new()
+	var full: bool = tiles.is_empty()
+	var area: Rect2 = reach
+	if not full:
+		var first := true
+		for tile in tiles:
+			var rect := Rect2(Vector2(tile) * STREET_TILE_KM, Vector2.ONE * STREET_TILE_KM)
+			area = rect if first else area.merge(rect)
+			first = false
+		area = area.intersection(reach)
+	# Each tile's features in the order drawn: by layer, then as in the map.
+	var by_tile: Dictionary = {}
+	for tile in tiles:
+		by_tile[tile] = PackedInt32Array()
 	var count := 0
+	if area.has_area():
+		for layer in ["sidewalks", "roads", "junctions", "street_details"]:
+			for id in MapGeometry.query(source, area, layer):
+				var tile: Vector2i = _street_tile(source.features[id])
+				if full:
+					if not by_tile.has(tile):
+						by_tile[tile] = PackedInt32Array()
+				elif not by_tile.has(tile):
+					continue
+				by_tile[tile].append(id)
+				count += 1
 	var zone_cells: Dictionary = {} # cell -> the zones near it
 	for zone in zones:
 		var cell := Vector2i((Vector2(zone[0]) / ParkedCars.ZONE_CELL_KM).floor())
 		for dx in range(-1, 2):
 			for dy in range(-1, 2):
 				zone_cells.get_or_add(cell + Vector2i(dx, dy), []).append(zone)
-	for id in ids:
-		var feature: Dictionary = source.features[id]
-		var points: PackedVector2Array = feature.get("points", PackedVector2Array())
-		var near: Array = zone_cells.get(Vector2i((points[0] / ParkedCars.ZONE_CELL_KM).floor()), []) if not points.is_empty() else []
-		if not near.is_empty() and feature.layer == "street_details" and ":stall" in String(feature.get("identity", "")):
-			var middle := Vector2.ZERO
+	# Each feature is drawn on its own; on one thread a town's took 0.5-1 s.
+	var order: Array = by_tile.keys()
+	var batches: Array = []
+	batches.resize(order.size())
+	LowJobs.run(order.size(), func(position: int) -> void:
+		var batch := Batch.new()
+		for id in by_tile[order[position]]:
+			var feature = _street_shape(source.features[id], zone_cells, jogs)
+			if feature != null:
+				_street_feature(batch, feature)
+		batches[position] = batch)
+	var result: Dictionary = {}
+	for position in range(order.size()):
+		result[order[position]] = batches[position]
+	return {"tiles": result, "full": full, "features": count, "msec": Time.get_ticks_msec() - started}
+
+
+## A street feature as the 3D view draws it: stall marks left out or cut by
+## lots' entrances (`zone_cells`), lane lines and arrows moved where lanes
+## swing out (`jogs`); null if not drawn. Any thread.
+static func _street_shape(feature: Dictionary, zone_cells: Dictionary, jogs: Array):
+	if feature.layer == "street_details" and ":rail:" in String(feature.get("identity", "")):
+		return null # the lines' own rails are drawn, on their tracks (TRACK_RAIL_LIFT)
+	var points: PackedVector2Array = feature.get("points", PackedVector2Array())
+	var near: Array = zone_cells.get(Vector2i((points[0] / ParkedCars.ZONE_CELL_KM).floor()), []) if not points.is_empty() else []
+	if not near.is_empty() and feature.layer == "street_details" and ":stall" in String(feature.get("identity", "")):
+		var middle := Vector2.ZERO
+		for point in points:
+			middle += point
+		if ":stall:" in String(feature.identity) and points.size() == 9:
+			# A T between two bays: gone where both are, an L where one
+			# is, by a lot's entrance or a house's drive.
+			var mark: Variant = _entrance_mark(near, points)
+			if mark == null:
+				return null
+			feature = feature.duplicate()
+			feature.points = mark
+		elif ParkedCars.in_zones(near, middle / maxf(1.0, points.size())):
+			return null # a lot's entrance crosses the kerb here
+	if not jogs.is_empty() and feature.layer == "street_details" and ":lane:" in String(feature.get("identity", "")):
+		var opened: Array = opened_line(jogged_line(points, jogs), jogs)
+		var swung: PackedVector2Array = opened[0]
+		if swung.size() < 2:
+			return null
+		if swung != points:
+			feature = feature.duplicate()
+			feature.points = swung
+			if opened[1]:
+				feature.dashed = true
+	elif not jogs.is_empty() and feature.has("moves") and not (_lane_moves(feature, jogs) is Array and _lane_moves(feature, jogs).is_empty()):
+		# A lane closed by an island up to the junction, or one lane fewer
+		# straight on past it.
+		var moves = _lane_moves(feature, jogs)
+		if moves == null:
+			return null
+		feature = StreetDetail.repaint_arrow(feature, moves[0], moves[1], moves[2])
+	elif not jogs.is_empty() and String(feature.get("identity", "")).begins_with("arrow:"):
+		# A lane arrow moves with its lane, whole, where the lane swings
+		# out round an island.
+		# The whole arrow by its middle, not each piece by its own.
+		var centre := Vector2.ZERO
+		for point in points:
+			centre += point
+		var moved: Vector2 = arrow_shift(feature.get("anchor", centre / maxf(1.0, points.size())), jogs)
+		if moved != Vector2.ZERO:
+			var shifted := PackedVector2Array()
 			for point in points:
-				middle += point
-			if ":stall:" in String(feature.identity) and points.size() == 9:
-				# A T between two bays: gone where both are, an L where one
-				# is, by a lot's entrance or a house's drive.
-				var mark: Variant = _entrance_mark(near, points)
-				if mark == null:
-					continue
-				feature = feature.duplicate()
-				feature.points = mark
-			elif ParkedCars.in_zones(near, middle / maxf(1.0, points.size())):
-				continue # a lot's entrance crosses the kerb here
-		if not jogs.is_empty() and feature.layer == "street_details" and ":lane:" in String(feature.get("identity", "")):
-			var swung: PackedVector2Array = jogged_line(points, jogs)
-			if swung != points:
-				feature = feature.duplicate()
-				feature.points = swung
-		elif not jogs.is_empty() and String(feature.get("identity", "")).begins_with("arrow:"):
-			# A lane arrow moves with its lane, whole, where the lane swings
-			# out round an island.
-			# The whole arrow by its middle, not each piece by its own.
-			var centre := Vector2.ZERO
-			for point in points:
-				centre += point
-			var moved: Vector2 = arrow_shift(feature.get("anchor", centre / maxf(1.0, points.size())), jogs)
-			if moved != Vector2.ZERO:
-				var shifted := PackedVector2Array()
-				for point in points:
-					shifted.append(point + moved)
-				feature = feature.duplicate()
-				feature.points = shifted
-				if feature.has("anchor"):
-					feature.anchor = Vector2(feature.anchor) + moved
-		_street_feature(batch, feature)
-		count += 1
-		if count % 4000 == 0:
-			batches.append(batch)
-			batch = Batch.new()
-	batches.append(batch)
-	timings["street_worker"] = Time.get_ticks_msec() - started
-	timings["street_features"] = ids.size()
-	return batches
+				shifted.append(point + moved)
+			feature = feature.duplicate()
+			feature.points = shifted
+			if feature.has("anchor"):
+				feature.anchor = Vector2(feature.anchor) + moved
+	return feature
 
 
 ## A lane line swung out round the tram islands beside it, as the lanes are
@@ -774,12 +921,129 @@ static func jogged_line(points: PackedVector2Array, jogs: Array) -> PackedVector
 	return result if moved else points
 
 
+## The moves a lane arrow (StreetDetail._junction_arrows, with its moves
+## and lane) allows near islands (StopSites.lane_jog), as cars take them
+## (TrafficLanes): null where its lane is closed by an island behind it up
+## to the junction (the block too short for it to open again), the lanes
+## left taking every move; where an island just past the junction takes a
+## lane of the street straight on, so one lane fewer goes straight on, the
+## inner lane for left turns alone, or with no left turn there the outer
+## lane for right turns alone. [] where nothing changes.
+static func _lane_moves(feature: Dictionary, jogs: Array) -> Variant:
+	var moves: Array = feature.moves
+	var lane: int = int(feature.get("lane", 0))
+	var count: int = int(feature.get("lanes", 1))
+	var forward: Vector2 = feature.forward
+	var closed := false
+	var ahead := false
+	for jog in jogs:
+		if jog.size() < 10 or int(jog[5]) != 1:
+			continue
+		var along: Vector2 = jog[1]
+		if forward.dot(along) < 0.9:
+			continue
+		var offset: Vector2 = Vector2(feature.anchor) - Vector2(jog[0])
+		var station_m: float = offset.dot(along) * 1000.0
+		var lateral_m: float = offset.dot(Vector2(-along.y, along.x)) * 1000.0
+		if lateral_m <= 0.0 or lateral_m >= 15.0:
+			continue
+		if int(jog[9]) == 0 and station_m > 0.0 and station_m < float(jog[8]) + 10.0 and not closed and count >= 2:
+			# Its lane (the inner one beside a tram or bus lane, else the
+			# next out) stays closed to the junction.
+			var shut: int = 0 if int(jog[7]) == 1 else 1
+			if lane == shut:
+				return null
+			closed = true
+			if lane > shut:
+				lane -= 1
+			count -= 1
+		# An island past the junction this arrow leads to.
+		if jog.size() > 10 and jog[10] != null:
+			var to_junction: Vector2 = Vector2(jog[10]) - Vector2(feature.anchor)
+			ahead = ahead or (station_m < 0.0 and to_junction.dot(forward) * 1000.0 > 0.0 and to_junction.dot(forward) * 1000.0 < 40.0 and absf(to_junction.cross(forward)) * 1000.0 < 20.0)
+	if not closed and not ahead:
+		return []
+	if ahead and count >= 2 and bool(moves[1]):
+		if bool(moves[0]):
+			return [true, false, false] if lane == 0 else [false, true, bool(moves[2]) and lane == count - 1]
+		if lane == count - 1 and bool(moves[2]):
+			return [false, false, true]
+		return [false, true, false]
+	var left: bool = bool(moves[0]) and lane == 0
+	var right: bool = bool(moves[2]) and lane == count - 1
+	var straight: bool = bool(moves[1])
+	if not (left or straight or right):
+		left = bool(moves[0])
+		right = bool(moves[2]) and not left
+	return [left, straight, right]
+
+
+## A lane line without the stretch where an island closes the lane inside
+## it (a jog that drops its lane, StopSites.lane_jog): the line on the
+## closed lane's outer side starts just past the island's nose, dashed
+## (`[points, dashed]`) where the lane opens as a turning lane, else past
+## where it has opened again. Mid-block, the longer part is kept.
+## Unchanged (the same array) where no such island is near.
+static func opened_line(points: PackedVector2Array, jogs: Array) -> Array:
+	var near: Array = []
+	for jog in jogs:
+		if jog.size() < 6 or int(jog[5]) != 1:
+			continue
+		var reach_km: float = (float(jog[2]) + float(jog[4])) * 0.001
+		for index in range(1, points.size()):
+			if Vector2(jog[0]).distance_to(Geometry2D.get_closest_point_to_segment(jog[0], points[index - 1], points[index])) < reach_km + 0.01:
+				near.append(jog)
+				break
+	if near.is_empty():
+		return [points, false]
+	var dense := PackedVector2Array([points[0]])
+	for index in range(1, points.size()):
+		var steps: int = maxi(1, ceili(points[index - 1].distance_to(points[index]) / 0.001))
+		for step in range(1, steps + 1):
+			dense.append(points[index - 1].lerp(points[index], float(step) / float(steps)))
+	var runs: Array = [PackedVector2Array()]
+	var cut := false
+	var dashed := false
+	for point in dense:
+		var hidden := false
+		for jog in near:
+			var along: Vector2 = jog[1]
+			var offset: Vector2 = point - Vector2(jog[0])
+			var lateral_m: float = offset.dot(Vector2(-along.y, along.x)) * 1000.0
+			var station_m: float = offset.dot(along) * 1000.0
+			var edge: float = float(jog[6]) if jog.size() > 6 else StopSites.INNER_EDGE_M
+			var pocket: bool = jog.size() > 8 and int(jog[7]) == 1
+			# Where the lane never opens again (a short block): to the junction.
+			var shut: bool = jog.size() > 9 and int(jog[9]) == 0
+			if shut:
+				pocket = false
+			var past: float = float(jog[8]) + 10.0 - float(jog[2]) if shut else (1.0 if pocket else TrafficLanes.OPEN_PAST_M + TrafficLanes.LANE_CHANGE_M)
+			if lateral_m > edge + 1.0 and lateral_m < edge + Section.LANE_M + 1.0 and station_m > -float(jog[2]) and station_m < float(jog[2]) + past:
+				hidden = true
+				dashed = dashed or pocket
+		if hidden:
+			cut = true
+			if not runs[-1].is_empty():
+				runs.append(PackedVector2Array())
+		else:
+			runs[-1].append(point)
+	if not cut:
+		return [points, false]
+	var longest := PackedVector2Array()
+	for run in runs:
+		if run.size() > longest.size():
+			longest = run
+	return [longest, dashed]
+
+
 ## Where a lane arrow centred at `centre` goes round the islands of `jogs`
 ## (km): one where its lane is still swinging slides back along it to lie
 ## beside the island, where the lane runs straight, and moves out with it.
 static func arrow_shift(centre: Vector2, jogs: Array) -> Vector2:
 	var slide := Vector2.ZERO
 	for jog in jogs:
+		if float(jog[3]) <= 0.0:
+			continue # the island closes its lane: nothing swings
 		var along: Vector2 = jog[1]
 		var right := Vector2(-along.y, along.x)
 		var offset: Vector2 = centre - Vector2(jog[0])
@@ -872,15 +1136,16 @@ func _street_feature(street_batch: Batch, feature: Dictionary) -> void:
 				else:
 					_flat_polygon(street_batch, points, lift, feature.get("color", ROAD_TINT))
 		"street_details":
-			if feature.kind == "block" and feature.has("local_m"):
-				# A painted symbol's stroke: its anchor placed once, its
+			if feature.kind == "block" and feature.has("local_pieces"):
+				# A painted symbol's strokes: its anchor placed once, their
 				# corners in metres from it (exact, unlike map points).
 				var base: Vector2 = _to_metres(feature.anchor)
-				var corners: PackedVector2Array = feature.local_m
 				var height := float(feature.get("lift", 0.15))
-				var first := Vector3(base.x + corners[0].x, height, base.y + corners[0].y)
-				for index in range(1, corners.size() - 1):
-					street_batch.triangle(first, Vector3(base.x + corners[index].x, height, base.y + corners[index].y), Vector3(base.x + corners[index + 1].x, height, base.y + corners[index + 1].y), Vector3.UP, feature.get("color", LANE_LINE_COLOR))
+				var color: Color = feature.get("color", LANE_LINE_COLOR)
+				for corners in feature.local_pieces:
+					var first := Vector3(base.x + corners[0].x, height, base.y + corners[0].y)
+					for index in range(1, corners.size() - 1):
+						street_batch.triangle(first, Vector3(base.x + corners[index].x, height, base.y + corners[index].y), Vector3(base.x + corners[index + 1].x, height, base.y + corners[index + 1].y), Vector3.UP, color)
 			elif feature.kind == "block":
 				_fan(street_batch, points, float(feature.get("lift", 0.15)), feature.get("color", LANE_LINE_COLOR))
 				if feature.has("walls"):
@@ -890,7 +1155,43 @@ func _street_feature(street_batch: Batch, feature: Dictionary) -> void:
 				var slot: int = feature.get("slot", -7)
 				if slot == -9:
 					return # parcel outlines stay a map-only detail
-				_ribbon(street_batch, points, maxf(0.2, float(feature.get("meters", 0.12))), 0.14, CENTER_LINE_COLOR if slot == -6 else LANE_LINE_COLOR, PackedFloat32Array(), false)
+				var width: float = maxf(0.2, float(feature.get("meters", 0.12)))
+				var color: Color = CENTER_LINE_COLOR if slot == -6 else LANE_LINE_COLOR
+				if feature.get("dashed", false):
+					# A turning lane's line: 3 m dashes, 3 m apart.
+					for dash in _dash_pieces(points, 3.0, 3.0):
+						_ribbon(street_batch, dash, width, 0.14, color, PackedFloat32Array(), false)
+				else:
+					_ribbon(street_batch, points, width, 0.14, color, PackedFloat32Array(), false)
+
+
+## A line (km) cut into dashes `dash_m` long, `gap_m` apart.
+static func _dash_pieces(points: PackedVector2Array, dash_m: float, gap_m: float) -> Array:
+	var result: Array = []
+	var piece := PackedVector2Array()
+	var phase := 0.0 # metres into the current dash and gap
+	for index in range(1, points.size()):
+		var a: Vector2 = points[index - 1]
+		var b: Vector2 = points[index]
+		var length_m: float = a.distance_to(b) * 1000.0
+		var at := 0.0
+		while at < length_m:
+			var on: bool = phase < dash_m
+			var step: float = minf(length_m - at, (dash_m - phase) if on else (dash_m + gap_m - phase))
+			if on:
+				if piece.is_empty():
+					piece.append(a.lerp(b, at / length_m))
+				piece.append(a.lerp(b, (at + step) / length_m))
+			at += step
+			phase += step
+			if phase >= dash_m and not piece.is_empty():
+				result.append(piece)
+				piece = PackedVector2Array()
+			if phase >= dash_m + gap_m:
+				phase = 0.0
+	if piece.size() >= 2:
+		result.append(piece)
+	return result
 
 
 ## Street names lying on the road, upright for the current heading, when the
@@ -1172,7 +1473,7 @@ func _add_rails(node: Node3D, line: Dictionary) -> void:
 				for track in [-1.75, 1.75]:
 					_ribbon(batch, _spread_path(piece, track, piece_spread, 0.0), 3.5, 0.125, TRACK_BED, PackedFloat32Array(), false)
 					for rail in [-0.72, 0.72]:
-						_ribbon(batch, _spread_path(piece, track, piece_spread, rail), 0.16, 0.135, RAIL_COLOR, PackedFloat32Array(), false)
+						_ribbon(batch, _spread_path(piece, track, piece_spread, rail), 0.16, TRACK_RAIL_LIFT, RAIL_COLOR, PackedFloat32Array(), false)
 				continue
 			# The bed follows the track, through the crossover too: from either
 			# way the two make the parallel tracks and the S between them.
@@ -1184,7 +1485,7 @@ func _add_rails(node: Node3D, line: Dictionary) -> void:
 					# apart through the crossover.
 					var along: Vector2 = (centres[mini(index, k + 1)] - centres[maxi(first, k - 1)]).normalized()
 					rails.append(centres[k] + Vector2(-along.y, along.x) * rail / 1000.0)
-				_ribbon(batch, rails, 0.16, 0.135, RAIL_COLOR, PackedFloat32Array(), false)
+				_ribbon(batch, rails, 0.16, TRACK_RAIL_LIFT, RAIL_COLOR, PackedFloat32Array(), false)
 		start = end
 	# Through a junction between two stretches of its own lane, the lane's
 	# red carries on over the track bed (on the stretches the lane's strip
@@ -1338,12 +1639,15 @@ func _add_site(batch: Batch, site: Dictionary, color: Color) -> void:
 			var outer: float = inner + StopSites.ISLAND_M
 			_prism(batch, StopSites.platform(site), 0.3, PLATFORM_COLOR, 0.08)
 			_ribbon(batch, PackedVector2Array([StopSites.at(site, -half, inner + 0.35), StopSites.at(site, half, inner + 0.35)]), 0.5, 0.31, TACTILE_COLOR, PackedFloat32Array(), false)
-			# A railing along the cars' side, open at the crossing end.
-			_box(batch, StopSites.at(site, 2.0, outer - 0.15), along, half * 2.0 - 4.0, 0.08, 0.3, 1.2, Color("6d7478"))
+			# A railing along the cars' side, open at the end riders come from:
+			# the junction's, or the tail with the zebra.
+			var open_end: float = float(site.get("square_end", -1))
+			_box(batch, StopSites.at(site, -open_end * 2.0, outer - 0.15), along, half * 2.0 - 4.0, 0.08, 0.3, 1.2, Color("6d7478"))
 			_shelter(batch, StopSites.at(site, 0.0, (inner + outer) * 0.5 - 0.2), along, right, color, 0.3)
-			# A zebra from the island's tail across the outer lanes to the kerb.
+			# Riders reach an island at a junction over its crosswalk; one with
+			# no junction near has a zebra from its tail to the kerb.
 			var kerb: float = site.kerb_m
-			var stripe: float = outer + 0.4
+			var stripe: float = outer + 0.4 if not site.has("junction") else kerb
 			while stripe < kerb - 0.3:
 				_ribbon(batch, PackedVector2Array([StopSites.at(site, -half + 0.5, stripe), StopSites.at(site, -half + 3.5, stripe)]), 0.5, 0.145, StreetDetail.PAINT_COLOR, PackedFloat32Array(), false)
 				stripe += 1.0
@@ -1534,7 +1838,8 @@ func _sync_cars(delta: float) -> void:
 			signs_node = JunctionSigns.new()
 			world.add_child(signs_node)
 		signs_node.visible = true
-		signs_node.sync(cars_node.lanes, source, origin_km)
+		if signs_node.is_current(cars_node.lanes, source) or _take_heavy_turn():
+			signs_node.sync(cars_node.lanes, source, origin_km)
 		signs_node.show_lights(cars_node.now, distance)
 	_sync_people(source)
 	cars_node.fleet.sync(region, city_id, origin_km, fposmod(host.calendar_clock.unix_seconds / 3600.0, 24.0))
@@ -1544,6 +1849,8 @@ func _sync_cars(delta: float) -> void:
 	if parked_node != null:
 		parked_node.view_camera = camera
 		parked_node.traffic_on = cars_node.parking != null and cars_node.fresh
+	# The streets run faster at the faster game speeds.
+	cars_node.pace = cars_node.PACE * (host.street_pace() if host.has_method("street_pace") else 1.0)
 	cars_node.advance(delta if host.playing else 0.0)
 
 
@@ -1571,7 +1878,9 @@ func _sync_people(source: Dictionary) -> void:
 	for id in ids:
 		parts.append(region.neighborhoods[id].building_geometry_revision)
 	var key: int = hash(parts)
-	if key != footways_key or not cars_node.people.ready_to_walk:
+	# Footways after the stop lines are placed (signs), never in one frame
+	# with another rebuild.
+	if (key != footways_key or not cars_node.people.ready_to_walk) and signs_node != null and signs_node.is_current(cars_node.lanes, source) and _take_heavy_turn():
 		footways_key = key
 		var lanes = cars_node.lanes
 		var built: Dictionary = {}
@@ -1596,6 +1905,17 @@ func _sync_people(source: Dictionary) -> void:
 	if foot_traffic.update(region, host.flow_profile, city_id, int(fposmod(host.calendar_clock.unix_seconds / 3600.0, 24.0)), 500) or not foot_traffic.walking.is_empty():
 		cars_node.people.targets = foot_traffic.walking
 		cars_node.bikes.target = Array(foot_traffic.cycling).reduce(func(sum: float, value: float) -> float: return sum + value, 0.0)
+
+
+## Whether this frame may take one of the rebuilds that cost tens of ms
+## (junction signs, footways, parked cars' bays): each waits a frame for
+## the one before, so they never stack into one long frame. Claims it.
+func _take_heavy_turn() -> bool:
+	var frame: int = Engine.get_process_frames()
+	if heavy_frame == frame:
+		return false
+	heavy_frame = frame
+	return true
 
 
 func _sync_parked_cars() -> void:
@@ -1862,13 +2182,19 @@ func _sync_draft() -> void:
 				_dashes(policies, item.points, width_m, 1.2, item.color, width_m * 3.0)
 			else:
 				_ribbon(policies, item.points, width_m, 1.1, Color(item.color, 0.85))
-		for focused in map.street_focus:
-			_ribbon(policies, focused, width_m * 1.6, 1.25, Color(map.street_pick_color).lerp(Color.WHITE, 0.6))
+		# Each street highlighted whole: tinted see-through kerb to kerb and
+		# over its sidewalks, outlined along their outer edges, a line down
+		# its middle too.
+		var tints := Batch.new()
+		var pale: Color = Color(map.street_pick_color).lerp(Color.WHITE, 0.6)
+		for index in range(map.street_focus.size()):
+			_street_outline(policies, tints, map.street_focus[index], float(map.street_focus_halves[index]) if index < map.street_focus_halves.size() else 0.0, width_m, pale, 0.22)
 		if pick_hover.size() >= 2:
-			# Paler than a picked street (these meshes are opaque).
-			_ribbon(policies, pick_hover, width_m * 1.6, 1.25, Color(map.street_pick_color).lerp(Color.WHITE, 0.6))
-		for picked in map.street_picks:
-			_ribbon(policies, picked, width_m * 1.3, 1.3, map.street_pick_color)
+			# Paler than a picked street.
+			_street_outline(policies, tints, pick_hover, map.street_pick_hover_half_km, width_m, pale, 0.22)
+		for index in range(map.street_picks.size()):
+			_street_outline(policies, tints, map.street_picks[index], float(map.street_pick_halves[index]) if index < map.street_pick_halves.size() else 0.0, width_m, map.street_pick_color, 0.3)
+		_add_mesh(node, tints, "info")
 		_add_mesh(node, policies, "transit")
 	if map.transit_drawing:
 		if not map.transit_draft_line.is_empty():
@@ -2008,6 +2334,19 @@ func _sync_junction_marks() -> void:
 			_disc(batch, at, 3.9 * scale, 1.3, tool.COLORS[lanes.node_control[index]])
 		_add_mesh(node, batch, "transit")
 	_replace("junction_marks_node", node)
+
+
+## A street highlighted (km path): a line down its middle and, where its
+## right of way is known (`half_km`), one along each outer edge and a
+## see-through tint between them (`tints`, `tint` its alpha).
+func _street_outline(batch: Batch, tints: Batch, path: PackedVector2Array, half_km: float, width_m: float, color: Color, tint: float) -> void:
+	_ribbon(batch, path, width_m * 1.3, 1.3, color)
+	if half_km <= 0.0:
+		return
+	_ribbon(tints, path, half_km * 2000.0, 1.28, Color(color, tint), PackedFloat32Array(), false)
+	var edge_m: float = maxf(0.6, width_m * 0.6)
+	for side in [-1.0, 1.0]:
+		_ribbon(batch, StreetDetail.offset_path(path, side * (half_km - edge_m * 0.0005)), edge_m, 1.3, color)
 
 
 ## Short centre-line dashes along a path, every `spacing_m` metres.
@@ -2213,13 +2552,19 @@ func _build_details(neighborhood_id: int, deadline: int) -> bool:
 	var yards := Batch.new()
 	var trees := Batch.new()
 	if not detail_jobs.has(neighborhood_id):
-		var open_step: int = neighborhood.development_plan.completed_phase
-		var new_index := TreeIndex.new()
-		var new_streets: StreetIndex = _street_index(neighborhood)
+		detail_jobs[neighborhood_id] = {"stage": 0, "cursor": 0, "index": TreeIndex.new(), "streets": null, "fenced": {}, "front_yards": null, "drives": {}}
+	var job: Dictionary = detail_jobs[neighborhood_id]
+	# Ground before the lots, in stages a frame may stop between: at once,
+	# a district's took 50-100 ms of one frame.
+	var open_step: int = neighborhood.development_plan.completed_phase
+	if job.stage == 0:
+		job.streets = _street_index(neighborhood)
 		for block in neighborhood.street_layout.blocks:
 			if block.get("park", false) and String(block.get("fill", "")) not in ["Plaza", "Parking"] and int(block.get("phase", 1)) <= open_step and not block.get("demolished", false):
-				_park_trees(trees, new_index, new_streets, block["polygon"], int(block.get("seed", 0)))
-		var drives: Dictionary = {} # cell (FRONT_YARD_CELL_KM) -> drives and garages there
+				_park_trees(trees, job.index, job.streets, block["polygon"], int(block.get("seed", 0)))
+		job.stage = 1
+	if job.stage == 1 and Time.get_ticks_msec() < deadline:
+		var drives: Dictionary = job.drives # cell (FRONT_YARD_CELL_KM) -> drives and garages there
 		var records_by_id: Dictionary = {}
 		for record in neighborhood.buildings:
 			records_by_id[record.id] = record
@@ -2228,9 +2573,17 @@ func _build_details(neighborhood_id: int, deadline: int) -> bool:
 			for covered in [drive.polygon] + ([drive.garage] if not drive.garage.is_empty() else []):
 				var cell := Vector2i((Vector2(covered[0]) / FRONT_YARD_CELL_KM).floor())
 				drives.get_or_add(cell, []).append(covered)
-		detail_jobs[neighborhood_id] = {"cursor": 0, "index": new_index, "streets": new_streets, "fenced": {}, "front_yards": _front_yards(neighborhood), "drives": drives}
-		# Parking lots, a block at a time (ParkedCars parks cars in them).
-		for parking in ParkingLots.for_neighborhood(neighborhood):
+		job.stage = 2
+	if job.stage == 2 and Time.get_ticks_msec() < deadline:
+		job.front_yards = _front_yards(neighborhood)
+		job.stage = 3
+	# Parking lots, a block at a time (ParkedCars parks cars in them), once
+	# a worker has laid them out.
+	var parking_lots = ParkingLots.ready_for(neighborhood) if job.stage == 3 else null
+	if parking_lots != null and Time.get_ticks_msec() < deadline:
+		var new_index: TreeIndex = job.index
+		var new_streets: StreetIndex = job.streets
+		for parking in parking_lots:
 			if parking.entrances.is_empty():
 				# No car can get in (a courtyard closed by buildings): a
 				# garden instead.
@@ -2246,7 +2599,11 @@ func _build_details(neighborhood_id: int, deadline: int) -> bool:
 			rng.seed = hash(parking.polygon)
 			for tree_at in parking.get("trees", []):
 				_try_tree(trees, new_index, new_streets, tree_at, _tree_size(rng, 0.6, 1.1), rng)
-	var job: Dictionary = detail_jobs[neighborhood_id]
+		job.stage = 4
+	if job.stage < 4:
+		_add_mesh(chunk.node, yards, "static")
+		_add_mesh(chunk.node, trees, "buildings", true)
+		return false
 	var index: TreeIndex = job["index"]
 	var streets: StreetIndex = job["streets"]
 	var fences := Batch.new()

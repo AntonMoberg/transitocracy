@@ -1,6 +1,6 @@
 extends SceneTree
 ## Level navigation: the one-town start, joining a town, the City level's
-## zoom limits, hover cards and undo.
+## zoom limits, no hover cards over areas, and undo.
 ## Run with a graphical renderer to also save screenshots of each level.
 
 const UiFixture = preload("res://tests/ui_fixture.gd")
@@ -69,9 +69,7 @@ func _run() -> void:
 	await _settle()
 	_check(levels.level() == "City" and levels.area_id == city_id, "the start town is still open after joining")
 	main._on_area_hovered(levels.children(city_id)[0], Vector2(500, 400))
-	_check(main.hover_card.visible and main.hover_card.hint.text.contains("Click for details"), "hovering a neighborhood shows a card")
-	main._on_area_hovered(city_id, Vector2(500, 400))
-	_check(not main.hover_card.visible, "the current area shows no hover card")
+	_check(not main.hover_card.visible, "hovering a neighborhood shows no card")
 
 	# The City is the deepest level: neighborhoods are picked, not entered, and
 	# the wheel zooms from the whole city down to single streets.
@@ -90,13 +88,15 @@ func _run() -> void:
 	await _settle()
 	_check(levels.level() == "City" and map.zoom > map.fit_zoom(main._focus_bounds(levels.area())) * 8.0, "zooming far into the city keeps the City level")
 	# Every speed works at the city level; the map keeps drawing individual roads.
-	main._set_speed(2)
-	_check(main.speed_level == 2 and main.map_view.detail_level == "Neighborhood", "very fast speed runs while zoomed into a city")
+	main._set_speed(3)
+	_check(main.speed_level == 3 and main.map_view.detail_level == "Neighborhood", "the fastest speed runs while zoomed into a city")
+	# Days at a time (the developer's day steps; the region level's later).
+	main._on_mode_selected(main.MultiScaleTraffic.DAY)
 	var start_day: int = main.traffic_state.day_key
 	var deadline: int = Time.get_ticks_msec() + 60000
 	while main.traffic_state.day_key == start_day and Time.get_ticks_msec() < deadline:
 		await process_frame
-	_check(main.traffic_state.day_key > start_day and main.summaries.last_day_key == main.traffic_state.day_key, "days pass at very fast speed and summaries record them")
+	_check(main.traffic_state.day_key > start_day and main.summaries.last_day_key == main.traffic_state.day_key, "days pass in day steps and summaries record them")
 	_check(main.summaries.series_for(levels.area_id, "population").size() >= 2, "summaries keep a daily history")
 	main._set_speed(0)
 	main.playing = false

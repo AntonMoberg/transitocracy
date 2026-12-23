@@ -83,6 +83,10 @@ var sync_key := 0
 var known_paths: Array = []
 var region_ref = null # the region of the last sync: where trams' tracks move to the kerb lane
 var islands: Array = [] # [point (m around the origin), travel unit]: where buses halt at a tram's island
+## Where vehicles halt at stops whose island stands against a junction, away
+## from the stop itself (StopSites.halts): {stop id: [[point (m around the
+## origin), travel unit]]}.
+var halts: Dictionary = {}
 var buses := MultiMeshInstance3D.new()
 var trams := MultiMeshInstance3D.new()
 
@@ -115,11 +119,15 @@ func sync(region, city_id: int, origin_km: Vector2, hour: float) -> void:
 	sync_key = key
 	region_ref = region
 	islands = StopSites.shared_islands(region, city_id).map(func(entry: Array) -> Array: return [(entry[0] - origin_km) * 1000.0, entry[1]])
+	halts = {}
+	var found: Dictionary = StopSites.halts(region, city_id)
+	for stop_id in found:
+		halts[stop_id] = found[stop_id].map(func(entry: Array) -> Array: return [(entry[0] - origin_km) * 1000.0, entry[1]])
 	var kept: Dictionary = {}
 	for entry in running:
 		var line: Dictionary = entry[0]
 		var line_id: int = int(line.id)
-		var plan_key: int = hash([layer.lanes.get_instance_id(), line.mode, line.path_points, line.stop_offsets_km, line.loop, line.color, islands])
+		var plan_key: int = hash([layer.lanes.get_instance_id(), line.mode, line.path_points, line.stop_offsets_km, line.loop, line.color, islands, halts])
 		var old: Plan = plans.get(line_id)
 		var plan: Plan = old if old != null and old.key == plan_key else make_plan(line, origin_km)
 		if plan == null:
@@ -209,7 +217,7 @@ func make_plan(line: Dictionary, origin_km: Vector2) -> Plan:
 		plan.rails = _rails(line, origin_km, runs)
 	var last: Step = null
 	for run_id in range(runs.size()):
-		var run: Dictionary = runs[run_id]
+		var run: Dictionary = _with_halts(line, runs[run_id])
 		var parts: Array = Routes.follow(lanes, run)
 		if parts.is_empty():
 			return null
@@ -248,7 +256,7 @@ func make_plan(line: Dictionary, origin_km: Vector2) -> Plan:
 				var station: float = stop[0] if stop[0] >= parts[0].from or not run.closed else stop[0] + run.length
 				if station < part.from or (station >= part.to and not (index == parts.size() - 1 and station <= part.to + 1.0)):
 					continue
-				# Its middle at the stop.
+				# Its middle at the stop (or its island: _with_halts).
 				var at: float = Routes.project(step.track.points, Routes.sample(run.points, stop[0]).point) + plan.length * 0.5 - CAR_FRONT
 				if index == 0 and ends_line_before(runs, run_id) and stop[0] < 1.0:
 					step.from = minf(line_up, at) # sets off from its first stop
@@ -271,6 +279,28 @@ func make_plan(line: Dictionary, origin_km: Vector2) -> Plan:
 		for index in range(plan.steps.size()):
 			_find_zones(plan, index)
 	return plan
+
+
+## A run with its stops ([station, stop index]) moved to where it halts: at
+## a stop's island where that stands against a junction (halts).
+func _with_halts(line: Dictionary, run: Dictionary) -> Dictionary:
+	var ids: Array = line.get("stop_ids", [])
+	if halts.is_empty() or ids.is_empty():
+		return run
+	var stops: Array = []
+	for stop in run.stops:
+		var station: float = stop[0]
+		if int(stop[1]) < ids.size():
+			var here: Dictionary = Routes.sample(run.points, station)
+			for halt in halts.get(int(ids[int(stop[1])]), []):
+				if Vector2(here.direction).dot(halt[1]) > 0.7:
+					station = clampf(Routes.project(run.points, halt[0], station - 250.0, station + 250.0), 0.0, float(run.length))
+					break
+		stops.append([station, stop[1]])
+	stops.sort()
+	var moved: Dictionary = run.duplicate()
+	moved.stops = stops
+	return moved
 
 
 ## Whether a bus halts at a tram's island on this part of its run (islands).

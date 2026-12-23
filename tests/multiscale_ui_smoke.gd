@@ -11,7 +11,7 @@ func _initialize() -> void:
 
 func _run() -> void:
 	var main = await UiFixture.attach_small(self)
-	_check(main.simulation_mode == MultiScaleTraffic.MINUTE and main.mode_selector.item_count == 3 and main.speed_selector.item_count == 3, "mode and pace selectors are available")
+	_check(main.simulation_mode == MultiScaleTraffic.MINUTE and main.mode_selector.item_count == 3 and main.speed_selector.item_count == 5, "mode and pace selectors are available")
 	var start_day: int = main.last_dynamics_day_key
 	main._on_mode_selected(MultiScaleTraffic.DAY)
 	main._on_speed_selected(2)
