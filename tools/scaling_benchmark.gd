@@ -28,6 +28,8 @@ const DayCalculator = preload("res://scripts/simulation/multiscale_day_calculato
 const Multiscale = preload("res://scripts/simulation/multiscale_traffic.gd")
 const LocalStreets = preload("res://scripts/simulation/local_street_traffic.gd")
 const UiFixture = preload("res://tests/ui_fixture.gd")
+const GcStats = preload("res://scripts/cs/sim/GcStats.cs")
+var gc_stats = GcStats.new()
 
 const SEED := 1729
 const DIR := "user://scaling"
@@ -277,11 +279,12 @@ func _frames(path: String) -> Dictionary:
 		main.sim_runner.ends = {}
 		var credits: Array = []
 		var at_midnight := 0
+		var gc_from: Dictionary = gc_stats.Now()
 		while Time.get_ticks_msec() - started < 6000:
 			await process_frame
 			var now := Time.get_ticks_usec()
 			times.append((now - last) / 1000.0)
-			if (now - last) > 30000:
+			if (now - last) > 25000:
 				# A slow frame: what the game's own frame work took in it.
 				print("SLOW %.1f ms at %.2f h: process %.1f (handoff %.1f, sync %.1f), sim wait %.1f, publish %.1f, cars %.1f" % [(now - last) / 1000.0, fposmod(main.traffic_state.unix_seconds / 3600.0, 24.0), main.last_process_us / 1000.0, main.last_handoff_us / 1000.0, main.last_sync_us / 1000.0, main.last_sim_wait_us / 1000.0, main.last_publish_us / 1000.0, view.cars_node.last_step_usec / 1000.0])
 			cars.append(view.cars_node.last_step_usec / 1000.0)
@@ -292,13 +295,24 @@ func _frames(path: String) -> Dictionary:
 			if main.traffic_state.unix_seconds >= (main.traffic_state.day_key + 1) * 86400:
 				at_midnight += 1
 			last = now
+		var gc_to: Dictionary = gc_stats.Now()
+		var seconds: float = (Time.get_ticks_msec() - started) / 1000.0
+		var slow := 0
+		for t in times:
+			if t > 25.0: slow += 1
 		times.sort()
 		cars.sort()
 		var name: String = ["", "", "", "20×", "100×"][speed]
+		# A C# garbage collection stops the main thread too.
+		result[name + " C# garbage MB/s"] = (gc_to.allocated_mb - gc_from.allocated_mb) / seconds
+		result[name + " collections"] = "%d/%d/%d" % [gc_to.gen0 - gc_from.gen0, gc_to.gen1 - gc_from.gen1, gc_to.gen2 - gc_from.gen2]
+		result[name + " collection pause"] = gc_to.pause_ms - gc_from.pause_ms
+		result[name + " frames over 25 ms"] = slow
 		result[name + " p50"] = times[times.size() / 2]
 		result[name + " p95"] = times[times.size() * 19 / 20]
 		result[name + " max"] = times[-1]
 		result[name + " car step"] = cars[cars.size() / 2]
+		result[name + " car step max"] = cars[-1]
 		result[name + " cars"] = counted
 		sim.sort()
 		result[name + " sim wait"] = sim[sim.size() / 2]
