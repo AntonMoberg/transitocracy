@@ -67,6 +67,7 @@ public partial class TrafficCore : RefCounted
 	// Per way, from the simulation.
 	float[] flow = Array.Empty<float>();
 	float[] queue = Array.Empty<float>();
+	readonly Queue<int> spillOpen = new(); // SpillQueues' ways to look at, reused
 	float[] rawQueue = Array.Empty<float>();
 	float[] nextRelease = Array.Empty<float>();
 	int[] wayCount = Array.Empty<int>();
@@ -146,7 +147,14 @@ public partial class TrafficCore : RefCounted
 
 	/// The camera of this frame; `ground`: the ground it may see, with a
 	/// margin (cars drive only on streets there). No camera: everywhere.
-	public void SetCamera(bool has, Vector3 position, Godot.Collections.Array<Plane> frustum, bool orthogonal, float size, Rect2 ground)
+	public void SetCamera(bool has, Vector3 position, Godot.Collections.Array frustum, bool orthogonal, float size, Rect2 ground)
+	{
+		// Called every frame: the frustum's wrapper is let go at once rather
+		// than left to a finalizer (TrafficCore.Parking's Host).
+		using (frustum) TakeCamera(has, position, frustum, orthogonal, size, ground);
+	}
+
+	void TakeCamera(bool has, Vector3 position, Godot.Collections.Array frustum, bool orthogonal, float size, Rect2 ground)
 	{
 		hasCamera = has;
 		if (!has)
@@ -162,7 +170,7 @@ public partial class TrafficCore : RefCounted
 		ortho = orthogonal;
 		orthoSize = size;
 		if (planes.Length != frustum.Count) planes = new Plane[frustum.Count];
-		for (int i = 0; i < frustum.Count; i++) planes[i] = frustum[i];
+		for (int i = 0; i < frustum.Count; i++) planes[i] = frustum[i].AsPlane();
 		if (Net == null || (wayLive.Length == Net.Ways && ground == window)) return;
 		window = ground;
 		var was = wayLive;
@@ -293,7 +301,7 @@ public partial class TrafficCore : RefCounted
 		freeIds.Clear();
 		yards.Clear();
 		laneHolds.Clear();
-		if (parking) host.Call("p_release_all");
+		if (parking) Host(Calls.ReleaseAll);
 		Count = 0;
 		letIn.Clear();
 		Fresh = false;
@@ -386,7 +394,7 @@ public partial class TrafficCore : RefCounted
 	void ReadNode(int node)
 	{
 		nodeDirty[node] = false;
-		var rows = Net.Turns(node, flow);
+		var rows = Net.Turns(node, flow, nodeTurns[node]);
 		if (wayLive.Length != 0)
 		{
 			// At the window's edge the cars from streets outside it start here;
@@ -418,8 +426,10 @@ public partial class TrafficCore : RefCounted
 	/// A queue longer than its street stands in the streets feeding it.
 	void SpillQueues()
 	{
-		queue = (float[])rawQueue.Clone();
-		var open = new Queue<int>();
+		if (queue.Length != rawQueue.Length) queue = new float[rawQueue.Length];
+		Array.Copy(rawQueue, queue, rawQueue.Length);
+		var open = spillOpen;
+		open.Clear();
 		for (int way = 0; way < queue.Length; way++)
 			if (queue[way] > 0.5f) open.Enqueue(way);
 		int steps = 0;
@@ -746,7 +756,7 @@ public partial class TrafficCore : RefCounted
 
 	public void RemoveCar(Lane lane, int id)
 	{
-		if (carSpot[id] != null && parking) host.Call("p_release", carSpot[id]);
+		if (carSpot[id] != null && parking) Host(Calls.Release, carSpot[id]);
 		carSpot[id] = null;
 		carRoute[id]?.Clear();
 		lane.Cars.Remove(id);

@@ -22,6 +22,64 @@ sealed class Yard
 
 public partial class TrafficCore
 {
+	// The parking bridge to the layer (TrafficLayer's p_* methods) runs many
+	// times a frame at speed. Its method names and keys are made once, and
+	// what each call makes is disposed at once: a StringName, a string key or
+	// a Variant holding a dictionary or array otherwise waits for a finalizer,
+	// which the C# collector pays for in a stop of every thread.
+	static class Keys
+	{
+		public static readonly Variant Arrive = "arrive";
+		public static readonly Variant At = "at";
+		public static readonly Variant Dir = "dir";
+		public static readonly Variant Kind = "kind";
+		public static readonly Variant Leave = "leave";
+		public static readonly Variant Mouth = "mouth";
+		public static readonly Variant Route = "route";
+		public static readonly Variant S = "s";
+	}
+
+	static class Calls
+	{
+		public static readonly StringName FindNear = "p_find_near";
+		public static readonly StringName IsDrive = "p_is_drive";
+		public static readonly StringName MouthOn = "p_mouth_on";
+		public static readonly StringName MouthReach = "p_mouth_reach";
+		public static readonly StringName Need = "p_need";
+		public static readonly StringName PathIn = "p_path_in";
+		public static readonly StringName Put = "p_put";
+		public static readonly StringName Release = "p_release";
+		public static readonly StringName ReleaseAll = "p_release_all";
+		public static readonly StringName Take = "p_take";
+		public static readonly StringName Unreachable = "p_unreachable";
+	}
+
+	/// Calls the layer, then disposes `args`: pass values made for the call,
+	/// never a Variant kept for later.
+	Variant Host(StringName method, params Variant[] args)
+	{
+		var result = host.Call(method, args);
+		foreach (var arg in args) arg.Dispose();
+		return result;
+	}
+
+	Spot HostSpot(StringName method, params Variant[] args)
+	{
+		using var result = Host(method, args);
+		return result.AsGodotDictionary();
+	}
+
+	Vector2[] HostVectors(StringName method, params Variant[] args)
+	{
+		using var result = Host(method, args);
+		return result.AsVector2Array();
+	}
+
+	static Spot SpotOf(Variant value)
+	{
+		using (value) return value.AsGodotDictionary();
+	}
+
 	/// Mostly white, greys and black, as on real streets (TrafficLayer.COLORS).
 	static readonly Color[] Palette13 =
 	{
@@ -42,7 +100,7 @@ public partial class TrafficCore
 	float mouthReach = -1f;
 
 	Spot FindNear(Lane lane, float from, float to, bool free) =>
-		host.Call("p_find_near", lane.Way, lane.Index, from, to, free).AsGodotDictionary();
+		HostSpot(Calls.FindNear, lane.Way, lane.Index, from, to, free);
 
 	/// Whether a car's trip ends along this lane, settled as it starts down it:
 	/// if so it looks for a place from there, and with none in reach drives on.
@@ -104,20 +162,20 @@ public partial class TrafficCore
 		serveWait -= delta;
 		if (serveWait > 0f) return;
 		serveWait = ServeSeconds;
-		var wanted = host.Call("p_need").AsGodotDictionary();
-		if (wanted.ContainsKey("arrive")) Deliver(wanted["arrive"].AsGodotDictionary());
+		var wanted = HostSpot(Calls.Need);
+		if (wanted.ContainsKey(Keys.Arrive)) Deliver(SpotOf(wanted[Keys.Arrive]));
 		// A car leaves its bay only while the streets want more cars: else it
 		// would pull out only to be sent to park again (CorrectCounts).
-		else if (wanted.ContainsKey("leave") && !overfull)
+		else if (wanted.ContainsKey(Keys.Leave) && !overfull)
 		{
-			var spot = wanted["leave"].AsGodotDictionary();
+			var spot = SpotOf(wanted[Keys.Leave]);
 			var lane = LaneFor(spot);
 			if (lane.X >= 0f)
 			{
-				spot["s"] = lane.Y;
+				spot[Keys.S] = lane.Y;
 				PullOutAt(Net.WayTracks[(int)lane.X][^1], spot);
 			}
-			else host.Call("p_unreachable", spot);
+			else Host(Calls.Unreachable, spot);
 		}
 	}
 
@@ -135,25 +193,24 @@ public partial class TrafficCore
 	/// no room on the lane there.
 	bool PullOutAt(Lane lane, Spot spot)
 	{
-		float spotS = spot["s"].AsSingle();
-		int kind = spot["kind"].AsInt32();
-		if (spot.ContainsKey("route"))
+		float spotS = spot[Keys.S].AsSingle();
+		int kind = spot[Keys.Kind].AsInt32();
+		if (spot.ContainsKey(Keys.Route))
 		{
 			// Backing out of a stall, out by the lot's mouth; it joins the lane
 			// there when there is a gap.
-			var route = spot["route"];
-			bool drive = host.Call("p_is_drive", route).AsBool();
+			bool drive = Host(Calls.IsDrive, spot[Keys.Route]).AsBool();
 			if (drive && (spotS < DriveSwingM + HoldRearM || spotS + TurnM + DriveJunctionM > lane.Length - Net.WayStop[lane.Way] || !GapAt(lane, spotS - DriveSwingM)))
 				return false; // a car is coming, or the junction is near: it waits
-			var colour = host.Call("p_take", spot).AsColor();
-			var path = new List<Vector2>(host.Call("p_path_in", route, spot["mouth"], spot["at"]).AsVector2Array());
+			var colour = Host(Calls.Take, spot).AsColor();
+			var path = new List<Vector2>(HostVectors(Calls.PathIn, spot[Keys.Route], spot[Keys.Mouth], spot[Keys.At]));
 			path.Reverse();
 			float join = Math.Min(spotS + TurnM, lane.Length - Net.WayStop[lane.Way] - 1f);
 			float back = path[0].DistanceTo(path[1]);
 			if (drive)
 			{
 				// Off a house's drive: backed down it and round into the lane.
-				path = BackedOut(spot["at"].AsVector2(), path[1], lane.PointAt(spotS), lane.PointAt(spotS - DriveSwingM));
+				path = BackedOut(spot[Keys.At].AsVector2(), path[1], lane.PointAt(spotS), lane.PointAt(spotS - DriveSwingM));
 				back = 0f;
 				for (int i = 1; i < path.Count; i++) back += path[i - 1].DistanceTo(path[i]);
 			}
@@ -180,7 +237,7 @@ public partial class TrafficCore
 			if (spotS - CarS[behind] < SpacingM + 4f + CarSpeed[behind] * 1.5f) return false;
 		}
 		if (Zoned(lane, spotS)) return false;
-		var color = host.Call("p_take", spot).AsColor();
+		var color = Host(Calls.Take, spot).AsColor();
 		TripsOut[kind]++;
 		int id = NewCar(lane, spotS, 0f, at);
 		CarSize[id] = 1f;
@@ -304,13 +361,13 @@ public partial class TrafficCore
 			if (!yard.Out)
 			{
 				// In its stall: parked.
-				if (parking && host.Call("p_put", yard.Spot, Palette(yard.Color)).AsBool())
+				if (parking && Host(Calls.Put, yard.Spot, Palette(yard.Color)).AsBool())
 				{
-					TripsIn[yard.Spot["kind"].AsInt32()]++;
+					TripsIn[yard.Spot[Keys.Kind].AsInt32()]++;
 					yards.RemoveAt(index);
 					continue;
 				}
-				if (parking) host.Call("p_release", yard.Spot);
+				if (parking) Host(Calls.Release, yard.Spot);
 				yard.Size = 0.99f; // taken meanwhile: it fades
 				continue;
 			}
@@ -364,8 +421,8 @@ public partial class TrafficCore
 	{
 		var spot = carSpot[id];
 		var path = new List<Vector2> { lane.PointAt(s) };
-		path.AddRange(host.Call("p_path_in", spot["route"], spot["mouth"], spot["at"]).AsVector2Array());
-		bool drive = host.Call("p_is_drive", spot["route"]).AsBool();
+		path.AddRange(HostVectors(Calls.PathIn, spot[Keys.Route], spot[Keys.Mouth], spot[Keys.At]));
+		bool drive = Host(Calls.IsDrive, spot[Keys.Route]).AsBool();
 		var points = drive ? path.ToArray() : KeepRight(path.ToArray());
 		carSpot[id] = null; // it keeps its place, in the lot
 		var yard = AddYard(points, Math.Min(speed, YardSpeed), carColor[id], spot, false, 0f);
@@ -382,13 +439,13 @@ public partial class TrafficCore
 		if (lane.X >= 0f) route = RouteTo((int)lane.X);
 		if (route == null || route.Count == 0)
 		{
-			host.Call("p_unreachable", spot); // nobody can bring it unseen: it waits
+			Host(Calls.Unreachable, spot); // nobody can bring it unseen: it waits
 			NoWay++;
 			return;
 		}
 		if (Count >= MaxCars)
 		{
-			host.Call("p_release", spot);
+			Host(Calls.Release, spot);
 			return;
 		}
 		var start = Net.WayTracks[route[0]][^1];
@@ -396,7 +453,7 @@ public partial class TrafficCore
 		int at = SlotAt(start, s);
 		if (Zoned(start, s) || (at > 0 && CarS[start.Cars[at - 1]] - s < Room(start.Cars[at - 1])) || (at < start.Cars.Count && s - CarS[start.Cars[at]] < SpacingM))
 		{
-			host.Call("p_release", spot); // no room there now; asked again soon
+			Host(Calls.Release, spot); // no room there now; asked again soon
 			return;
 		}
 		int id = NewCar(start, s, Net.WaySpeed[route[0]] * 0.8f, at);
@@ -412,22 +469,22 @@ public partial class TrafficCore
 	void Arrive(int id, Lane lane)
 	{
 		var spot = carSpot[id];
-		float hit = Geo.Project(lane.Points, lane.Stations, spot["at"].AsVector2()).X;
-		if (spot.ContainsKey("route"))
+		float hit = Geo.Project(lane.Points, lane.Stations, spot[Keys.At].AsVector2()).X;
+		if (spot.ContainsKey(Keys.Route))
 		{
-			var mouth = host.Call("p_mouth_on", lane.Way, lane.Index, spot["route"]).AsVector3();
+			var mouth = Host(Calls.MouthOn, lane.Way, lane.Index, spot[Keys.Route]).AsVector3();
 			if (mouth.Z < 0f)
 			{
 				// No way in from this lane after all.
 				carSpot[id] = null;
-				host.Call("p_unreachable", spot);
+				Host(Calls.Unreachable, spot);
 				GiveUp(id, lane);
 				return;
 			}
 			hit = mouth.X;
-			spot["mouth"] = (int)mouth.Z;
+			spot[Keys.Mouth] = (int)mouth.Z;
 		}
-		spot["s"] = Math.Clamp(hit, CarS[id] + 3f, Math.Max(CarS[id] + 3f, lane.Length - Net.WayStop[lane.Way] - 1f));
+		spot[Keys.S] = Math.Clamp(hit, CarS[id] + 3f, Math.Max(CarS[id] + 3f, lane.Length - Net.WayStop[lane.Way] - 1f));
 		SetPull(id, lane, 2, spot);
 		CarNext[id] = null;
 		CarDecided[id] = 1;
@@ -453,13 +510,13 @@ public partial class TrafficCore
 				}
 			}
 		}
-		if (mouthReach < 0f) mouthReach = host.Call("p_mouth_reach").AsSingle();
-		int kind = spot["kind"].AsInt32();
+		if (mouthReach < 0f) mouthReach = Host(Calls.MouthReach).AsSingle();
+		int kind = spot[Keys.Kind].AsInt32();
 		float reach = kind == 0 ? 4.6f : kind == 1 ? 40f : 30f;
-		bool lot = spot.ContainsKey("route");
+		bool lot = spot.ContainsKey(Keys.Route);
 		var best = new Vector2(-1f, 0f);
 		float nearest = float.PositiveInfinity;
-		Vector2 placeAt = spot["at"].AsVector2();
+		Vector2 placeAt = spot[Keys.At].AsVector2();
 		var middle = (Vector2I)(placeAt / LaneCellM).Floor();
 		for (int dx = -1; dx <= 1; dx++)
 			for (int dy = -1; dy <= 1; dy++)
@@ -471,7 +528,7 @@ public partial class TrafficCore
 					Vector3 hit = Geo.Project(lane.Points, lane.Stations, placeAt);
 					if (lot)
 					{
-						var mouth = host.Call("p_mouth_on", lane.Way, lane.Index, spot["route"]).AsVector3();
+						var mouth = Host(Calls.MouthOn, lane.Way, lane.Index, spot[Keys.Route]).AsVector3();
 						if (mouth.Z < 0f || mouth.Y > mouthReach) continue;
 						hit = new Vector3(mouth.X, 1f, mouth.Y);
 						reach = float.PositiveInfinity;
@@ -479,7 +536,7 @@ public partial class TrafficCore
 					if (hit.Y < 0.5f || hit.Y > reach || hit.Z >= nearest || hit.X < 3f || hit.X > lane.Length - Net.WayStop[way] - 3f) continue;
 					nearest = hit.Z;
 					best = new Vector2(way, hit.X);
-					if (lot) spot["mouth"] = (int)host.Call("p_mouth_on", lane.Way, lane.Index, spot["route"]).AsVector3().Z;
+					if (lot) spot[Keys.Mouth] = (int)Host(Calls.MouthOn, lane.Way, lane.Index, spot[Keys.Route]).AsVector3().Z;
 				}
 			}
 		return best;
@@ -523,8 +580,8 @@ public partial class TrafficCore
 
 	void SetPull(int id, Lane lane, byte move, Spot spot)
 	{
-		float spotS = spot["s"].AsSingle();
-		if (move == 2 && spot.ContainsKey("route"))
+		float spotS = spot[Keys.S].AsSingle();
+		if (move == 2 && spot.ContainsKey(Keys.Route))
 		{
 			// Into a lot: to its mouth along the lane, then off it (yards).
 			carMove[id] = 3;
@@ -534,12 +591,12 @@ public partial class TrafficCore
 			return;
 		}
 		Vector2 laneAt = lane.PointAt(spotS);
-		Vector2 offset = spot["at"].AsVector2() - laneAt;
-		Vector2 facing = spot["dir"].AsVector2();
+		Vector2 offset = spot[Keys.At].AsVector2() - laneAt;
+		Vector2 facing = spot[Keys.Dir].AsVector2();
 		Vector2 laneDir = (lane.PointAt(Math.Min(lane.Length, spotS + 1f)) - lane.PointAt(Math.Max(0f, spotS - 1f))).Normalized();
 		Vector2 toward = move == 1 ? -offset : offset;
 		if (facing == Vector2.Zero) facing = toward.Normalized();
-		else if (spot["kind"].AsInt32() == 0) facing = facing.Dot(laneDir) >= 0f ? facing : -facing; // along the kerb
+		else if (spot[Keys.Kind].AsInt32() == 0) facing = facing.Dot(laneDir) >= 0f ? facing : -facing; // along the kerb
 		else if (facing.Dot(toward) < 0f) facing = -facing; // nose out to leave, in to park
 		float span = Math.Clamp(offset.Length() * PullStretch, PullMinM, PullMaxM);
 		if (move == 2) span = Math.Clamp(spotS - CarS[id], 3f, Math.Max(3f, span));
