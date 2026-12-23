@@ -141,22 +141,8 @@ public partial class Trips : RefCounted
 		return shares;
 	}
 
-	public static float CarShare(float distance, float parkingFee, float lineMinutes, float byCar)
-	{
-		float car = byCar > 0f ? byCar : CarTerminal + distance / CarSpeed * 60f;
-		float active = MathF.Min(distance / WalkSpeed * 60f, BikeSetup + distance / BikeSpeed * 60f);
-		float carCost = car + (CarCostPerKm * distance + MathF.Max(0f, parkingFee)) / ValueOfTime;
-		float activeCost = active * (1f + distance / ActiveFatigue);
-		float carUtility = -Sensitivity * carCost;
-		float activeUtility = ActiveConstant - Sensitivity * activeCost;
-		bool transit = float.IsFinite(lineMinutes);
-		float transitUtility = transit ? TransitConstant - Sensitivity * (lineMinutes + TransitFare / ValueOfTime) : float.NegativeInfinity;
-		float top = MathF.Max(carUtility, MathF.Max(transitUtility, activeUtility));
-		float carWeight = MathF.Exp(carUtility - top);
-		float transitWeight = transit ? MathF.Exp(transitUtility - top) : 0f;
-		float activeWeight = MathF.Exp(activeUtility - top);
-		return carWeight / (carWeight + transitWeight + activeWeight);
-	}
+	public static float CarShare(float distance, float parkingFee, float lineMinutes, float byCar) =>
+		Shares(distance, parkingFee, lineMinutes, byCar).X;
 
 	/// An hour's cars between each pair (MultiScaleTraffic._build_hour_demand):
 	/// the hour's trips by purpose in cars, by `shares` (CarShares), with vans
@@ -303,5 +289,91 @@ public partial class Trips : RefCounted
 			result.Add(entry);
 		}
 		return result;
+	}
+
+	/// A day's trips split by mode for each origin (TripChoices.daily): per
+	/// pair the shares of car, transit and walking or cycling, by the same
+	/// inputs as the road demand but distances at least `sameKm` (trips within
+	/// a neighbourhood). `lineIndex` rows: the line of each pair's best ride,
+	/// -1 for none. Origins with `origins[o]` 0 are left out. Returns {car,
+	/// transit, active, work_trips, work_minutes: per origin; riders: per line}.
+	public Godot.Collections.Dictionary Choices(Vector2[] positions, float[] parkingFee, GArray lineMinutes, GArray lineIndex, int lines, GArray travelTimes, GArray work, GArray shopping, GArray social, byte[] origins, float sameKm)
+	{
+		var lm = Routing.Rows(lineMinutes);
+		var li = new int[lineIndex.Count][];
+		for (int i = 0; i < li.Length; i++) li[i] = lineIndex[i].AsInt32Array();
+		var times = Routing.Rows(travelTimes);
+		var w = Routing.Rows(work);
+		var sh = Routing.Rows(shopping);
+		var so = Routing.Rows(social);
+		int count = Math.Min(positions.Length, w.Length);
+		var car = new float[positions.Length];
+		var transit = new float[positions.Length];
+		var active = new float[positions.Length];
+		var workTrips = new float[positions.Length];
+		var workMinutes = new float[positions.Length];
+		var riderRows = new double[count][];
+		Parallel.For(0, count, o =>
+		{
+			if (origins[o] == 0) return;
+			var riders = new double[lines];
+			double c = 0, t = 0, a = 0, wt = 0, wm = 0;
+			int width = Math.Min(positions.Length, w[o].Length);
+			for (int d = 0; d < width; d++)
+			{
+				float workCount = w[o][d];
+				float other = (d < sh[o].Length ? sh[o][d] : 0f) + (d < so[o].Length ? so[o][d] : 0f);
+				if (workCount + other <= 0f) continue;
+				float distance = MathF.Max(sameKm, positions[o].DistanceTo(positions[d]));
+				float minutes = o == d || d >= times[o].Length ? -1f : times[o][d];
+				float byCar = minutes >= 0f && minutes < 100000f ? minutes + ParkingMinutes : -1f;
+				float line = lm[o][d];
+				Vector3 split = Shares(distance, parkingFee[d], line, byCar);
+				float total = workCount + other;
+				c += total * split.X;
+				t += total * split.Y;
+				a += total * split.Z;
+				int index = li[o][d];
+				if (index >= 0 && float.IsFinite(line)) riders[index] += total * split.Y;
+				if (workCount > 0f)
+				{
+					float carMinutes = byCar > 0f ? byCar : CarTerminal + distance / CarSpeed * 60f;
+					float activeMinutes = MathF.Min(distance / WalkSpeed * 60f, BikeSetup + distance / BikeSpeed * 60f);
+					float experienced = split.X * carMinutes + split.Z * activeMinutes + (float.IsFinite(line) ? split.Y * line : 0f);
+					wt += workCount;
+					wm += workCount * experienced;
+				}
+			}
+			car[o] = (float)c;
+			transit[o] = (float)t;
+			active[o] = (float)a;
+			workTrips[o] = (float)wt;
+			workMinutes[o] = (float)wm;
+			riderRows[o] = riders;
+		});
+		var perLine = new float[lines];
+		foreach (var row in riderRows)
+			if (row != null)
+				for (int l = 0; l < lines; l++) perLine[l] += (float)row[l];
+		return new Godot.Collections.Dictionary { ["car"] = car, ["transit"] = transit, ["active"] = active, ["work_trips"] = workTrips, ["work_minutes"] = workMinutes, ["riders"] = perLine };
+	}
+
+	/// Shares of car, transit and walking or cycling (ModeChoice.shares).
+	public static Vector3 Shares(float distance, float parkingFee, float lineMinutes, float byCar)
+	{
+		float car = byCar > 0f ? byCar : CarTerminal + distance / CarSpeed * 60f;
+		float active = MathF.Min(distance / WalkSpeed * 60f, BikeSetup + distance / BikeSpeed * 60f);
+		float carCost = car + (CarCostPerKm * distance + MathF.Max(0f, parkingFee)) / ValueOfTime;
+		float activeCost = active * (1f + distance / ActiveFatigue);
+		float carUtility = -Sensitivity * carCost;
+		float activeUtility = ActiveConstant - Sensitivity * activeCost;
+		bool transit = float.IsFinite(lineMinutes);
+		float transitUtility = transit ? TransitConstant - Sensitivity * (lineMinutes + TransitFare / ValueOfTime) : float.NegativeInfinity;
+		float top = MathF.Max(carUtility, MathF.Max(transitUtility, activeUtility));
+		float carWeight = MathF.Exp(carUtility - top);
+		float transitWeight = transit ? MathF.Exp(transitUtility - top) : 0f;
+		float activeWeight = MathF.Exp(activeUtility - top);
+		float total = carWeight + transitWeight + activeWeight;
+		return new Vector3(carWeight, transitWeight, activeWeight) / total;
 	}
 }

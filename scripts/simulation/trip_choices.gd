@@ -5,6 +5,7 @@ extends RefCounted
 
 const ModeChoice = preload("res://scripts/simulation/mode_choice.gd")
 const TransitNetwork = preload("res://scripts/simulation/transit_network.gd")
+const Trips = preload("res://scripts/cs/sim/Trips.cs")
 
 const SAME_PLACE_KM = 0.6 # trips inside one neighborhood
 
@@ -35,8 +36,66 @@ static func daily(region, flow_profile, service = null, city_ids: Array = [], fo
 	var cities: Dictionary = {}
 	for city_id in city_ids:
 		cities[city_id] = true
-	_detailed(region, flow_profile, service, cities, result)
+	if focus.is_empty() and trace_line_id < 0:
+		_split_in_cs(region, flow_profile, service, cities, result)
+	else:
+		_detailed(region, flow_profile, service, cities, result)
 	return result
+
+
+## The best drawn line between each pair (TransitNetwork's service.best):
+## {minutes: rows (+inf for none), index: rows of the line's place in
+## service.lines (-1)}. Only origins a line serves are looked up.
+static func line_table(region, service) -> Dictionary:
+	var count: int = region.neighborhoods.size()
+	var no_minutes := PackedFloat32Array()
+	no_minutes.resize(count)
+	no_minutes.fill(INF)
+	var no_index := PackedInt32Array()
+	no_index.resize(count)
+	no_index.fill(-1)
+	var minutes: Array = []
+	var index: Array = []
+	for origin in range(count):
+		if service.is_empty() or not service.lines_at.has(origin):
+			minutes.append(no_minutes)
+			index.append(no_index)
+			continue
+		var minute_row := PackedFloat32Array()
+		var index_row := PackedInt32Array()
+		minute_row.resize(count)
+		index_row.resize(count)
+		for destination in range(count):
+			var best: Vector2 = service.best(origin, destination)
+			minute_row[destination] = best.x
+			index_row[destination] = int(best.y)
+		minutes.append(minute_row)
+		index.append(index_row)
+	return {"minutes": minutes, "index": index}
+
+
+## _detailed's split, in C# (Trips.Choices): no focus and no line traced.
+static func _split_in_cs(region, flow_profile, service, cities: Dictionary, result: Dictionary) -> void:
+	var count: int = region.neighborhoods.size()
+	var positions := PackedVector2Array()
+	var origins := PackedByteArray()
+	for neighborhood in region.neighborhoods:
+		positions.append(neighborhood.position_km)
+		origins.append(1 if cities.is_empty() or cities.has(neighborhood.city_id) else 0)
+	var weekend: bool = flow_profile.active_weekend
+	var table: Dictionary = line_table(region, service)
+	var line_count: int = 0 if service.is_empty() else service.lines.size()
+	var split: Dictionary = Trips.new().Choices(positions, ModeChoice.parking_fees_by_neighborhood(region), table.minutes, table.index, line_count, region.travel_times, flow_profile.daily_work_od, flow_profile.weekend_shopping_od if weekend else flow_profile.weekday_shopping_od, flow_profile.weekend_social_od if weekend else flow_profile.weekday_social_od, origins, SAME_PLACE_KM)
+	result.by_mode[ModeChoice.CAR] = split["car"]
+	result.by_mode[ModeChoice.TRANSIT] = split["transit"]
+	result.by_mode[ModeChoice.ACTIVE] = split["active"]
+	result.work_trips = split["work_trips"]
+	result.work_minutes = split["work_minutes"]
+	var riders: PackedFloat32Array = split["riders"]
+	for line_index in range(riders.size()):
+		if riders[line_index] > 0.0:
+			var line_id: int = int(service.lines[line_index].id)
+			result.line_riders[line_id] = float(result.line_riders.get(line_id, 0.0)) + riders[line_index]
 
 
 static func _detailed(region, flow_profile, service, cities: Dictionary, result: Dictionary) -> void:

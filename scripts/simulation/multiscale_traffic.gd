@@ -2,6 +2,7 @@ extends RefCounted
 
 const LinkStep = preload("res://scripts/cs/sim/LinkStep.cs")
 const Trips = preload("res://scripts/cs/sim/Trips.cs")
+const TripChoices = preload("res://scripts/simulation/trip_choices.gd")
 
 const JunctionTypes = preload("res://scripts/simulation/junction_types.gd")
 const JunctionDelays = preload("res://scripts/simulation/junction_delays.gd")
@@ -520,10 +521,6 @@ static func _day_demand_inputs(region) -> Dictionary:
 	var county := PackedInt32Array()
 	var city := PackedInt32Array()
 	var district := PackedInt32Array()
-	var lines: Array = []
-	var no_line := PackedFloat32Array()
-	no_line.resize(count)
-	no_line.fill(INF)
 	for origin in range(count):
 		var neighborhood = region.neighborhoods[origin]
 		positions.append(neighborhood.position_km)
@@ -531,14 +528,7 @@ static func _day_demand_inputs(region) -> Dictionary:
 		county.append(region.jurisdiction_for_neighborhood(origin, "County").id)
 		city.append(region.city_jurisdiction_ids[neighborhood.city_id])
 		district.append(neighborhood.jurisdiction_id)
-		if not service.lines_at.has(origin):
-			lines.append(no_line)
-			continue
-		var row := PackedFloat32Array()
-		row.resize(count)
-		for destination in range(count):
-			row[destination] = service.best(origin, destination).x
-		lines.append(row)
+	var lines: Array = TripChoices.line_table(region, service).minutes
 	var shares: PackedFloat32Array = Trips.new().CarShares(positions, ModeChoice.parking_fees_by_neighborhood(region), lines, region.travel_times)
 	return {"shares": shares, "spend": spend, "county": county, "city": city, "district": district}
 
