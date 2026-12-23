@@ -92,6 +92,8 @@ var max_distance := 30000.0
 
 var materials: Dictionary = {}
 var chunks: Dictionary = {} # neighborhood id -> {key, node}
+var building_counts: Dictionary = {} # neighborhood id -> Vector2i(complete, constructing)
+var building_count_stamps: Dictionary = {} # neighborhood id -> what they were counted for
 var pending: Array = [] # neighborhood ids waiting to be (re)built
 var pending_details: Array = [] # built neighborhoods still without yards and trees
 var detail_jobs: Dictionary = {} # neighborhood id -> {cursor, index}: yards and trees part built
@@ -533,7 +535,7 @@ func _refresh_content(force: bool) -> void:
 		_replace("roads_node", null if detailed else _build_main_roads(region))
 		timings["main_roads"] = Time.get_ticks_msec() - started
 	for neighborhood_id in region.cities[city_id]["neighborhood_ids"]:
-		var chunk_key: int = _neighborhood_key(region.neighborhoods[neighborhood_id])
+		var chunk_key: int = _neighborhood_key(region.neighborhoods[neighborhood_id], detailed)
 		var chunk: Dictionary = chunks.get(neighborhood_id, {})
 		if chunk.get("key", -1) != chunk_key and not pending.has(neighborhood_id):
 			pending.append(neighborhood_id)
@@ -551,18 +553,27 @@ func _replace(field: String, node: Node3D) -> void:
 		world.add_child(node)
 
 
-func _neighborhood_key(neighborhood) -> int:
+func _neighborhood_key(neighborhood, detailed: bool) -> int:
 	if neighborhood.street_layout == null or neighborhood.development_plan == null:
 		return 0
-	var complete := 0
-	var building := 0
-	for record in neighborhood.buildings:
-		if record.state == "Complete":
-			complete += 1
-		elif record.state == "Constructing":
-			building += 1
-	return hash([_detail_source_ready(), neighborhood.building_geometry_revision, neighborhood.development_plan.completed_phase,
-		neighborhood.street_layout.closed_edges.size(), neighborhood.buildings.size(), complete, building, neighborhood.street_layout.blocks.size()])
+	# Buildings change state only with building_geometry_revision
+	# (BuildingInventory), so they are counted again only then: this runs for
+	# every neighbourhood twice a second.
+	var stamp: int = hash([neighborhood.get_instance_id(), neighborhood.building_geometry_revision, neighborhood.buildings.size()])
+	var counted: Vector2i = building_counts.get(neighborhood.id, Vector2i.ZERO)
+	if not building_counts.has(neighborhood.id) or building_count_stamps.get(neighborhood.id, 0) != stamp:
+		var complete := 0
+		var building := 0
+		for record in neighborhood.buildings:
+			if record.state == "Complete":
+				complete += 1
+			elif record.state == "Constructing":
+				building += 1
+		counted = Vector2i(complete, building)
+		building_counts[neighborhood.id] = counted
+		building_count_stamps[neighborhood.id] = stamp
+	return hash([detailed, neighborhood.building_geometry_revision, neighborhood.development_plan.completed_phase,
+		neighborhood.street_layout.closed_edges.size(), neighborhood.buildings.size(), counted.x, counted.y, neighborhood.street_layout.blocks.size()])
 
 
 func _build_neighborhood(neighborhood_id: int) -> void:
@@ -642,7 +653,7 @@ func _build_neighborhood(neighborhood_id: int) -> void:
 			pending_details.append(neighborhood_id)
 	world.add_child(node)
 	built_buildings += count
-	chunks[neighborhood_id] = {"key": _neighborhood_key(neighborhood), "node": node, "buildings": count}
+	chunks[neighborhood_id] = {"key": _neighborhood_key(neighborhood, _detail_source_ready()), "node": node, "buildings": count}
 
 
 ## The 2D map's prepared street features for this world, if ready.
