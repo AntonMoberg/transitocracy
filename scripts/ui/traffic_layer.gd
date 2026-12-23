@@ -82,6 +82,14 @@ void fragment() {
 """
 const MAX_CARS := 2000
 const SHOW_WITHIN_M := 3000.0 # camera distance; cars are specks beyond
+## Cars drive only on streets the camera may see within this (m), and this
+## much beyond its edges (m): how many there are follows the view, not the
+## size of the town. Cars come into it from streets outside, where they
+## start out of sight at its edge, and leave it the same way.
+const WINDOW_M := 1500.0
+const WINDOW_MARGIN_M := 150.0
+## The camera moves this far (m) before the window follows it.
+const WINDOW_STEP_M := 40.0
 const SPACING_M := 7.0 # centre to centre in a standing queue
 const CAR_FRONT := 2.8 # from a car's middle to the line it waits at (TrafficLanes.CAR_FRONT_M)
 const START_M := 10.0 # trips start this far into a street, past its crosswalk
@@ -190,6 +198,11 @@ var car_plan := PackedInt32Array() # the way it will take at the end of its lane
 var car_ride := PackedInt32Array() # a bus or tram: its number in the fleet; -1 a car
 var parking = null # ParkedCars: places trips start and end in; null, none
 var view_camera: Camera3D # trips pull out and park only where it sees; null, everywhere
+## Streets inside the window (1) or not (0); empty: every street (no camera).
+var way_live := PackedByteArray()
+var way_box: Array[Rect2] = [] # each street's lanes' bounds (m)
+var window_key := Transform3D()
+var window_size := 0.0
 var car_route: Array = [] # cars sent to park: the ways still to take, the last beside their place
 var lane_cells: Dictionary = {} # cell -> ways whose kerbside lane passes (for finding a place's lane)
 var lane_cells_for = null # the lanes they were found for
@@ -304,6 +317,16 @@ func set_lanes(new_lanes) -> void:
 		if track.target == null:
 			staying[track.key] = track
 	lanes = new_lanes
+	way_live = PackedByteArray()
+	way_box.clear()
+	for tracks in lanes.way_tracks:
+		var box := Rect2()
+		var first := true
+		for track in tracks:
+			for point in track.points:
+				box = Rect2(point, Vector2.ZERO) if first else box.expand(point)
+				first = false
+		way_box.append(box)
 	_sweeps.clear()
 	let_in.clear()
 	active = []
@@ -381,6 +404,7 @@ func advance(delta: float) -> void:
 	if lanes == null or region == null:
 		return
 	var started: int = Time.get_ticks_usec()
+	_follow_camera()
 	# Faster streets read the simulation in fewer frames, so a reading still
 	# spans about as much of the streets' time.
 	_refresh(delta, started + int(REFRESH_BUDGET_USEC * clampf(pace / PACE, 1.0, 2.0)))
@@ -437,6 +461,7 @@ func _refresh(delta: float, deadline: int) -> void:
 	_spill_queues()
 	if not fresh:
 		fleet.set_off(0.0, true)
+	_drop_outside()
 	_correct_counts(not fresh and count == 0) # new lanes keep their cars
 	fresh = true
 
@@ -478,11 +503,93 @@ func _read_node(node: int) -> void:
 	node_flows[node] = flows
 	var rows: Array = lanes.turns(node, flow)
 	node_turns[node] = rows
+	if not way_live.is_empty():
+		# At the window's edge the cars coming from streets outside it start
+		# here; nothing starts onto streets outside it.
+		var leaving: Array = lanes.node_out[node]
+		var start_row: PackedFloat32Array = rows[-1].duplicate()
+		for row in range(lanes.node_in[node].size()):
+			if not _live(lanes.node_in[node][row]):
+				for column in range(leaving.size()):
+					start_row[column] += rows[row][column]
+		for column in range(leaving.size()):
+			if not _live(leaving[column]):
+				start_row[column] = 0.0
+		start_row[leaving.size()] = 0.0
+		rows[-1] = start_row
 	var starts := 0.0
 	for value in rows[-1]:
 		starts += value / 3600.0
 	starts_total += starts - node_starts[node]
 	node_starts[node] = starts
+
+
+func _live(way: int) -> bool:
+	return way_live.is_empty() or way_live[way] == 1
+
+
+## Moves the window with the camera: the streets it may see within WINDOW_M,
+## and WINDOW_MARGIN_M round them. Streets coming into it or leaving it have
+## their junctions read again.
+func _follow_camera() -> void:
+	if lanes == null or view_camera == null or not is_instance_valid(view_camera) or not view_camera.is_inside_tree():
+		if not way_live.is_empty():
+			way_live = PackedByteArray()
+			_reread_nodes()
+		return
+	var eye: Transform3D = view_camera.global_transform
+	if not way_live.is_empty() and eye.origin.distance_to(window_key.origin) < WINDOW_STEP_M and eye.basis.z.dot(window_key.basis.z) > 0.995 and is_equal_approx(view_camera.size, window_size):
+		return
+	window_key = eye
+	window_size = view_camera.size
+	# The ground the camera may see: where its corner rays meet the road,
+	# or WINDOW_M along them where they don't (above the horizon or far).
+	var screen: Rect2 = view_camera.get_viewport().get_visible_rect()
+	var ground := Rect2(Vector2(eye.origin.x, eye.origin.z), Vector2.ZERO)
+	for corner in [screen.position, Vector2(screen.end.x, screen.position.y), screen.end, Vector2(screen.position.x, screen.end.y), screen.get_center()]:
+		var from: Vector3 = view_camera.project_ray_origin(corner)
+		var along: Vector3 = view_camera.project_ray_normal(corner)
+		var at: Vector3
+		if along.y < -0.0001 and (ROAD_HEIGHT - from.y) / along.y < WINDOW_M:
+			at = from + along * ((ROAD_HEIGHT - from.y) / along.y)
+		else:
+			var flat := Vector2(along.x, along.z)
+			flat = flat.normalized() if flat.length() > 0.0001 else Vector2.ZERO
+			at = from + Vector3(flat.x, 0.0, flat.y) * WINDOW_M
+		ground = ground.expand(Vector2(at.x, at.z))
+	ground = ground.grow(WINDOW_MARGIN_M)
+	var was: PackedByteArray = way_live
+	way_live = PackedByteArray()
+	way_live.resize(way_box.size())
+	for way in range(way_box.size()):
+		way_live[way] = 1 if ground.intersects(way_box[way], true) else 0
+	if was.size() != way_live.size():
+		_reread_nodes()
+		return
+	for way in range(way_live.size()):
+		if was[way] != way_live[way]:
+			for node in [lanes.way_from[way], lanes.way_to[way]]:
+				if node < node_flows.size():
+					node_flows[node] = PackedFloat32Array()
+
+
+## Every junction is read again at the next reading.
+func _reread_nodes() -> void:
+	for node in range(node_flows.size()):
+		node_flows[node] = PackedFloat32Array()
+
+
+## Cars on streets outside the window go where nobody sees them.
+func _drop_outside() -> void:
+	if way_live.is_empty():
+		return
+	for track in active:
+		if _live(track.way) or _seen(track):
+			continue
+		for at in range(track.cars.size() - 1, -1, -1):
+			var id: int = track.cars[at]
+			if car_ride[id] < 0 and car_move[id] == 0 and car_spot[id] == null:
+				_remove_car(track, id)
 
 
 func _storage(way: int) -> float:
@@ -527,7 +634,7 @@ func _spill_queues() -> void:
 ## Cars on a way: those driving along it or waiting their turn at its end,
 ## and its queue.
 func expected(way: int) -> float:
-	if flow[way] <= 0.0 and queue[way] <= 0.0:
+	if flow[way] <= 0.0 and queue[way] <= 0.0 or not _live(way):
 		return 0.0
 	var seconds: float = lanes.way_length[way] / lanes.way_speed[way] + _wait(way)
 	return minf(_storage(way), flow[way] / 3600.0 * seconds + queue[way])

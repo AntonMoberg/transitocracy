@@ -76,6 +76,15 @@ static func settle_transit(region, flow) -> void:
 	TransitNetwork.settle_day(region, region.transit_riders)
 
 
+## The next day, from the live region: copies it first, on the worker, and
+## says so on `buffer` (a MultiscaleWeekBuffer) so the game holds its edits
+## until the copy is made, instead of copying on its own thread.
+static func advance_day_from_live(region, day_key: int, previous_flow, previous_state, buffer) -> Dictionary:
+	region = RegionSnapshot.copy_region(region)
+	buffer.mark_snapshot_ready()
+	return advance_day(region, day_key, previous_flow, previous_state)
+
+
 static func produce_seven_day_windows(region, flow, traffic_state, buffer) -> void:
 	# Publish each completed next-day snapshot while continuing to calculate
 	# a seven-day window. The queue stays bounded so edits can invalidate it.
