@@ -48,6 +48,7 @@ var threaded: bool = false
 ## summary and the new hour's link demand, part done.
 var finish_job: Dictionary = {}
 var build_job: Dictionary = {}
+var link_step = null # the C# step of the main roads (MultiScaleTraffic._link_step)
 var revenue_sink: Dictionary = {}
 
 

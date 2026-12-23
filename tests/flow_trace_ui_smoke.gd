@@ -27,7 +27,7 @@ func _run() -> void:
 	# Let the simulation route the morning so roads carry traffic.
 	main.playing = true
 	var deadline: int = Time.get_ticks_msec() + 120000
-	while (main.traffic_state.paths_by_mode.get(0, []).is_empty() or main.traffic_state.cached_links.is_empty()) and Time.get_ticks_msec() < deadline:
+	while (main.traffic_state.paths_by_mode.get(0) == null or main.traffic_state.cached_links.is_empty()) and Time.get_ticks_msec() < deadline:
 		await process_frame
 	main.playing = false
 	await _settle()

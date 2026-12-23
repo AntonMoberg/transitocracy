@@ -21,8 +21,8 @@ const MAX_PAIRS = 40
 static func road_users(region, state, link_index: int) -> Dictionary:
 	if region == null or state == null or link_index < 0:
 		return {}
-	var routes: Array = state.paths_by_mode.get(0, [])
-	if routes.is_empty():
+	var routes = state.paths_by_mode.get(0)
+	if routes == null:
 		return {}
 	var layers: Dictionary = MultiScaleTraffic.layers_for(region, state)
 	var gateways: PackedInt32Array = layers.gateways
@@ -39,7 +39,6 @@ static func road_users(region, state, link_index: int) -> Dictionary:
 	var pairs: Array = []
 	var total := 0.0
 	for origin in range(count):
-		var row: Array = routes[gateways[origin]]
 		for destination in range(count):
 			if origin == destination:
 				continue
@@ -48,11 +47,9 @@ static func road_users(region, state, link_index: int) -> Dictionary:
 				cars += matrix[origin][destination]
 			if cars < 0.05:
 				continue
-			for edge in row[gateways[destination]]:
-				if edge.x == link_index:
-					pairs.append([origin, destination, cars])
-					total += cars
-					break
+			if routes.Uses(gateways[origin], gateways[destination], link_index):
+				pairs.append([origin, destination, cars])
+				total += cars
 	pairs.sort_custom(func(a, b): return a[2] > b[2])
 	var result: Array = []
 	for pair in pairs.slice(0, MAX_PAIRS):

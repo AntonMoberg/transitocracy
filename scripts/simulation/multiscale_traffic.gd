@@ -1,5 +1,9 @@
 extends RefCounted
 
+const LinkStep = preload("res://scripts/cs/sim/LinkStep.cs")
+const Trips = preload("res://scripts/cs/sim/Trips.cs")
+const TripChoices = preload("res://scripts/simulation/trip_choices.gd")
+
 const JunctionTypes = preload("res://scripts/simulation/junction_types.gd")
 const JunctionDelays = preload("res://scripts/simulation/junction_delays.gd")
 const State = preload("res://scripts/simulation/multiscale_traffic_state.gd")
@@ -59,15 +63,7 @@ static func new_day(region, flow_profile, unix_seconds: int, previous_state = nu
 				for i in range(previous_state.free_pair_times.size(), region.neighborhoods.size()):
 					state.free_pair_times[i][i] = region.neighborhoods[i].access_minutes * 2.0
 				for mode in state.paths_by_mode:
-					var rows: Array = []
-					var old: Array = state.paths_by_mode[mode]
-					for i in range(region.neighborhoods.size()):
-						var row: Array = old[i].duplicate() if i < old.size() else []
-						while row.size() < region.neighborhoods.size():
-							var empty: Array[Vector2i] = []
-							row.append(empty)
-						rows.append(row)
-					state.paths_by_mode[mode] = rows
+					state.paths_by_mode[mode] = state.paths_by_mode[mode].Extended(region.neighborhoods.size())
 			else:
 				var routes: Dictionary = RoadGraph.route_pairs(region, state.free_link_costs, [], true)
 				state.free_pair_times = routes.times
@@ -90,6 +86,7 @@ static func new_day(region, flow_profile, unix_seconds: int, previous_state = nu
 ## Also when the player changes how a junction is controlled: waits follow at
 ## once, the routes people take from the next day.
 static func _prepare_junctions(region, state) -> void:
+	state.link_step = null
 	state.junction_capacity_hr = JunctionTypes.capacities(region)
 	state.junction_waits = JunctionDelays.survey(region)
 
@@ -225,6 +222,7 @@ static func fork_for_week(state):
 
 
 static func invalidate(state) -> void:
+	state.link_step = null
 	state.cached_hour = -1
 	state.build_job = {}
 	state.paths_by_mode.clear()
@@ -310,79 +308,88 @@ static func _finish_pending_hour(region, state) -> bool:
 
 static func _advance_links(region, flow_profile, state, hour: int, duration: int) -> void:
 	var fraction: float = float(duration) / 3600.0
-	var congestion_active: bool = false
+	var bin_index: int = clampi((state.unix_seconds % SECONDS_PER_DAY) / 900, 0, 95)
+	var step: Dictionary = _link_step(region, state, hour).Step(fraction, state.queues, state.cached_links, state.last_served, state.profile.quarter_hour_served[bin_index], state.profile.hourly_served[hour], state.profile.quarter_hour_link_times[bin_index])
+	var queued: PackedVector2Array = step["queues"]
+	state.queues = queued
+	state.last_arrivals = step["arrivals"]
+	state.last_served = step["served"]
+	state.last_speed_kmh = step["speed"]
+	state.served_cars += float(step["cars"])
+	state.profile.hourly_peak_ratio[hour] = maxf(state.profile.hourly_peak_ratio[hour], float(step["peak"]))
+	state.profile.quarter_hour_queues[bin_index] = queued.duplicate()
+	state.profile.quarter_hour_served[bin_index] = step["served_bin"]
+	state.profile.quarter_hour_link_times[bin_index] = step["time_bin"]
+	state.profile.hourly_served[hour] = step["served_hour"]
+	state.profile.end_queues = queued.duplicate()
+	state.has_live_sample = true
+	state.departed_trips += float(flow_profile.hourly_trips[hour]) * fraction
+	var revenue: Dictionary = step["revenue"]
+	for area_id in revenue:
+		_earn(region, state, int(area_id), 0.0, float(revenue[area_id]))
+	for area_id in state.cached_revenue:
+		var cached: Dictionary = state.cached_revenue[area_id]
+		_earn(region, state, int(area_id), float(cached.get("sales", 0.0)) * fraction, float(cached.get("fee", 0.0)) * fraction)
+
+
+## The C# link step (LinkStep) set up for `hour`: the links' capacities,
+## junctions and lengths, their tolls, and the congestion fees for entering a
+## city where they apply this hour. Made again for a new hour, or when the
+## junctions change (_prepare_junctions drops it).
+static func _link_step(region, state, hour: int):
+	if state.link_step != null and state.link_step.Hour == hour:
+		return state.link_step
+	var count: int = region.road_links.size()
+	var length := PackedFloat32Array()
+	var toll_forward := PackedFloat32Array()
+	var toll_reverse := PackedFloat32Array()
+	var toll_area := PackedInt32Array()
+	var fee_forward := PackedFloat32Array()
+	var fee_reverse := PackedFloat32Array()
+	var fee_area_forward := PackedInt32Array()
+	var fee_area_reverse := PackedInt32Array()
+	var congestion_active := false
 	for city_jurisdiction_id in region.city_jurisdiction_ids:
 		var city_area = region.jurisdictions[city_jurisdiction_id]
 		if city_area.congestion_fee != 0.0 and city_area.is_congestion_hour(hour):
 			congestion_active = true
 			break
-	var bin_index: int = clampi((state.unix_seconds % SECONDS_PER_DAY) / 900, 0, 95)
-	var queued: PackedVector2Array = state.queues.duplicate()
-	var served_bin: PackedVector2Array = state.profile.quarter_hour_served[bin_index].duplicate()
-	var served_hour: PackedVector2Array = state.profile.hourly_served[hour].duplicate()
-	var time_bin: PackedVector2Array = state.profile.quarter_hour_link_times[bin_index].duplicate()
-	# Signs and lights cost what they do in the last step's traffic.
-	var free: PackedVector2Array = JunctionDelays.now(state.junction_waits, state.last_served)
-	for index in range(free.size()):
-		free[index] += state.driving_costs[index]
-	var provisional := PackedVector2Array()
-	provisional.resize(region.road_links.size())
-	var node_load := PackedFloat32Array()
-	node_load.resize(region.road_nodes.size())
-	for index in range(region.road_links.size()):
-		var capacity: float = state.link_capacity_hr[index]
-		var available: Vector2 = queued[index] + state.cached_links[index] * fraction
-		var limit: float = capacity * fraction
-		var candidate := Vector2(minf(available.x, limit), minf(available.y, limit))
-		provisional[index] = candidate
-		node_load[state.link_to_nodes[index]] += candidate.x
-		node_load[state.link_from_nodes[index]] += candidate.y
-	var node_scale := PackedFloat32Array()
-	node_scale.resize(region.road_nodes.size())
-	for node_index in range(node_scale.size()):
-		node_scale[node_index] = minf(1.0, state.junction_capacity_hr[node_index] * fraction / maxf(0.000001, node_load[node_index]))
-	for index in range(region.road_links.size()):
-		var link = region.road_links[index]
-		var capacity: float = state.link_capacity_hr[index]
-		var arrivals: Vector2 = state.cached_links[index] * fraction
-		var candidate: Vector2 = provisional[index]
-		var served := Vector2(candidate.x * node_scale[state.link_to_nodes[index]], candidate.y * node_scale[state.link_from_nodes[index]])
-		var remaining: Vector2 = queued[index] + arrivals - served
-		queued[index] = remaining
-		served_bin[index] += served
-		served_hour[index] += served
-		state.last_arrivals[index] = arrivals / maxf(0.000001, fraction)
-		state.last_served[index] = served / maxf(0.000001, fraction)
-		var minutes := Vector2(free[index].x + 60.0 * remaining.x / maxf(1.0, capacity), free[index].y + 60.0 * remaining.y / maxf(1.0, capacity))
-		time_bin[index] = minutes
-		state.last_speed_kmh[index] = Vector2(link.length_km * 60.0 / maxf(0.01, minutes.x), link.length_km * 60.0 / maxf(0.01, minutes.y))
-		state.profile.hourly_peak_ratio[hour] = maxf(state.profile.hourly_peak_ratio[hour], maxf(arrivals.x, arrivals.y) / maxf(1.0, capacity * fraction))
-		if link.toll_forward != 0.0 or link.toll_reverse != 0.0:
-			_earn(region, state, link.owner_jurisdiction_id, 0.0, served.x * link.toll_forward + served.y * link.toll_reverse)
+	for link in region.road_links:
+		length.append(link.length_km)
+		toll_forward.append(link.toll_forward)
+		toll_reverse.append(link.toll_reverse)
+		toll_area.append(link.owner_jurisdiction_id)
+		var forward_fee := 0.0
+		var reverse_fee := 0.0
+		var forward_area := -1
+		var reverse_area := -1
 		if congestion_active:
 			var first_city: int = _node_city(region, link.from_node_id)
 			var second_city: int = _node_city(region, link.to_node_id)
 			if first_city != second_city:
-				var forward_id: int = region.city_jurisdiction_ids[second_city]
-				var reverse_id: int = region.city_jurisdiction_ids[first_city]
-				var forward_city = region.jurisdictions[forward_id]
-				var reverse_city = region.jurisdictions[reverse_id]
+				var forward_city = region.jurisdictions[region.city_jurisdiction_ids[second_city]]
+				var reverse_city = region.jurisdictions[region.city_jurisdiction_ids[first_city]]
 				if forward_city.is_congestion_hour(hour):
-					_earn(region, state, forward_id, 0.0, served.x * forward_city.congestion_fee)
+					forward_fee = forward_city.congestion_fee
+					forward_area = region.city_jurisdiction_ids[second_city]
 				if reverse_city.is_congestion_hour(hour):
-					_earn(region, state, reverse_id, 0.0, served.y * reverse_city.congestion_fee)
-		state.served_cars += served.x + served.y
-	state.queues = queued
-	state.profile.quarter_hour_queues[bin_index] = queued.duplicate()
-	state.profile.quarter_hour_served[bin_index] = served_bin
-	state.profile.quarter_hour_link_times[bin_index] = time_bin
-	state.profile.hourly_served[hour] = served_hour
-	state.profile.end_queues = queued.duplicate()
-	state.has_live_sample = true
-	state.departed_trips += float(flow_profile.hourly_trips[hour]) * fraction
-	for area_id in state.cached_revenue:
-		var revenue: Dictionary = state.cached_revenue[area_id]
-		_earn(region, state, int(area_id), float(revenue.get("sales", 0.0)) * fraction, float(revenue.get("fee", 0.0)) * fraction)
+					reverse_fee = reverse_city.congestion_fee
+					reverse_area = region.city_jurisdiction_ids[first_city]
+		fee_forward.append(forward_fee)
+		fee_reverse.append(reverse_fee)
+		fee_area_forward.append(forward_area)
+		fee_area_reverse.append(reverse_area)
+	var surveyed: Dictionary = state.junction_waits
+	var step = LinkStep.new()
+	step.Setup({
+		"hour": hour, "capacity": state.link_capacity_hr, "to": state.link_to_nodes, "from": state.link_from_nodes,
+		"junction_capacity": state.junction_capacity_hr, "length": length, "driving": state.driving_costs,
+		"usual": surveyed.usual, "rivals": surveyed.rivals, "places": surveyed.places, "fixed": surveyed.fixed,
+		"toll_forward": toll_forward, "toll_reverse": toll_reverse, "toll_area": toll_area,
+		"fee_forward": fee_forward, "fee_reverse": fee_reverse, "fee_area_forward": fee_area_forward, "fee_area_reverse": fee_area_reverse,
+	})
+	state.link_step = step
+	return step
 
 
 ## Revenue to an area: credited at once, or kept for the game when stepped on
@@ -422,27 +429,23 @@ static func _step_finish(region, state, hour: int, deadline: int) -> bool:
 	var layers: Dictionary = job.layers
 	var group_count: int = layers.gateways.size()
 	var representatives: PackedInt32Array = layers.gateways
-	var paths: Array = state.paths_by_mode.get(0, [])
+	var routes = state.paths_by_mode.get(0)
 	var time_sum: PackedVector2Array = job.time_sum
 	var factors: Array = job.factors
-	while factors.size() < group_count:
-		var source_group: int = factors.size()
-		var factor_row := PackedFloat32Array()
-		factor_row.resize(group_count)
-		for target_group in range(group_count):
-			if source_group == target_group and job.internal_length[source_group] > 0.0:
-				factor_row[target_group] = clampf(job.internal_ratio[source_group] / job.internal_length[source_group], 1.0, 4.0)
-				continue
-			var source_id: int = representatives[source_group]
-			var target_id: int = representatives[target_group]
-			var free_minutes: float = state.free_pair_times[source_id][target_id]
-			# The free time plus what queues and busy junctions add on the way.
-			var actual_minutes: float = free_minutes
-			if not paths.is_empty():
-				for edge in paths[source_id][target_id]:
-					actual_minutes += time_sum[edge.x][edge.y] - state.free_link_costs[edge.x][edge.y]
-			factor_row[target_group] = clampf(actual_minutes / maxf(0.01, free_minutes), 1.0, 4.0)
-		factors.append(factor_row)
+	if factors.size() < group_count:
+		# What queues and busy junctions add on the way between groups.
+		var added: PackedFloat32Array = routes.Added(representatives, time_sum, state.free_link_costs) if routes != null else PackedFloat32Array()
+		for source_group in range(group_count):
+			var factor_row := PackedFloat32Array()
+			factor_row.resize(group_count)
+			for target_group in range(group_count):
+				if source_group == target_group and job.internal_length[source_group] > 0.0:
+					factor_row[target_group] = clampf(job.internal_ratio[source_group] / job.internal_length[source_group], 1.0, 4.0)
+					continue
+				var free_minutes: float = state.free_pair_times[representatives[source_group]][representatives[target_group]]
+				var actual_minutes: float = free_minutes + (added[source_group * group_count + target_group] if not added.is_empty() else 0.0)
+				factor_row[target_group] = clampf(actual_minutes / maxf(0.01, free_minutes), 1.0, 4.0)
+			factors.append(factor_row)
 		if Time.get_ticks_usec() > deadline:
 			return false
 	var pair_times: Array = job.pair_times
@@ -502,10 +505,32 @@ static func _precompute_demand(region, flow_profile, state) -> void:
 ## all 24 are built and swapped in together. The job holds the region and
 ## flow it was begun for; begin again if either is replaced.
 static func begin_demand_refresh(region, flow_profile) -> Dictionary:
-	TransitNetwork.service(region) # build once before the parallel hours read it
 	var results: Array = []
 	results.resize(24)
-	return {"region": region, "flow": flow_profile, "results": results, "next": 0}
+	return {"region": region, "flow": flow_profile, "results": results, "next": 0, "day": _day_demand_inputs(region)}
+
+
+## What every hour's demand shares: the car share of each pair's trips (the
+## same all day: by distance, parking, transit and the drive), each
+## neighbourhood's shopping spend, and the areas its visitors pay.
+static func _day_demand_inputs(region) -> Dictionary:
+	var service = TransitNetwork.service(region)
+	var count: int = region.neighborhoods.size()
+	var positions := PackedVector2Array()
+	var spend := PackedFloat32Array()
+	var county := PackedInt32Array()
+	var city := PackedInt32Array()
+	var district := PackedInt32Array()
+	for origin in range(count):
+		var neighborhood = region.neighborhoods[origin]
+		positions.append(neighborhood.position_km)
+		spend.append(FiscalCalculator.shopping_spend(region, origin))
+		county.append(region.jurisdiction_for_neighborhood(origin, "County").id)
+		city.append(region.city_jurisdiction_ids[neighborhood.city_id])
+		district.append(neighborhood.jurisdiction_id)
+	var lines: Array = TripChoices.line_table(region, service).minutes
+	var shares: PackedFloat32Array = Trips.new().CarShares(positions, ModeChoice.parking_fees_by_neighborhood(region), lines, region.travel_times)
+	return {"shares": shares, "spend": spend, "county": county, "city": city, "district": district}
 
 
 ## Hours built in one step: one each for the worker threads used.
@@ -523,20 +548,8 @@ static func step_demand_refresh(job: Dictionary, state, hours: int) -> bool:
 	var results: Array = job.results
 	var first: int = int(job.next)
 	var count: int = mini(24, first + maxi(1, hours)) - first
-	# Looked up here, not by each hour: on a stale cache (road use or junctions
-	# changed since the last step) service() builds anew and stores it on the
-	# region, which threads doing at once corrupt.
-	var service = TransitNetwork.service(region)
-	if count > 1 and region.neighborhoods.size() >= 32 and OS.get_processor_count() > 1:
-		var workers: int = mini(6, maxi(1, OS.get_processor_count() - 1))
-		var task_id: int = WorkerThreadPool.add_group_task(
-			func(index: int) -> void:
-				results[first + index] = _build_hour_demand(region, flow_profile, first + index, service),
-			count, workers, false, "Daily trip aggregation")
-		WorkerThreadPool.wait_for_group_task_completion(task_id)
-	else:
-		for index in range(count):
-			results[first + index] = _build_hour_demand(region, flow_profile, first + index, service)
+	for index in range(count):
+		results[first + index] = _build_hour_demand(flow_profile, first + index, job.day)
 	job.next = first + count
 	if int(job.next) < 24:
 		return false
@@ -554,44 +567,19 @@ static func step_demand_refresh(job: Dictionary, state, hours: int) -> bool:
 ## One hour's car demand and fiscal base; reads only (`service`: the transit
 ## service, TransitNetwork.service, looked up by the caller), so hours can be
 ## built on threads at once.
-static func _build_hour_demand(region, flow_profile, hour: int, service) -> Dictionary:
-	var neighborhood_count: int = region.neighborhoods.size()
+static func _build_hour_demand(flow_profile, hour: int, day: Dictionary) -> Dictionary:
+	var result: Dictionary = Trips.new().HourDemand(day.shares, flow_profile.hourly_work_od[hour], flow_profile.hourly_shopping_od[hour], flow_profile.hourly_social_od[hour], flow_profile.hourly_work_outbound_od[hour], flow_profile.hourly_shopping_outbound_od[hour], flow_profile.hourly_social_outbound_od[hour], day.spend, ModeChoice.WITH_VANS, Vector3(ModeChoice.PER_CAR_WORK, ModeChoice.PER_CAR_SHOPPING, ModeChoice.PER_CAR_SOCIAL))
 	var detailed: Array[PackedFloat32Array] = []
-	for _index in range(neighborhood_count):
-		var row := PackedFloat32Array()
-		row.resize(neighborhood_count)
-		detailed.append(row)
+	detailed.assign(result["detailed"])
 	var fiscal: Dictionary = {"shopping": {}, "city_parking": {}, "neighborhood_parking": {}}
-	var parking_fees: PackedFloat32Array = ModeChoice.parking_fees_by_neighborhood(region)
-	for origin in range(neighborhood_count):
-		var home = region.neighborhoods[origin]
-		for destination in range(neighborhood_count):
-			if origin == destination:
-				var local_shop: float = flow_profile.hourly_shopping_outbound_od[hour][origin][destination]
-				if local_shop > 0.0:
-					var local_county_id: int = region.jurisdiction_for_neighborhood(destination, "County").id
-					fiscal["shopping"][local_county_id] = float(fiscal["shopping"].get(local_county_id, 0.0)) + local_shop * FiscalCalculator.shopping_spend(region, origin)
-				continue
-			var work: float = flow_profile.hourly_work_od[hour][origin][destination]
-			var shop: float = flow_profile.hourly_shopping_od[hour][origin][destination]
-			var social: float = flow_profile.hourly_social_od[hour][origin][destination]
-			if work + shop + social < 0.00001:
-				continue
-			var destination_neighborhood = region.neighborhoods[destination]
-			var distance: float = home.position_km.distance_to(destination_neighborhood.position_km)
-			var share: float = ModeChoice.car_share(distance, parking_fees[destination], service.best(origin, destination).x, ModeChoice.car_minutes(region, origin, destination))
-			var cars: float = share * ModeChoice.WITH_VANS * (work / ModeChoice.PER_CAR_WORK + shop / ModeChoice.PER_CAR_SHOPPING + social / ModeChoice.PER_CAR_SOCIAL)
-			var detailed_row: PackedFloat32Array = detailed[origin]
-			detailed_row[destination] = cars
-			detailed[origin] = detailed_row
-			var outbound_shop: float = flow_profile.hourly_shopping_outbound_od[hour][origin][destination]
-			var county_id: int = region.jurisdiction_for_neighborhood(destination, "County").id
-			fiscal["shopping"][county_id] = float(fiscal["shopping"].get(county_id, 0.0)) + outbound_shop * FiscalCalculator.shopping_spend(region, origin)
-			var outbound: float = share * (flow_profile.hourly_work_outbound_od[hour][origin][destination] / ModeChoice.PER_CAR_WORK + outbound_shop / ModeChoice.PER_CAR_SHOPPING + flow_profile.hourly_social_outbound_od[hour][origin][destination] / ModeChoice.PER_CAR_SOCIAL)
-			var city_id: int = region.city_jurisdiction_ids[destination_neighborhood.city_id]
-			var neighborhood_id: int = destination_neighborhood.jurisdiction_id
-			fiscal["city_parking"][city_id] = float(fiscal["city_parking"].get(city_id, 0.0)) + outbound
-			fiscal["neighborhood_parking"][neighborhood_id] = float(fiscal["neighborhood_parking"].get(neighborhood_id, 0.0)) + outbound
+	var spent: PackedFloat32Array = result["spent"]
+	var parked: PackedFloat32Array = result["parked"]
+	for destination in range(spent.size()):
+		if spent[destination] != 0.0:
+			fiscal["shopping"][day.county[destination]] = float(fiscal["shopping"].get(day.county[destination], 0.0)) + spent[destination]
+		if parked[destination] != 0.0:
+			fiscal["city_parking"][day.city[destination]] = float(fiscal["city_parking"].get(day.city[destination], 0.0)) + parked[destination]
+			fiscal["neighborhood_parking"][day.district[destination]] = float(fiscal["neighborhood_parking"].get(day.district[destination], 0.0)) + parked[destination]
 	return {"detailed": detailed, "fiscal": fiscal}
 
 
@@ -608,29 +596,13 @@ static func _step_build(region, flow_profile, state, mode: int, hour: int, deadl
 		job = _begin_build(region, state, mode, hour)
 		state.build_job = job
 	var grouped: Array = job.grouped
-	var group_count: int = grouped.size()
-	var representatives: PackedInt32Array = job.layers.gateways
-	var routes: Array = job.routes
-	var volume: PackedVector2Array = job.volume
-	while int(job.row) < group_count:
-		var origin_group: int = job.row
-		var origin_routes: Array = routes[representatives[origin_group]]
-		var row: Array = grouped[origin_group]
-		for destination_group in range(group_count):
-			var cars: float = row[destination_group]
-			if origin_group == destination_group or cars < 0.00001:
-				continue
-			for edge in origin_routes[representatives[destination_group]]:
-				var value: Vector2 = volume[edge.x]
-				if edge.y == 0:
-					value.x += cars
-				else:
-					value.y += cars
-				volume[edge.x] = value
-		job.row = origin_group + 1
+	if int(job.row) == 0:
+		# Every group pair's cars along its route (in C#: one piece).
+		job.volume = job.routes.Load(job.layers.gateways, grouped, job.volume, 0, grouped.size())
+		job.row = 1
 		if Time.get_ticks_usec() > deadline:
-			job.volume = volume
 			return false
+	var volume: PackedVector2Array = job.volume
 	_add_internal_group_load(region, job.layers, grouped, volume)
 	state.cached_revenue = job.revenue
 	state.cached_links = volume
@@ -655,8 +627,8 @@ static func _begin_build(region, state, mode: int, hour: int) -> Dictionary:
 		_credit(fiscal, area_id, "fee", float(fiscal_base["neighborhood_parking"][area_id]) * region.jurisdictions[area_id].parking_fee)
 	var volume := PackedVector2Array()
 	volume.resize(region.road_links.size())
-	var routes: Array = state.paths_by_mode.get(0, [])
-	if routes.is_empty():
+	var routes = state.paths_by_mode.get(0)
+	if routes == null:
 		var costs: PackedVector2Array = RoadGraph.free_flow_costs(region)
 		for index in range(costs.size()):
 			var link = region.road_links[index]

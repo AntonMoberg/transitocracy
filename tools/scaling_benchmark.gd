@@ -281,6 +281,9 @@ func _frames(path: String) -> Dictionary:
 			await process_frame
 			var now := Time.get_ticks_usec()
 			times.append((now - last) / 1000.0)
+			if (now - last) > 30000:
+				# A slow frame: what the game's own frame work took in it.
+				print("SLOW %.1f ms at %.2f h: process %.1f (handoff %.1f, sync %.1f), sim wait %.1f, publish %.1f, cars %.1f" % [(now - last) / 1000.0, fposmod(main.traffic_state.unix_seconds / 3600.0, 24.0), main.last_process_us / 1000.0, main.last_handoff_us / 1000.0, main.last_sync_us / 1000.0, main.last_sim_wait_us / 1000.0, main.last_publish_us / 1000.0, view.cars_node.last_step_usec / 1000.0])
 			cars.append(view.cars_node.last_step_usec / 1000.0)
 			counted = maxi(counted, view.cars_node.count)
 			sim.append(main.last_sim_wait_us / 1000.0)

@@ -1,6 +1,7 @@
 extends RefCounted
 
 const FiscalCalculator = preload("res://scripts/simulation/fiscal_calculator.gd")
+const Trips = preload("res://scripts/cs/sim/Trips.cs")
 
 const FlowProfile = preload("res://scripts/simulation/flow_profile.gd")
 const CalendarClock = preload("res://scripts/simulation/calendar_clock.gd")
@@ -88,42 +89,10 @@ static func build(region):
 			row_targets[id] = worker_supply[id] * commuters / maxf(1.0, workers)
 			column_targets[id] = job_demand[id] * commuters / maxf(1.0, jobs)
 
-	# Balance workplace destinations against jobs while preferring shorter trips.
-	for origin_id in range(count):
-		var row := PackedFloat32Array()
-		row.resize(count)
-		for destination_id in range(count):
-			var minutes: float = region.travel_times[origin_id][destination_id]
-			row[destination_id] = maxf(exp(-minutes / TRAVEL_TIME_DECAY_MINUTES), 0.000001) if minutes < 1000000.0 else 0.0
-		profile.daily_work_od.append(row)
-	if profile.daily_commuters > 0.0:
-		for pass_index in range(BALANCING_PASSES):
-			for origin_id in range(count):
-				var row_sum := 0.0
-				for destination_id in range(count):
-					row_sum += profile.daily_work_od[origin_id][destination_id]
-				var row_scale: float = row_targets[origin_id] / maxf(row_sum, 0.000001)
-				for destination_id in range(count):
-					profile.daily_work_od[origin_id][destination_id] *= row_scale
-			for destination_id in range(count):
-				var column_sum := 0.0
-				for origin_id in range(count):
-					column_sum += profile.daily_work_od[origin_id][destination_id]
-				var column_scale: float = column_targets[destination_id] / maxf(column_sum, 0.000001)
-				for origin_id in range(count):
-					profile.daily_work_od[origin_id][destination_id] *= column_scale
-			if pass_index % 10 == 9:
-				var largest_error := 0.0
-				for origin_id in range(count):
-					var actual := 0.0
-					for commuters in profile.daily_work_od[origin_id]:
-						actual += commuters
-					largest_error = maxf(largest_error, absf(actual - row_targets[origin_id]) / maxf(1.0, row_targets[origin_id]))
-				if largest_error < 0.005:
-					break
-	else:
-		for row in profile.daily_work_od:
-			row.fill(0.0)
+	# Balance workplace destinations against jobs while preferring shorter trips
+	# (in C#: Trips.Commutes).
+	var balanced: Array = Trips.new().Commutes(region.travel_times, row_targets if profile.daily_commuters > 0.0 else PackedFloat32Array(), column_targets, TRAVEL_TIME_DECAY_MINUTES, BALANCING_PASSES, 1000000.0)
+	profile.daily_work_od.assign(balanced)
 
 	profile.weekday_shopping_od = _build_shopping_od(region, WEEKDAY_SHOPPING_VISITS_PER_PERSON)
 	profile.weekend_shopping_od = _build_shopping_od(region, WEEKEND_SHOPPING_VISITS_PER_PERSON)
@@ -207,51 +176,43 @@ static func copy_for_day(base_profile, region_seed: int, unix_seconds: int, week
 static func _build_shopping_od(region, visits_per_person: float) -> Array[PackedFloat32Array]:
 	var count: int = region.neighborhoods.size()
 	var attractiveness := PackedFloat32Array()
-	attractiveness.resize(count)
-	for destination_id in range(count):
-		attractiveness[destination_id] = region.neighborhoods[destination_id].shopping_attraction
-
+	var spend := PackedFloat32Array()
+	var visits := PackedFloat32Array()
+	var tax := PackedFloat32Array()
+	var fees := PackedFloat32Array()
+	for id in range(count):
+		attractiveness.append(region.neighborhoods[id].shopping_attraction)
+		spend.append(FiscalCalculator.shopping_spend(region, id) * FiscalCalculator.VISITS_PER_BASKET)
+		visits.append(region.neighborhoods[id].population * visits_per_person)
+		var county = region.jurisdiction_for_neighborhood(id, "County")
+		tax.append(county.sales_tax_rate if county != null else 0.0)
+		fees.append(_parking_fee(region, id))
 	var daily_od: Array[PackedFloat32Array] = []
-	for origin_id in range(count):
-		var row := PackedFloat32Array()
-		row.resize(count)
-		var row_weight := 0.0
-		for destination_id in range(count):
-			var county = region.jurisdiction_for_neighborhood(destination_id, "County")
-			var city = region.jurisdiction_for_neighborhood(destination_id, "City")
-			var district = region.jurisdiction_for_neighborhood(destination_id, "Neighborhood")
-			var extra_cost: float = FiscalCalculator.shopping_spend(region, origin_id) * FiscalCalculator.VISITS_PER_BASKET * (county.sales_tax_rate if county != null else 0.0) + (city.parking_fee if city != null else 0.0) + (district.parking_fee if district != null else 0.0)
-			row[destination_id] = attractiveness[destination_id] * exp(-(region.travel_times[origin_id][destination_id] + extra_cost / 0.40) / TRAVEL_TIME_DECAY_MINUTES)
-			row_weight += row[destination_id]
-		if row_weight > 0.0:
-			var visits: float = region.neighborhoods[origin_id].population * visits_per_person
-			for destination_id in range(count):
-				row[destination_id] *= visits / row_weight
-		daily_od.append(row)
+	daily_od.assign(Trips.new().Gravity(region.travel_times, attractiveness, spend, tax, fees, visits, 1.0, TRAVEL_TIME_DECAY_MINUTES))
 	return daily_od
 
 
 static func _build_social_od(region, visits_per_person: float) -> Array[PackedFloat32Array]:
 	var count: int = region.neighborhoods.size()
+	var population := PackedFloat32Array()
+	var visits := PackedFloat32Array()
+	var fees := PackedFloat32Array()
+	var none := PackedFloat32Array()
+	none.resize(count)
+	for id in range(count):
+		population.append(region.neighborhoods[id].population)
+		visits.append(region.neighborhoods[id].population * visits_per_person)
+		fees.append(_parking_fee(region, id))
 	var daily_od: Array[PackedFloat32Array] = []
-	for origin_id in range(count):
-		var row := PackedFloat32Array()
-		row.resize(count)
-		var row_weight := 0.0
-		for destination_id in range(count):
-			var destination_population: float = region.neighborhoods[destination_id].population
-			var local_weight := LOCAL_SOCIAL_DESTINATION_WEIGHT if origin_id == destination_id else 1.0
-			var city = region.jurisdiction_for_neighborhood(destination_id, "City")
-			var district = region.jurisdiction_for_neighborhood(destination_id, "Neighborhood")
-			var extra_cost: float = (city.parking_fee if city != null else 0.0) + (district.parking_fee if district != null else 0.0)
-			row[destination_id] = destination_population * exp(-(region.travel_times[origin_id][destination_id] + extra_cost / 0.40) / TRAVEL_TIME_DECAY_MINUTES) * local_weight
-			row_weight += row[destination_id]
-		if row_weight > 0.0:
-			var visits: float = region.neighborhoods[origin_id].population * visits_per_person
-			for destination_id in range(count):
-				row[destination_id] *= visits / row_weight
-		daily_od.append(row)
+	daily_od.assign(Trips.new().Gravity(region.travel_times, population, none, none, fees, visits, LOCAL_SOCIAL_DESTINATION_WEIGHT, TRAVEL_TIME_DECAY_MINUTES))
 	return daily_od
+
+
+## The parking fees a visit to a neighbourhood pays: its city's and its own.
+static func _parking_fee(region, id: int) -> float:
+	var city = region.jurisdiction_for_neighborhood(id, "City")
+	var district = region.jurisdiction_for_neighborhood(id, "Neighborhood")
+	return (city.parking_fee if city != null else 0.0) + (district.parking_fee if district != null else 0.0)
 
 
 static func _social_departure_hours(day_key: int, region_seed: int, weekend: bool) -> PackedFloat32Array:
@@ -331,7 +292,6 @@ static func _fill_hourly_matrices(profile, shopping_od: Array[PackedFloat32Array
 	profile.hourly_work_trips.resize(24)
 	profile.hourly_shopping_trips.resize(24)
 	profile.hourly_social_trips.resize(24)
-	var count: int = profile.daily_work_od.size()
 	var peak_all := 1.0
 	var peak_work := 1.0
 	var peak_shopping := 1.0
@@ -348,31 +308,33 @@ static func _fill_hourly_matrices(profile, shopping_od: Array[PackedFloat32Array
 		"previous_social_departures": previous_social_departures,
 		"work_scale": work_scale,
 	}
-	var hourly_results: Array = []
-	hourly_results.resize(24)
-	# Each worker reads the same daily matrices and writes only its own hour slot.
-	if parallel_hours and count >= 32 and OS.get_processor_count() > 1:
-		var workers := mini(16, OS.get_processor_count())
-		var task_id := WorkerThreadPool.add_group_task(
-			func(hour: int) -> void:
-				hourly_results[hour] = _build_hour(profile.daily_work_od, hour, count, inputs),
-			24, workers, false, "Hourly trip demand")
-		WorkerThreadPool.wait_for_group_task_completion(task_id)
-	else:
-		for hour in range(24):
-			hourly_results[hour] = _build_hour(profile.daily_work_od, hour, count, inputs)
+	# In C#, every hour at once (Trips.DayTables).
+	var back_today := PackedFloat32Array()
+	var back_yesterday := PackedFloat32Array()
+	for hour in range(24):
+		var today := 0.0
+		var yesterday := 0.0
+		for stay_index in range(SOCIAL_STAY_HOURS.size()):
+			var departure_hour: int = hour - SOCIAL_STAY_HOURS[stay_index]
+			if departure_hour >= 0:
+				today += social_departures[departure_hour] * SOCIAL_STAY_SHARES[stay_index]
+			else:
+				yesterday += previous_social_departures[24 + departure_hour] * SOCIAL_STAY_SHARES[stay_index]
+		back_today.append(today)
+		back_yesterday.append(yesterday)
+	var hourly_results: Array = Trips.new().DayTables(profile.daily_work_od, shopping_od, social_od, previous_social_od, work_outbound, work_return, shopping_outbound, shopping_return, social_departures, back_today, back_yesterday, work_scale)
 	for hour in range(24):
 		var result: Dictionary = hourly_results[hour]
-		profile.hourly_work_od.append(result["work_matrix"])
-		profile.hourly_shopping_od.append(result["shopping_matrix"])
-		profile.hourly_social_od.append(result["social_matrix"])
-		profile.hourly_work_outbound_od.append(result["work_out_matrix"])
-		profile.hourly_work_return_od.append(result["work_return_matrix"])
-		profile.hourly_shopping_outbound_od.append(result["shopping_out_matrix"])
-		profile.hourly_shopping_return_od.append(result["shopping_return_matrix"])
-		profile.hourly_social_outbound_od.append(result["social_out_matrix"])
-		profile.hourly_social_return_od.append(result["social_return_matrix"])
-		profile.hourly_od.append(result["all_matrix"])
+		profile.hourly_work_od.append(_typed(result["work_matrix"]))
+		profile.hourly_shopping_od.append(_typed(result["shopping_matrix"]))
+		profile.hourly_social_od.append(_typed(result["social_matrix"]))
+		profile.hourly_work_outbound_od.append(_typed(result["work_out_matrix"]))
+		profile.hourly_work_return_od.append(_typed(result["work_return_matrix"]))
+		profile.hourly_shopping_outbound_od.append(_typed(result["shopping_out_matrix"]))
+		profile.hourly_shopping_return_od.append(_typed(result["shopping_return_matrix"]))
+		profile.hourly_social_outbound_od.append(_typed(result["social_out_matrix"]))
+		profile.hourly_social_return_od.append(_typed(result["social_return_matrix"]))
+		profile.hourly_od.append(_typed(result["all_matrix"]))
 		profile.hourly_work_trips[hour] = result["work_total"]
 		profile.hourly_shopping_trips[hour] = result["shopping_total"]
 		profile.hourly_social_trips[hour] = result["social_total"]
@@ -384,94 +346,7 @@ static func _fill_hourly_matrices(profile, shopping_od: Array[PackedFloat32Array
 	profile.peak_net_trips_by_purpose = {FlowProfile.ALL: peak_all, FlowProfile.WORK: peak_work, FlowProfile.COMMERCIAL: peak_shopping, FlowProfile.SOCIAL: peak_social}
 
 
-static func _build_hour(daily_work_od: Array[PackedFloat32Array], hour: int, count: int, inputs: Dictionary) -> Dictionary:
-	var shopping_od: Array[PackedFloat32Array] = inputs["shopping_od"]
-	var social_od: Array[PackedFloat32Array] = inputs["social_od"]
-	var previous_social_od: Array[PackedFloat32Array] = inputs["previous_social_od"]
-	var work_outbound: PackedFloat32Array = inputs["work_outbound"]
-	var work_return: PackedFloat32Array = inputs["work_return"]
-	var shopping_outbound: PackedFloat32Array = inputs["shopping_outbound"]
-	var shopping_return: PackedFloat32Array = inputs["shopping_return"]
-	var social_departures: PackedFloat32Array = inputs["social_departures"]
-	var previous_social_departures: PackedFloat32Array = inputs["previous_social_departures"]
-	var work_scale: float = inputs["work_scale"]
-	var all_matrix: Array[PackedFloat32Array] = []
-	var work_matrix: Array[PackedFloat32Array] = []
-	var shopping_matrix: Array[PackedFloat32Array] = []
-	var social_matrix: Array[PackedFloat32Array] = []
-	var work_out_matrix: Array[PackedFloat32Array] = []
-	var work_return_matrix: Array[PackedFloat32Array] = []
-	var shopping_out_matrix: Array[PackedFloat32Array] = []
-	var shopping_return_matrix: Array[PackedFloat32Array] = []
-	var social_out_matrix: Array[PackedFloat32Array] = []
-	var social_return_matrix: Array[PackedFloat32Array] = []
-	var work_total := 0.0
-	var shopping_total := 0.0
-	var social_total := 0.0
-	var social_return_today := 0.0
-	var social_return_previous := 0.0
-	for stay_index in range(SOCIAL_STAY_HOURS.size()):
-		var departure_hour: int = hour - SOCIAL_STAY_HOURS[stay_index]
-		if departure_hour >= 0:
-			social_return_today += social_departures[departure_hour] * SOCIAL_STAY_SHARES[stay_index]
-		else:
-			social_return_previous += previous_social_departures[24 + departure_hour] * SOCIAL_STAY_SHARES[stay_index]
-	for origin_id in range(count):
-		var all_row := PackedFloat32Array()
-		var work_row := PackedFloat32Array()
-		var shopping_row := PackedFloat32Array()
-		var social_row := PackedFloat32Array()
-		var work_out_row := PackedFloat32Array()
-		var work_return_row := PackedFloat32Array()
-		var shopping_out_row := PackedFloat32Array()
-		var shopping_return_row := PackedFloat32Array()
-		var social_out_row := PackedFloat32Array()
-		var social_return_row := PackedFloat32Array()
-		all_row.resize(count)
-		work_row.resize(count)
-		shopping_row.resize(count)
-		social_row.resize(count)
-		work_out_row.resize(count)
-		work_return_row.resize(count)
-		shopping_out_row.resize(count)
-		shopping_return_row.resize(count)
-		social_out_row.resize(count)
-		social_return_row.resize(count)
-		for destination_id in range(count):
-			work_out_row[destination_id] = daily_work_od[origin_id][destination_id] * work_outbound[hour] * work_scale
-			work_return_row[destination_id] = daily_work_od[destination_id][origin_id] * work_return[hour] * work_scale
-			shopping_out_row[destination_id] = shopping_od[origin_id][destination_id] * shopping_outbound[hour]
-			shopping_return_row[destination_id] = shopping_od[destination_id][origin_id] * shopping_return[hour]
-			social_out_row[destination_id] = social_od[origin_id][destination_id] * social_departures[hour]
-			social_return_row[destination_id] = social_od[destination_id][origin_id] * social_return_today + previous_social_od[destination_id][origin_id] * social_return_previous
-			var work_trips: float = work_out_row[destination_id] + work_return_row[destination_id]
-			var shopping_trips: float = shopping_out_row[destination_id] + shopping_return_row[destination_id]
-			var social_trips: float = social_out_row[destination_id] + social_return_row[destination_id]
-			work_row[destination_id] = work_trips
-			shopping_row[destination_id] = shopping_trips
-			social_row[destination_id] = social_trips
-			all_row[destination_id] = work_trips + shopping_trips + social_trips
-			work_total += work_trips
-			shopping_total += shopping_trips
-			social_total += social_trips
-		work_matrix.append(work_row)
-		shopping_matrix.append(shopping_row)
-		social_matrix.append(social_row)
-		work_out_matrix.append(work_out_row)
-		work_return_matrix.append(work_return_row)
-		shopping_out_matrix.append(shopping_out_row)
-		shopping_return_matrix.append(shopping_return_row)
-		social_out_matrix.append(social_out_row)
-		social_return_matrix.append(social_return_row)
-		all_matrix.append(all_row)
-	var peak_all := 1.0
-	var peak_work := 1.0
-	var peak_shopping := 1.0
-	var peak_social := 1.0
-	for first_id in range(count):
-		for second_id in range(first_id + 1, count):
-			peak_all = maxf(peak_all, absf(all_matrix[first_id][second_id] - all_matrix[second_id][first_id]))
-			peak_work = maxf(peak_work, absf(work_matrix[first_id][second_id] - work_matrix[second_id][first_id]))
-			peak_shopping = maxf(peak_shopping, absf(shopping_matrix[first_id][second_id] - shopping_matrix[second_id][first_id]))
-			peak_social = maxf(peak_social, maxf(social_matrix[first_id][second_id], social_matrix[second_id][first_id]))
-	return {"all_matrix": all_matrix, "work_matrix": work_matrix, "shopping_matrix": shopping_matrix, "social_matrix": social_matrix, "work_out_matrix": work_out_matrix, "work_return_matrix": work_return_matrix, "shopping_out_matrix": shopping_out_matrix, "shopping_return_matrix": shopping_return_matrix, "social_out_matrix": social_out_matrix, "social_return_matrix": social_return_matrix, "work_total": work_total, "shopping_total": shopping_total, "social_total": social_total, "peak_all": peak_all, "peak_work": peak_work, "peak_shopping": peak_shopping, "peak_social": peak_social}
+static func _typed(rows: Array) -> Array[PackedFloat32Array]:
+	var typed: Array[PackedFloat32Array] = []
+	typed.assign(rows)
+	return typed
