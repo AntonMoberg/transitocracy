@@ -325,18 +325,21 @@ public sealed class Net
 	/// Turn shares at a junction (TrafficLanes.turns): for each way in, cars an
 	/// hour by each way out and, last, those ending there; the final row is
 	/// the trips starting there.
-	public float[][] Turns(int node, float[] flow)
+	/// `into`: the node's last rows, filled again when they have its shape (the
+	/// street readings come every few seconds for every junction in view).
+	public float[][] Turns(int node, float[] flow, float[][] into = null)
 	{
 		int[] entering = NodeIn[node];
 		int[] leaving = NodeOut[node];
 		float totalIn = 0f, totalOut = 0f;
 		foreach (int way in entering) totalIn += flow[way];
 		foreach (int way in leaving) totalOut += flow[way];
-		var rows = new float[entering.Length + 1][];
+		bool reuse = into != null && into.Length == entering.Length + 1 && into[0].Length == leaving.Length + 1;
+		var rows = reuse ? into : new float[entering.Length + 1][];
 		for (int row = 0; row < rows.Length; row++)
 		{
 			bool starting = row == entering.Length;
-			var values = new float[leaving.Length + 1];
+			var values = reuse ? rows[row] : new float[leaving.Length + 1];
 			for (int c = 0; c < leaving.Length; c++)
 				values[c] = flow[leaving[c]] * (!starting && leaving[c] / 2 == entering[row] / 2 ? 0.0001f : 1f);
 			values[leaving.Length] = starting ? 0f : Math.Max(0f, totalIn - totalOut);

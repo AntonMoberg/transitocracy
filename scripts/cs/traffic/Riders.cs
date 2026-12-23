@@ -27,6 +27,7 @@ public sealed class Riders
 	public float Target;
 	readonly List<(int way, float sum)> starts = new();
 	List<Rider> riders = new();
+	List<Rider> ridersSpare = new(); // last step's list, reused
 	float recount;
 	readonly Rng random = new(11);
 	public MultiMesh Mesh;
@@ -73,9 +74,12 @@ public sealed class Riders
 			for (int i = 0; i < add; i++) Add();
 			if (riders.Count > wanted * 1.15f + 1f) riders[random.Below(riders.Count)].Stay = 0f;
 		}
-		var kept = new List<Rider>(riders.Count);
+		var kept = ridersSpare;
+		kept.Clear();
 		foreach (var rider in riders)
 			if (Ride(rider, delta)) kept.Add(rider);
+		ridersSpare = riders;
+		ridersSpare.Clear();
 		riders = kept;
 	}
 

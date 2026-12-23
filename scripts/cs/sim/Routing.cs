@@ -179,16 +179,22 @@ public partial class Routing : RefCounted
 			linkCosts[i * 2] = costs[i].X;
 			linkCosts[i * 2 + 1] = costs[i].Y;
 		}
-		var times = new float[count][];
-		var paths = withPaths ? new int[count][][] : null;
-		Parallel.For(0, count, () => new Search(net.Nodes), (origin, _, search) =>
+		// Times go straight to Godot rows; routes into one flat array per
+		// origin. The trees and route buffer are reused per thread, so a day's
+		// search leaves little C# garbage behind (a collection stops every
+		// C# thread, the frame's included).
+		var times = new Variant[count];
+		var routeEdges = withPaths ? new int[count][] : null;
+		var routeLengths = withPaths ? new int[count][] : null;
+		Parallel.For(0, count, () => new Worker(net.Nodes, count, withPaths), (origin, _, worker) =>
 		{
-			var row = new float[count];
-			var pathRow = withPaths ? new int[count][] : null;
-			var trees = new System.Collections.Generic.Dictionary<int, (float[] d, int[] pn, int[] pe)>();
-			(float[] d, int[] pn, int[] pe) Tree(int source)
+			var search = worker.Search;
+			var row = worker.Row;
+			worker.Begin();
+			int Tree(int source)
 			{
-				if (trees.TryGetValue(source, out var tree)) return tree;
+				for (int t = 0; t < worker.Used; t++)
+					if (worker.Sources[t] == source) return t;
 				if (source >= 0) search.Run(net, linkCosts, stackalloc int[] { source });
 				else
 				{
@@ -197,49 +203,110 @@ public partial class Routing : RefCounted
 					var sources = end > start ? net.Access.AsSpan(start, end - start) : new[] { net.Gateway[origin] }.AsSpan();
 					search.Run(net, linkCosts, sources);
 				}
-				tree = ((float[])search.Distance.Clone(), withPaths ? (int[])search.PrevNode.Clone() : null, withPaths ? (int[])search.PrevEdge.Clone() : null);
-				trees[source] = tree;
-				return tree;
+				return worker.Keep(source);
 			}
+			int length = 0;
 			for (int destination = 0; destination < count; destination++)
 			{
 				int sourceNode = net.TripNode(origin, destination);
-				var tree = Tree(sourceNode);
+				int tree = Tree(sourceNode);
 				int target = origin == destination ? sourceNode : net.TripNode(destination, origin);
-				if (tree.d[target] >= Unreachable)
+				if (worker.D[tree][target] >= Unreachable)
 				{
 					tree = Tree(-1);
 					target = net.Gateway[destination];
 					for (int a = net.AccessStart[destination]; a < net.AccessStart[destination + 1]; a++)
-						if (tree.d[net.Access[a]] < tree.d[target]) target = net.Access[a];
+						if (worker.D[tree][net.Access[a]] < worker.D[tree][target]) target = net.Access[a];
 				}
+				float[] d = worker.D[tree];
 				float local = net.HasLayout[origin] != 0 ? accessMinutes[origin] + accessMinutes[destination] : LocalAccessMinutes;
-				row[destination] = tree.d[target] < Unreachable ? local + tree.d[target] : Unreachable;
+				row[destination] = d[target] < Unreachable ? local + d[target] : Unreachable;
 				if (withPaths)
 				{
-					int length = 0;
-					for (int cursor = target; tree.pe[cursor] >= 0; cursor = tree.pn[cursor]) length++;
-					var path = new int[length];
-					int at = length;
-					for (int cursor = target; tree.pe[cursor] >= 0; cursor = tree.pn[cursor])
+					int[] pn = worker.PN[tree], pe = worker.PE[tree];
+					int steps = 0;
+					for (int cursor = target; pe[cursor] >= 0; cursor = pn[cursor]) steps++;
+					worker.Room(length + steps);
+					int at = length + steps;
+					for (int cursor = target; pe[cursor] >= 0; cursor = pn[cursor])
 					{
-						int edge = tree.pe[cursor];
-						int prior = tree.pn[cursor];
-						path[--at] = (net.EdgeLink[edge] << 1) | (net.EdgeFrom[edge] == prior ? 0 : 1);
+						int edge = pe[cursor];
+						int prior = pn[cursor];
+						worker.Edges[--at] = (net.EdgeLink[edge] << 1) | (net.EdgeFrom[edge] == prior ? 0 : 1);
 					}
-					pathRow[destination] = path;
+					worker.Lengths[destination] = steps;
+					length += steps;
 				}
 			}
-			times[origin] = row;
-			if (withPaths) paths[origin] = pathRow;
-			return search;
+			times[origin] = Variant.CreateFrom(row);
+			if (withPaths)
+			{
+				routeEdges[origin] = worker.Edges.AsSpan(0, length).ToArray();
+				routeLengths[origin] = (int[])worker.Lengths.Clone();
+			}
+			return worker;
 		}, _ => { });
 		var result = new GDict();
 		var rows = new GArray();
-		foreach (var row in times) rows.Add(row);
+		foreach (var row in times)
+		{
+			rows.Add(row);
+			row.Dispose();
+		}
 		result["times"] = rows;
-		result["routes"] = withPaths ? RouteTable.FromPaths(paths) : default(Variant);
+		result["routes"] = withPaths ? RouteTable.FromRows(routeEdges, routeLengths) : default(Variant);
 		return result;
+	}
+
+	/// A thread's buffers for Pairs: its search, the trees an origin keeps
+	/// (one per source junction), a row of times and the routes so far.
+	sealed class Worker
+	{
+		public readonly Search Search;
+		public readonly float[] Row;
+		public readonly int[] Lengths;
+		public int[] Edges;
+		public readonly System.Collections.Generic.List<float[]> D = new();
+		public readonly System.Collections.Generic.List<int[]> PN = new(), PE = new();
+		public readonly System.Collections.Generic.List<int> Sources = new();
+		public int Used;
+		readonly bool paths;
+
+		public Worker(int nodes, int count, bool withPaths)
+		{
+			Search = new Search(nodes);
+			Row = new float[count];
+			paths = withPaths;
+			Lengths = withPaths ? new int[count] : null;
+			Edges = withPaths ? new int[count * 16] : null;
+		}
+
+		public void Begin() => Used = 0;
+
+		/// Keeps the search's tree from `source`; returns its index.
+		public int Keep(int source)
+		{
+			if (Used == D.Count)
+			{
+				D.Add(new float[Search.Distance.Length]);
+				PN.Add(paths ? new int[Search.Distance.Length] : null);
+				PE.Add(paths ? new int[Search.Distance.Length] : null);
+				Sources.Add(source);
+			}
+			Sources[Used] = source;
+			Array.Copy(Search.Distance, D[Used], Search.Distance.Length);
+			if (paths)
+			{
+				Array.Copy(Search.PrevNode, PN[Used], Search.Distance.Length);
+				Array.Copy(Search.PrevEdge, PE[Used], Search.Distance.Length);
+			}
+			return Used++;
+		}
+
+		public void Room(int size)
+		{
+			if (size > Edges.Length) Array.Resize(ref Edges, Math.Max(size, Edges.Length * 2));
+		}
 	}
 
 	/// Minutes between each pair over the day, weighted by the trips of each
@@ -249,18 +316,26 @@ public partial class Routing : RefCounted
 	{
 		int hours = hourlyTrips.Count;
 		int count = fallback.Count;
-		var trips = new float[hours][][];
-		var minutes = new float[hours][][];
+		var trips = new GArray[hours];
+		var minutes = new GArray[hours];
 		for (int h = 0; h < hours; h++)
 		{
-			trips[h] = Rows(hourlyTrips[h].AsGodotArray());
-			minutes[h] = Rows(hourlyMinutes[h].AsGodotArray());
+			trips[h] = hourlyTrips[h].AsGodotArray();
+			minutes[h] = hourlyMinutes[h].AsGodotArray();
 		}
-		var free = Rows(fallback);
-		var result = new float[count][];
-		Parallel.For(0, count, origin =>
+		// Each origin's rows are read only while its row is worked out, so the
+		// day's 48 tables are never all copied at once (what is held through a
+		// collection is what it costs).
+		var result = new Variant[count];
+		Parallel.For(0, count, () => (new float[hours][], new float[hours][], new float[count]), (origin, _, buffers) =>
 		{
-			var row = new float[count];
+			var (tripRows, minuteRows, row) = buffers;
+			for (int h = 0; h < hours; h++)
+			{
+				tripRows[h] = Row(trips[h], origin);
+				minuteRows[h] = Row(minutes[h], origin);
+			}
+			var free = Row(fallback, origin);
 			for (int destination = 0; destination < count; destination++)
 			{
 				if (origin == destination)
@@ -271,24 +346,38 @@ public partial class Routing : RefCounted
 				double weighted = 0, total = 0;
 				for (int h = 0; h < hours; h++)
 				{
-					float t = trips[h][origin][destination];
-					weighted += t * minutes[h][origin][destination];
+					float t = tripRows[h][destination];
+					weighted += t * minuteRows[h][destination];
 					total += t;
 				}
-				row[destination] = total > 0.01 ? (float)(weighted / total) : free[origin][destination];
+				row[destination] = total > 0.01 ? (float)(weighted / total) : free[destination];
 			}
-			result[origin] = row;
-		});
+			result[origin] = Variant.CreateFrom(row);
+			return buffers;
+		}, _ => { });
 		var rows = new GArray();
-		foreach (var row in result) rows.Add(row);
+		foreach (var row in result)
+		{
+			rows.Add(row);
+			row.Dispose();
+		}
+		foreach (var table in trips) table.Dispose();
+		foreach (var table in minutes) table.Dispose();
 		return rows;
+	}
+
+	/// One row of a table (Array of PackedFloat32Array), copied out.
+	internal static float[] Row(GArray table, int index)
+	{
+		using var value = table[index];
+		return value.AsFloat32Array();
 	}
 
 	/// The rows of a table (Array of PackedFloat32Array), copied out.
 	internal static float[][] Rows(GArray table)
 	{
 		var rows = new float[table.Count][];
-		for (int i = 0; i < rows.Length; i++) rows[i] = table[i].AsFloat32Array();
+		for (int i = 0; i < rows.Length; i++) rows[i] = Row(table, i);
 		return rows;
 	}
 }

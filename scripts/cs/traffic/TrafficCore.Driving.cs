@@ -6,11 +6,13 @@ using Transitocracy.Traffic;
 public partial class TrafficCore
 {
 	readonly List<int> carsCopy = new();
+	List<Lane> activeSpare = new(); // last step's list of lanes, reused
 
 	void Drive(float delta)
 	{
 		var lanes = Active;
-		Active = new List<Lane>(lanes.Count);
+		Active = activeSpare;
+		Active.Clear();
 		foreach (var lane in lanes)
 		{
 			float speedLimit = Net.WaySpeed[lane.Way];
@@ -188,9 +190,9 @@ public partial class TrafficCore
 				else if (carMove[id] == 2 && CarLeaving[id] == 0 && s >= carAnchor[id] - 0.5f)
 				{
 					// In its place: parked, unless another car took it first.
-					if (parking && host.Call("p_put", carSpot[id], Palette(carColor[id])).AsBool())
+					if (parking && Host(Calls.Put, carSpot[id], Palette(carColor[id])).AsBool())
 					{
-						TripsIn[carSpot[id]["kind"].AsInt32()]++;
+						TripsIn[carSpot[id][Keys.Kind].AsInt32()]++;
 						carSpot[id] = null; // parked: nothing to give back
 						RemoveCar(lane, id);
 						continue;
@@ -245,6 +247,8 @@ public partial class TrafficCore
 			if (lane.Cars.Count == 0) lane.Active = false;
 			else Active.Add(lane);
 		}
+		lanes.Clear();
+		activeSpare = lanes;
 	}
 
 	void Decide(int id, Lane lane)

@@ -152,5 +152,6 @@ func publish(traffic) -> bool:
 	view.finish_job = {}
 	view.build_job = {}
 	view.link_step = null
+	view.link_step_sent = {}
 	view.revenue_sink = {}
 	return replaced

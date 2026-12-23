@@ -309,24 +309,40 @@ static func _finish_pending_hour(region, state) -> bool:
 static func _advance_links(region, flow_profile, state, hour: int, duration: int) -> void:
 	var fraction: float = float(duration) / 3600.0
 	var bin_index: int = clampi((state.unix_seconds % SECONDS_PER_DAY) / 900, 0, 95)
-	var step: Dictionary = _link_step(region, state, hour).Step(fraction, state.queues, state.cached_links, state.last_served, state.profile.quarter_hour_served[bin_index], state.profile.hourly_served[hour], state.profile.quarter_hour_link_times[bin_index])
-	var queued: PackedVector2Array = step["queues"]
+	var link_step = _link_step(region, state, hour)
+	# The step keeps what it returned; it is sent only what differs from that.
+	# Packed arrays are shared, not copied on write, so what was sent is kept
+	# as copies (native memory, no C# garbage) to compare with.
+	var sent: Dictionary = state.link_step_sent
+	var served_bin: PackedVector2Array = state.profile.quarter_hour_served[bin_index]
+	var served_hour: PackedVector2Array = state.profile.hourly_served[hour]
+	var time_bin: PackedVector2Array = state.profile.quarter_hour_link_times[bin_index]
+	if sent.get("queues") != state.queues: link_step.SetQueues(state.queues)
+	if sent.get("arriving") != state.cached_links: link_step.SetArriving(state.cached_links)
+	if sent.get("last_served") != state.last_served: link_step.SetLastServed(state.last_served)
+	if sent.get("served_bin") != served_bin: link_step.SetServedBin(served_bin)
+	if sent.get("served_hour") != served_hour: link_step.SetServedHour(served_hour)
+	if sent.get("time_bin") != time_bin: link_step.SetTimeBin(time_bin)
+	link_step.Step(fraction)
+	var queued: PackedVector2Array = link_step.Queues()
 	state.queues = queued
-	state.last_arrivals = step["arrivals"]
-	state.last_served = step["served"]
-	state.last_speed_kmh = step["speed"]
-	state.served_cars += float(step["cars"])
-	state.profile.hourly_peak_ratio[hour] = maxf(state.profile.hourly_peak_ratio[hour], float(step["peak"]))
+	state.last_arrivals = link_step.Arrivals()
+	state.last_served = link_step.Served()
+	state.last_speed_kmh = link_step.Speed()
+	state.served_cars += link_step.Cars()
+	state.profile.hourly_peak_ratio[hour] = maxf(state.profile.hourly_peak_ratio[hour], link_step.Peak())
 	state.profile.quarter_hour_queues[bin_index] = queued.duplicate()
-	state.profile.quarter_hour_served[bin_index] = step["served_bin"]
-	state.profile.quarter_hour_link_times[bin_index] = step["time_bin"]
-	state.profile.hourly_served[hour] = step["served_hour"]
+	state.profile.quarter_hour_served[bin_index] = link_step.ServedBin()
+	state.profile.quarter_hour_link_times[bin_index] = link_step.TimeBin()
+	state.profile.hourly_served[hour] = link_step.ServedHour()
+	state.link_step_sent = {"queues": queued.duplicate(), "arriving": state.cached_links.duplicate(), "last_served": state.last_served.duplicate(), "served_bin": state.profile.quarter_hour_served[bin_index].duplicate(), "served_hour": state.profile.hourly_served[hour].duplicate(), "time_bin": state.profile.quarter_hour_link_times[bin_index].duplicate()}
 	state.profile.end_queues = queued.duplicate()
 	state.has_live_sample = true
 	state.departed_trips += float(flow_profile.hourly_trips[hour]) * fraction
-	var revenue: Dictionary = step["revenue"]
-	for area_id in revenue:
-		_earn(region, state, int(area_id), 0.0, float(revenue[area_id]))
+	var areas: PackedInt32Array = link_step.RevenueAreas()
+	var money: PackedFloat64Array = link_step.RevenueMoney()
+	for index in range(areas.size()):
+		_earn(region, state, areas[index], 0.0, money[index])
 	for area_id in state.cached_revenue:
 		var cached: Dictionary = state.cached_revenue[area_id]
 		_earn(region, state, int(area_id), float(cached.get("sales", 0.0)) * fraction, float(cached.get("fee", 0.0)) * fraction)
@@ -381,6 +397,7 @@ static func _link_step(region, state, hour: int):
 		fee_area_reverse.append(reverse_area)
 	var surveyed: Dictionary = state.junction_waits
 	var step = LinkStep.new()
+	state.link_step_sent = {}
 	step.Setup({
 		"hour": hour, "capacity": state.link_capacity_hr, "to": state.link_to_nodes, "from": state.link_from_nodes,
 		"junction_capacity": state.junction_capacity_hr, "length": length, "driving": state.driving_costs,
@@ -529,8 +546,9 @@ static func _day_demand_inputs(region) -> Dictionary:
 		city.append(region.city_jurisdiction_ids[neighborhood.city_id])
 		district.append(neighborhood.jurisdiction_id)
 	var lines: Array = TripChoices.line_table(region, service).minutes
-	var shares: PackedFloat32Array = Trips.new().CarShares(positions, ModeChoice.parking_fees_by_neighborhood(region), lines, region.travel_times)
-	return {"shares": shares, "spend": spend, "county": county, "city": city, "district": district}
+	var trips = Trips.new()
+	trips.SetDay(trips.CarShares(positions, ModeChoice.parking_fees_by_neighborhood(region), lines, region.travel_times), spend)
+	return {"trips": trips, "county": county, "city": city, "district": district}
 
 
 ## Hours built in one step: one each for the worker threads used.
@@ -568,7 +586,7 @@ static func step_demand_refresh(job: Dictionary, state, hours: int) -> bool:
 ## service, TransitNetwork.service, looked up by the caller), so hours can be
 ## built on threads at once.
 static func _build_hour_demand(flow_profile, hour: int, day: Dictionary) -> Dictionary:
-	var result: Dictionary = Trips.new().HourDemand(day.shares, flow_profile.hourly_work_od[hour], flow_profile.hourly_shopping_od[hour], flow_profile.hourly_social_od[hour], flow_profile.hourly_work_outbound_od[hour], flow_profile.hourly_shopping_outbound_od[hour], flow_profile.hourly_social_outbound_od[hour], day.spend, ModeChoice.WITH_VANS, Vector3(ModeChoice.PER_CAR_WORK, ModeChoice.PER_CAR_SHOPPING, ModeChoice.PER_CAR_SOCIAL))
+	var result: Dictionary = day.trips.HourDemand(flow_profile.hourly_work_od[hour], flow_profile.hourly_shopping_od[hour], flow_profile.hourly_social_od[hour], flow_profile.hourly_work_outbound_od[hour], flow_profile.hourly_shopping_outbound_od[hour], flow_profile.hourly_social_outbound_od[hour], ModeChoice.WITH_VANS, Vector3(ModeChoice.PER_CAR_WORK, ModeChoice.PER_CAR_SHOPPING, ModeChoice.PER_CAR_SOCIAL))
 	var detailed: Array[PackedFloat32Array] = []
 	detailed.assign(result["detailed"])
 	var fiscal: Dictionary = {"shopping": {}, "city_parking": {}, "neighborhood_parking": {}}
